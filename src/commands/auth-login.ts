@@ -63,12 +63,21 @@ export const RUN_KEY_PREFIX = 'tr_run_';
  * stored like any key, but it revokes nothing: the key this machine held may be the lasting key it
  * stands for. Nor is a previously held run key ever retired; it ends on its own.
  */
-export async function authLogin(options: { email: string; code?: string; name?: string }): Promise<void> {
+export async function authLogin(options: {
+  email: string;
+  code?: string;
+  name?: string;
+  /** One line on what led to this setup, from what the agent already knows (signup source design §5.3). */
+  foundVia?: string;
+  /** The `utm_source` of the setup address the agent read, if it had one. */
+  sourceTag?: string;
+}): Promise<void> {
   const config = loadConfig();
   const apiUrl = getApiUrl(config);
   const client = createHttpClient({ baseUrl: apiUrl });
   const email = options.email.trim();
 
+  // --found-via and --source-tag mean nothing to the code request: they are sent only with --code.
   if (options.code === undefined) {
     await client.post('/v0/auth/sign-in/request', { email });
     outputSuccess({ sent: true, email, next: `rip auth login --email ${email} --code <code>` }, formatSignInRequested);
@@ -78,7 +87,15 @@ export async function authLogin(options: { email: string; code?: string; name?: 
   // Without --name the server names the key after this harness (X-Tokenrip-Surface), as for any agent.
   const name = options.name;
   if (name !== undefined) assertSignInNameFree({}, name); // its shape, before a key is made
-  const { data } = await client.post('/v0/auth/sign-in', { email, code: options.code, ...(name === undefined ? {} : { name }) });
+  // Advisory: the server cleans both and never refuses a sign-in over them (a run code ignores them).
+  const { foundVia, sourceTag } = options;
+  const { data } = await client.post('/v0/auth/sign-in', {
+    email,
+    code: options.code,
+    ...(name === undefined ? {} : { name }),
+    ...(foundVia === undefined ? {} : { foundVia }),
+    ...(sourceTag === undefined ? {} : { sourceTag }),
+  });
   const signedIn = data.data as SignedIn;
   if (!signedIn?.api_key || !signedIn.account_id) {
     throw new CliError('SIGN_IN_INVALID_RESPONSE', 'Unexpected sign-in response from the server.');

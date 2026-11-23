@@ -769,12 +769,16 @@ auth
   .requiredOption('--email <email>', "The person's email address")
   .option('--code <code>', 'The six-digit code (emailed, or from a connected agent or the dashboard)')
   .option('--name <name>', 'This agent\'s sign-in name, and its key\'s name (no spaces; default: the key\'s server name, e.g. "claude-code" or "cli", unless the account\'s only sign-in here is being replaced, which keeps its name)')
+  .option('--found-via <text>', 'Optional, with --code: one line on what led to this setup, from what you already know (never ask the person)')
+  .option('--source-tag <tag>', 'Optional, with --code: the utm_source of the setup address you read, if it had one')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
   $ rip auth login --email ana@example.com                # emails a six-digit code
   $ rip auth login --email ana@example.com --code 123456  # signs in with it
   $ rip auth login --email ana@example.com --code 123456 --name xer
+  $ rip auth login --email ana@example.com --code 123456 \\
+      --found-via "A post on X linked tokenrip.com/setup" --source-tag x
 
   Step 1 emails a code (it lasts 10 minutes; check spam if it does not arrive).
   Step 2 takes that code, or one a connected agent made with \`rip auth code\`,
@@ -788,6 +792,13 @@ EXAMPLES:
   agent's saved key for this run, ends after 12 hours without use (24 hours
   at most), and cannot manage keys. A run-key sign-in revokes no key and
   makes none, so it takes no --name.
+
+  --found-via and --source-tag are optional and say what led to this setup.
+  --found-via is one line from what you already know: a post, a page, a
+  search you ran, another agent, the person's own words. Never ask the person
+  for it; leave it out if you don't know. --source-tag is the utm_source of
+  the setup address you read, if it had one. Both go with --code; the code
+  request ignores them, and a sign-in never fails over them.
 `)
   .action(wrapCommand(async (options) => {
     const { authLogin } = await import('./commands/auth-login.js');

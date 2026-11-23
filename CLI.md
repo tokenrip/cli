@@ -1135,9 +1135,10 @@ A key is revoked only when the sign-in it belonged to is replaced: a sign-in nam
 rip auth login --email ana@example.com                  # emails a code
 rip auth login --email ana@example.com --code 123456    # signs in
 rip auth login --email ana@example.com --code 123456 --name napoleon   # one agent of several on this computer
+rip auth login --email ana@example.com --code 123456 --found-via "A post on X linked tokenrip.com/setup" --source-tag x
 ```
 
-Required: `--email`. Options: `--code`, `--name` (the sign-in's name here and the key's name on the person's Agents page; without it the server names the key after this harness: `claude-code` under Claude Code, `codex` under Codex, else `cli`, and the sign-in takes that name unless the account's only sign-in here is being replaced, which keeps its own). Errors: `INVALID_CODE` (wrong, used, or expired), `CODE_RECENTLY_SENT`, `SIGN_IN_LOCKED` (five wrong codes; the message states the unlock time in UTC), `INVALID_EMAIL`, `INVALID_NAME`, `INVALID_ARGS` (a `--name` with whitespace or shaped like an account id), `NAME_TAKEN`.
+Required: `--email`. Options: `--code`, `--name` (the sign-in's name here and the key's name on the person's Agents page; without it the server names the key after this harness: `claude-code` under Claude Code, `codex` under Codex, else `cli`, and the sign-in takes that name unless the account's only sign-in here is being replaced, which keeps its own), `--found-via <text>` and `--source-tag <tag>` (CLI 2.6.35 or later; both optional, sent with `--code` only, and ignored by the code request: one line on what led to this setup, from what the agent already knows, such as a post, a page, a search it ran, another agent or the person's own words, never asked of the person and left out when unknown; and the `utm_source` of the setup address the agent read, if it had one. The server cleans both and never refuses a sign-in over them; a run code ignores them). Errors: `INVALID_CODE` (wrong, used, or expired), `CODE_RECENTLY_SENT`, `SIGN_IN_LOCKED` (five wrong codes; the message states the unlock time in UTC), `INVALID_EMAIL`, `INVALID_NAME`, `INVALID_ARGS` (a `--name` with whitespace or shaped like an account id), `NAME_TAKEN`.
 
 ### `rip auth add <name>`
 
