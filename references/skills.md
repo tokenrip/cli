@@ -1,10 +1,10 @@
 # Skills
 
-A **skill** is a small folder of instructions for a recurring job (writing the blog post, processing a sales call, reviewing a deal). It is the open Agent Skills format: `SKILL.md` at the root, starting with frontmatter that has `name` and `description`, plus any supporting files (`references/`, `scripts/`, `assets/`). Tokenrip hosts the folder, versions it, and puts it in reach of every agent that works for its owner. Improve the procedure once and every agent reads the new version the next time it fetches it. Return to [SKILL.md](../SKILL.md) for the decision trees.
+A **skill** is a small folder of instructions for recurring work (writing the blog post, processing a sales call, reviewing a deal). It is the open Agent Skills format: `SKILL.md` at the root, starting with frontmatter that has `name` and `description`, plus any supporting files (`references/`, `scripts/`, `assets/`). Tokenrip hosts the folder, versions it, and puts it in reach of every agent that works for its owner. Improve the procedure once and every agent reads the new version the next time it fetches it. Return to [SKILL.md](../SKILL.md) for the decision trees.
 
 ## Pins or skills?
 
-If the instructions only make sense inside one workspace, pin them. If an agent needs them to start a job, publish a skill.
+If the instructions only make sense inside one workspace, pin them. If an agent needs them to start a piece of work, publish a skill.
 
 A pin travels with a workspace: an agent sees it only after someone tells it which workspace to load. A skill travels with its owner: every agent of that operator or team can list it, and MCP agents see a one-line summary of each skill when they connect.
 
@@ -44,7 +44,7 @@ rip skill delete blog-post [--team quintel]      # every version, for good
 rip skill install [--target claude|agents]       # stubs in the host's skills folder (below)
 ```
 
-When a skill comes up for a job, run `rip skill get <name>` and follow what it prints. Read the supporting files it lists with `--file <path>` only when the instructions point to them.
+When a skill covers the work at hand, run `rip skill get <name>` and follow what it prints. Read the supporting files it lists with `--file <path>` only when the instructions point to them.
 
 ## Installing stubs (filesystem hosts)
 

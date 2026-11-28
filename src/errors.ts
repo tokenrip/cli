@@ -50,8 +50,10 @@ export interface DomainErrorDetails {
    * agent that recorded it, and when); null only when another write took the key at the same moment.
    */
   output?: OutputDetails | null;
-  /** `TASK_NOT_IN_REVIEW`: the task's latest review round and how it ended; null: never proposed. */
+  /** `TASK_NOT_IN_REVIEW`: the task's latest review round and how it ended; null: never submitted. */
   latestRound?: TaskRoundDetails | null;
+  /** `TRIGGER_EXISTS` (chains and triggers plan M9): the trigger that holds the when, and whether it is on. */
+  trigger?: { id: string; on: boolean };
   /**
    * `WORKSPACE_LIMIT_REACHED`: the owner held to its plan, the plan, and how many it allows and has.
    * `STORAGE_LIMIT_REACHED`, `ACTIONS_LIMIT_REACHED`: the plan too.
@@ -133,6 +135,8 @@ export type PrincipalCandidateDetails =
   | { id: string; alias: string | null };
 /** The server's `PRINCIPAL_REFUSAL_REASONS` (apps/backend/src/api/service/task-principal.ts). */
 const PRINCIPAL_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['unknown', 'ambiguous', 'revoked', 'cannot_edit_tasks']);
+/** The server's `REVIEW_REFUSAL_REASONS` (apps/backend/src/db/models/task-vocabulary.ts): a task definition's review rule. */
+const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_type', 'person_only']);
 
 /** The server's task principal projection (feed, review and instructions plan D3), copied field by field. */
 export interface TaskPrincipalDetails {
@@ -142,19 +146,19 @@ export interface TaskPrincipalDetails {
   isCaller: boolean;
 }
 /** The server's `TASK_MOVES` (apps/backend/src/db/models/task-vocabulary.ts), in its order. */
-export const TASK_MOVES = ['start', 'stop', 'complete', 'cancel', 'reopen', 'propose', 'decide', 'report'] as const;
+export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'decide', 'report'] as const;
 export type TaskMove = (typeof TASK_MOVES)[number];
 /** The server's `TASK_WAITS_ON_WHO`, `TASK_WAITS_ON_TO` and `TASK_MOVE_REFUSALS` (the same file). */
 const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone'] as const;
-const TASK_WAITS_ON_TO = ['do', 'carry_out', 'decide', 'finish'] as const;
+const TASK_WAITS_ON_TO = ['do', 'decide', 'finish', 'retry'] as const;
 const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
   'WORKSPACE_FORBIDDEN', 'LINK_SESSION_FORBIDDEN', 'TASK_IN_REVIEW', 'TASK_TAKEN', 'TASK_NOT_STARTED', 'TASK_ALREADY_DONE',
-  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE',
+  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED',
 ]);
 /** The codes whose refusal carries the task's answer as `task` (the server's `answerCodes`, apps/backend/src/execution/failure.ts). */
 const TASK_ANSWER_CODES: ReadonlySet<string> = new Set([
   'TASK_TAKEN', 'TASK_IN_REVIEW', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_STARTED', 'TASK_CLOSED', 'TASK_ALREADY_DONE',
-  'TASK_NOT_CLOSED', 'TASK_NOT_DONE',
+  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED',
 ]);
 /** Whose turn a task is, as the server's `waitsOn` says it (task turns design § 5.1). */
 export interface TaskWaitsOnDetails {
@@ -266,7 +270,7 @@ const CSV_COLUMN_RULES: ReadonlySet<string> = new Set(['column_name', 'duplicate
 const CSV_REASONS: ReadonlySet<string> = new Set(['unbalanced_quote']);
 /** The server's `NOT_FOUND_RESOURCES` (apps/backend/src/execution/failure.ts). */
 const NOT_FOUND_RESOURCES: ReadonlySet<string> = new Set([
-  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'bundle', 'team', 'account', 'connection', 'message', 'job', 'output',
+  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'bundle', 'team', 'account', 'connection', 'message', 'output', 'definition',
 ]);
 /** The server's `ROW_QUERY_AVAILABLE_MAX` and `TABLE_COLUMN_NAME_MAX` (apps/backend/src/db/models/table-schema.ts). */
 const AVAILABLE_MAX = 259;
@@ -304,7 +308,7 @@ function inputRefusalDetails(body: Record<string, unknown>): DomainErrorDetails 
   }
   if (typeof body.column === 'number' && Number.isSafeInteger(body.column) && body.column > 0) details.column = body.column;
   if (typeof body.rule === 'string' && CSV_COLUMN_RULES.has(body.rule)) details.rule = body.rule;
-  if (typeof body.reason === 'string' && CSV_REASONS.has(body.reason)) details.reason = body.reason;
+  if (typeof body.reason === 'string' && (CSV_REASONS.has(body.reason) || REVIEW_REFUSAL_REASONS.has(body.reason))) details.reason = body.reason;
   return details;
 }
 
@@ -342,7 +346,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   else if (code === 'TASK_TAKEN') {
     const holder = taskHolderDetails(body.holder);
     if (holder) details.holder = holder;
-  } else if (code === 'REVIEW_NOT_YOURS' || code === 'INVALID_REVIEWER' || code === 'INVALID_ASSIGNEE') {
+  } else if (code === 'REVIEW_NOT_YOURS' || code === 'INVALID_REVIEWER' || code === 'INVALID_ASSIGNEE' || code === 'REVIEW_REQUIRED') {
     if (code !== 'INVALID_ASSIGNEE') {
       if (body.reviewer === null) details.reviewer = null;
       else {
@@ -355,6 +359,8 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       details.reason = body.reason as string;
       details.candidates = principalCandidateDetails(body.candidates);
     }
+    // A task definition's review rule refused the reviewer (task definitions plan M3): its reason alone.
+    if (code === 'INVALID_REVIEWER' && REVIEW_REFUSAL_REASONS.has(body.reason)) details.reason = body.reason as string;
   } else if (code === 'WORKSPACE_LIMIT_REACHED') Object.assign(details, workspaceLimitDetails(body));
   else if (code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE') {
     // A per-call row limit: all three or none.
@@ -406,6 +412,12 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       if (latestRound) details.latestRound = latestRound;
     }
   } else if (code === 'KEY_ACCESS_LIMITED') Object.assign(details, keyAccessLimitedDetails(body));
+  else if (code === 'TRIGGER_EXISTS') {
+    const held = body.trigger as Record<string, unknown> | undefined;
+    if (held && typeof held === 'object' && typeof held.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(held.id) && typeof held.on === 'boolean') {
+      details.trigger = { id: held.id, on: held.on };
+    }
+  }
   // A refused move carries the task's answer beside its own details (task turns design § 5.4).
   if (TASK_ANSWER_CODES.has(code)) {
     const task = taskAnswerDetails(body.task);
@@ -472,7 +484,7 @@ function outputDetails(value: unknown): OutputDetails | undefined {
 }
 
 /** The server's `TASK_STATUSES` (apps/backend/src/db/models/task-vocabulary.ts). */
-const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled']);
+const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed']);
 const nullableShortString = (value: unknown): value is string | null => value === null || shortString(value);
 
 /** An account already checked: `former` comes through only as the server sends it, true. */

@@ -12,18 +12,16 @@ export interface TaskListOptions {
   status?: string;
   /** Only tasks of this type (a free tag). */
   type?: string;
-  /** Only tasks at this step (a free tag). */
-  step?: string;
   /** Only tasks with all of these labels: `--label`, repeated or a comma list. */
   label?: string[];
-  /** Only tasks of this job (its name). */
-  job?: string;
   mine?: boolean;
   /** Only tasks for no one (`assignee=none`); never beside `mine`. */
   unassigned?: boolean;
   /** Only what waits on the caller (`waiting=me`): the one waiting rule, in its own order. */
   waiting?: boolean;
   since?: string;
+  /** `--records` (true) / `--no-records` (false): only records of work, or none of them; absent: both. */
+  records?: boolean;
   limit?: string;
   cursor?: string;
   /** `created` or `finished` (done and cancelled only); omitted, the server picks queue order for open statuses. */
@@ -39,23 +37,21 @@ export interface TaskAddOptions {
   workspaceId?: string;
   /** `me`, a person (account id or alias), or an agent: `agent:me`, `agent:<name>` (your own), `agent:<key id>` or `agent:<handle>`. */
   assignee?: string;
-  /** Who decides its proposal, named as the assignee is; it may be the assignee, never the proposer. */
+  /** Who decides its submission, named as the assignee is; it may be the assignee, never the submitter. */
   reviewer?: string;
   /** A task this one belongs under: its workspace is the new task's. */
   parentId?: string;
   /** What kind of work it is: a free tag agents filter on. */
   type?: string;
-  /** Which step of the workspace's workflow it is at: a free tag. */
-  step?: string;
   /** Labels: the person's own words for grouping work (`--label`, repeatable). */
   label?: string[];
-  /** The job it is part of, by name: a live job in its workspace. */
-  job?: string;
   body?: string;
   due?: string;
   payload?: string;
   /** Files and pages the work uses: `artifact:<id>[@version]` or `url:<address>`, repeatable. */
   link?: string[];
+  /** What starts when it is done: `--then-start` values, or `false` (`--no-then-start`) for nothing. */
+  thenStart?: string[] | false;
 }
 
 export interface TaskUpdateOptions {
@@ -65,11 +61,8 @@ export interface TaskUpdateOptions {
   body?: string;
   assignee?: string;
   reviewer?: string;
-  /** A tag to set, or `false` (`--no-type`, `--no-step`) to clear it. */
+  /** A type to set, or `false` (`--no-type`) to clear it. */
   type?: string | false;
-  step?: string | false;
-  /** A job's name to set, or `false` (`--no-job`) to clear it. */
-  job?: string | false;
   /** Labels to add and to remove (`--add-label`, `--remove-label`, each repeatable). */
   addLabel?: string[];
   removeLabel?: string[];
@@ -83,6 +76,10 @@ export interface TaskUpdateOptions {
   before?: string;
   /** Move it just after this task in the queue. */
   after?: string;
+  /** What starts when it is done: `--then-start` values, or `false` (`--no-then-start`) for nothing. */
+  thenStart?: string[] | false;
+  /** `--default-then-start`: back to the default (an approval hands back to the submitting agent). */
+  defaultThenStart?: boolean;
 }
 
 function invalid(message: string): CliError {
@@ -104,6 +101,44 @@ export function labelFlags(values: string[] | undefined): string[] {
   return (values ?? []).flatMap((value) => value.split(',')).map((label) => label.trim()).filter(Boolean);
 }
 
+/** A follow-on as the API takes it (chains and triggers plan M4): a type, a doer, or both, with an optional title. */
+export type FollowOnBody = { type?: string; assignee?: string; title?: string };
+
+const FOLLOW_ON_KEYS = new Set(['type', 'assignee', 'title']);
+
+/**
+ * `--then-start` (repeatable), `--no-then-start` and, on update, `--default-then-start` as the API's
+ * `thenStart` (chains and triggers plan M9): a list of follow-ons (each value a doer, `me`, an alias or
+ * `agent:<name>`; `type:<type>`; or a JSON object with `type`, `assignee` and `title`), `[]` for
+ * nothing follows (`false`, from `--no-then-start`), or `null` for the default. Undefined sends none, so
+ * the list stays as it is. The server checks each entry (a live type, a doer who can hold the role).
+ */
+export function thenStartBody(values: string[] | false | undefined, defaultThenStart?: boolean): FollowOnBody[] | null | undefined {
+  if (defaultThenStart) {
+    if (values !== undefined) throw invalid('Give --default-then-start alone: it clears the list to the default, so it goes with no --then-start or --no-then-start.');
+    return null;
+  }
+  if (values === undefined) return undefined;
+  if (values === false) return [];
+  return values.map((value) => {
+    if (/^\s*[[{]/.test(value)) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"type": "...", "assignee": "...", "title": "..."}.`); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalid('--then-start takes one follow-on (a JSON object, a doer or type:<type>); repeat it for more, not a JSON array.');
+      const extra = Object.keys(parsed).filter((key) => !FOLLOW_ON_KEYS.has(key));
+      if (extra.length) throw invalid(`--then-start names a follow-on by type, assignee and title only, not ${extra.join(', ')}.`);
+      return parsed as FollowOnBody;
+    }
+    if (value.startsWith('type:')) {
+      const type = value.slice('type:'.length);
+      if (!type) throw invalid('--then-start type:<type> needs the type: a type with a task definition here (rip definition list).');
+      return { type };
+    }
+    if (!value.trim()) throw invalid('--then-start needs a doer (me, @alias, agent:<name>), type:<type> or a JSON follow-on.');
+    return { assignee: value };
+  });
+}
+
 function taskPath(id?: string, verb?: string): string {
   let p = '/v0/tasks';
   if (id) p += `/${encodeURIComponent(id)}`;
@@ -117,14 +152,13 @@ export async function taskList(options: TaskListOptions): Promise<void> {
   const q = new URLSearchParams(home(options, 'A task list'));
   if (options.status) q.set('status', options.status);
   if (options.type) q.set('type', options.type);
-  if (options.step) q.set('step', options.step);
   const labels = labelFlags(options.label);
   if (labels.length) q.set('labels', labels.join(','));
-  if (options.job) q.set('job', options.job);
   if (options.mine) q.set('assignee', 'me');
   if (options.unassigned) q.set('assignee', 'none');
   if (options.waiting) q.set('waiting', 'me');
   if (options.since) q.set('since', options.since);
+  if (options.records !== undefined) q.set('recorded', String(options.records));
   if (options.limit) q.set('limit', options.limit);
   if (options.cursor) q.set('cursor', options.cursor);
   if (options.order) q.set('order', options.order);
@@ -184,14 +218,14 @@ export async function taskAdd(title: string, options: TaskAddOptions): Promise<v
   if (options.assignee) body.assignee = options.assignee;
   if (options.reviewer) body.reviewer = options.reviewer;
   if (options.type) body.type = options.type;
-  if (options.step) body.step = options.step;
   const labels = labelFlags(options.label);
   if (labels.length) body.labels = labels;
-  if (options.job) body.job = options.job;
   if (options.body) body.body = options.body;
   if (options.due) body.due = options.due;
   const links = parseLinkFlags(options.link);
   if (links.length) body.links = links;
+  const thenStart = thenStartBody(options.thenStart);
+  if (thenStart !== undefined) body.thenStart = thenStart;
   if (options.payload !== undefined) {
     try {
       body.payload = JSON.parse(options.payload);
@@ -220,6 +254,7 @@ function queuePosition(options: TaskUpdateOptions): string | { before: string } 
 
 export async function taskUpdate(id: string, options: TaskUpdateOptions): Promise<void> {
   const position = queuePosition(options);
+  const thenStart = thenStartBody(options.thenStart, options.defaultThenStart);
   const body: Record<string, unknown> = {};
   if (options.expectedRevision !== undefined) body.expectedRevision = parseRevision(options.expectedRevision);
   const { client } = requireAuthClient();
@@ -228,8 +263,6 @@ export async function taskUpdate(id: string, options: TaskUpdateOptions): Promis
   if (options.assignee !== undefined) body.assignee = options.assignee;
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
   if (options.type !== undefined) body.type = options.type === false ? null : options.type;
-  if (options.step !== undefined) body.step = options.step === false ? null : options.step;
-  if (options.job !== undefined) body.job = options.job === false ? null : options.job;
   const addLabels = labelFlags(options.addLabel);
   if (addLabels.length) body.addLabels = addLabels;
   const removeLabels = labelFlags(options.removeLabel);
@@ -239,50 +272,39 @@ export async function taskUpdate(id: string, options: TaskUpdateOptions): Promis
   const removeLinks = parseLinkFlags(options.removeLink, '--remove-link', false);
   if (removeLinks.length) body.removeLinks = removeLinks;
   if (position !== undefined) body.position = position;
+  if (thenStart !== undefined) body.thenStart = thenStart;
   const { data } = await client.patch(taskPath(id), body);
   outputSuccess(data.data, formatTask);
 }
 
 export interface TaskStartOptions {
   leaseHours?: string;
-  /** Start by tags in this workspace (id or slug), instead of a task by its id. */
-  workspaceId?: string;
-  /** Start by tags: only a task of this type. */
-  type?: string;
-  /** Start by tags: only a task at this step. */
-  step?: string;
-  /** Start by tags: only a task of this job; with --step, Tokenrip records that this agent checked the step. */
-  job?: string;
+}
+
+/** Start a free task by its id, or renew your own hold (an agent's lease; never shorter). Your next task is {@link taskNext}. */
+export async function taskStart(id: string, options: TaskStartOptions): Promise<void> {
+  const { client } = requireAuthClient();
+  const lease = options.leaseHours !== undefined ? { leaseHours: Number(options.leaseHours) } : {};
+  const { data } = await client.post(taskPath(id, 'start'), lease);
+  outputSuccess(data.data, formatTask);
+}
+
+export interface TaskNextOptions {
+  /** The workspace (id or slug). */
+  workspaceId: string;
+  leaseHours?: string;
 }
 
 /**
- * Start a free task by its id, or renew your own hold (an agent's lease; never shorter). Or, with
- * `--workspace-id` and no id, start by tags: the first To do task there in queue order matching
- * `--type` and `--step`: with no tag, only a task for this agent; with a tag, also one for no one or for its person
- * with no agent named. An empty answer prints "No task" and exits 0.
+ * Next (task definitions plan M4): the first task that waits on this agent in the workspace, a
+ * review to decide, then a task to do. A task is started under the lease; a review comes
+ * back as it stands, not started. It arrives with its type's definition and instructions. When nothing
+ * was free to take just now (none waits, or the one that does was locked by another write) it prints
+ * "No task" with the tasks this agent holds there, and exits 0.
  */
-export async function taskStart(id: string | undefined, options: TaskStartOptions): Promise<void> {
-  const byTags = options.workspaceId !== undefined || options.type !== undefined || options.step !== undefined || options.job !== undefined;
-  if (id !== undefined && byTags) {
-    throw invalid('Name a task id, or --workspace-id (with --type, --step and --job) to start the first To do task in queue order matching them; not both.');
-  }
-  if (id === undefined && options.workspaceId === undefined) {
-    throw invalid('Name the task id to start, or --workspace-id (with --type, --step and --job) to start the first To do task in queue order matching them.');
-  }
+export async function taskNext(options: TaskNextOptions): Promise<void> {
   const { client } = requireAuthClient();
-  const lease = options.leaseHours !== undefined ? { leaseHours: Number(options.leaseHours) } : {};
-  if (id !== undefined) {
-    const { data } = await client.post(taskPath(id, 'start'), lease);
-    outputSuccess(data.data, formatTask);
-    return;
-  }
-  const body = {
-    workspaceId: options.workspaceId,
-    ...(options.type !== undefined ? { type: options.type } : {}),
-    ...(options.step !== undefined ? { step: options.step } : {}),
-    ...(options.job !== undefined ? { job: options.job } : {}),
-    ...lease,
-  };
+  const body = { workspaceId: options.workspaceId, ...(options.leaseHours !== undefined ? { leaseHours: Number(options.leaseHours) } : {}) };
   const { data } = await client.post('/v0/tasks/start', body);
   outputSuccess(data.data, formatTaskStarted);
 }
@@ -295,7 +317,7 @@ export interface TaskStopOptions {
 }
 
 /**
- * Put a task you hold back in To do, or withdraw your own proposal In review (its round closes
+ * Put a task you hold back in To do, or withdraw your own submission In review (its round closes
  * withdrawn). `--assignee` says who it is for next (`--no-assignee`: anyone) and `--comment` posts
  * to its thread in the same write; without them the task stays for whoever it was for.
  */
@@ -360,9 +382,26 @@ export async function taskCancel(id: string, options: { reason?: string; expecte
   outputSuccess(data.data, formatTask);
 }
 
-export async function taskReopen(id: string): Promise<void> {
+/**
+ * Reopen a done or cancelled task. A failed task is a person's to retry (chains and triggers plan M16):
+ * an agent's reopen of it is refused `TASK_FAILED`.
+ * `--assignee` names who it is for once reopened (`--no-assignee`: anyone); without it, whoever it was for.
+ */
+export async function taskReopen(id: string, options: { assignee?: string | false } = {}): Promise<void> {
   const { client } = requireAuthClient();
-  const { data } = await client.post(taskPath(id, 'reopen'), {});
+  const body: Record<string, unknown> = {};
+  if (options.assignee !== undefined) body.assignee = options.assignee === false ? null : options.assignee;
+  const { data } = await client.post(taskPath(id, 'reopen'), body);
+  outputSuccess(data.data, formatTask);
+}
+
+/**
+ * Fail a task you hold (chains and triggers plan M16): it cannot be done as asked. `--result` is the
+ * report, required: what went wrong and what was tried; it becomes the task's result.
+ */
+export async function taskFail(id: string, options: { result: string }): Promise<void> {
+  const { client } = requireAuthClient();
+  const { data } = await client.post(taskPath(id, 'fail'), { result: options.result });
   outputSuccess(data.data, formatTask);
 }
 
@@ -386,8 +425,8 @@ function newTaskFields(id: string | undefined, options: Record<string, unknown>,
   if (given.length) throw invalid(`${given.join(', ')} ${given.length === 1 ? 'is' : 'are'} for a new task only; an existing task keeps its own.`);
 }
 
-export interface TaskProposeOptions {
-  /** A new proposal: the workspace (or the parent, alone) and the title. */
+export interface TaskSubmitOptions {
+  /** A new submission: the workspace (or the parent, alone) and the title. */
   workspaceId?: string;
   parentId?: string;
   title?: string;
@@ -397,22 +436,18 @@ export interface TaskProposeOptions {
   draftFile?: string;
   /** The approve button's verb ("Post"); "Approve" without it. */
   verb?: string;
-  /** The step an approval moves the task to (a free tag); the reviewer may change or clear it. */
-  then?: string;
-  /** With `then`: who the task is for at that step once approved; the reviewer may change or clear it. */
-  thenAssignee?: string;
-  /** A comment posted with the proposal, in the same write. */
+  /** A comment posted with the submission, in the same write. */
   comment?: string;
   /** What kind of work it is; on an existing task, set only when it has none. */
   type?: string;
   /** Whom the review is addressed to; your own person when neither you nor the task names one. */
   reviewer?: string;
-  /** A new proposal: the job it serves, by name (a job with task definitions fills its step, then and verb). */
-  job?: string;
   /** `artifact:<id>[@version]` or `url:<https://…>`, repeatable. */
   link?: string[];
   /** `<id>[@version]`, repeatable: the files the draft is made of, in order (at most 10). */
   draftArtifact?: string[];
+  /** What starts when it is done: `--then-start` values, or `false` (`--no-then-start`) for nothing. */
+  thenStart?: string[] | false;
 }
 
 /**
@@ -426,7 +461,7 @@ export function parseDraftArtifacts(raw: string[] | undefined): { artifact: stri
 /**
  * `--edit-artifact <id>@<version>` (repeatable): a draft artifact at its current version
  * (a number or a version id), as the API's `edits.artifacts` entry. Omit it and the approval
- * carries out each draft file as it is now.
+ * approves each draft file as it is now.
  */
 export function parseEditArtifacts(raw: string[] | undefined): { artifact: string; version: number | string }[] {
   return parseDraftArtifacts(raw).map((entry, index) => {
@@ -436,35 +471,34 @@ export function parseEditArtifacts(raw: string[] | undefined): { artifact: strin
 }
 
 /**
- * Propose an action before it leaves the workspace (feed, review and instructions design §5.7): a new
+ * Submit an action before it leaves the workspace (feed, review and instructions design §5.7): a new
  * task In review, or a new round on a task that is free or yours (replacing your own open round). The
- * reply is In review (stop: it comes back to you), or approved when your instructions allow its type:
- * doing (carry out `approvedRound.final.text` now), or with `then`, at that step for whoever takes it
- * (`thenAssignee` names who).
+ * reply is In review: stop there; it waits for its reviewer's decision (on-its-own approval is
+ * retired, task definitions plan M6). Once approved, the task is Done: the approved round's final
+ * material is its result.
  */
-export async function taskPropose(id: string | undefined, options: TaskProposeOptions): Promise<void> {
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', job: '--job' }, 'proposal');
+export async function taskSubmit(id: string | undefined, options: TaskSubmitOptions): Promise<void> {
+  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body' }, 'submission');
   const draft = textFrom(options.draft, options.draftFile, 'draft');
   const links = parseLinkFlags(options.link);
   const draftArtifacts = parseDraftArtifacts(options.draftArtifact);
+  const thenStart = thenStartBody(options.thenStart);
   const body: Record<string, unknown> = {};
   if (id === undefined) {
-    Object.assign(body, home(options, 'A new proposal'));
+    Object.assign(body, home(options, 'A new submission'));
     body.title = options.title;
     if (options.body !== undefined) body.body = options.body;
-    if (options.job !== undefined) body.job = options.job;
   }
   if (draft !== undefined) body.draft = draft;
   if (draftArtifacts.length) body.draftArtifacts = draftArtifacts;
   if (options.verb !== undefined) body.approveVerb = options.verb;
-  if (options.then !== undefined) body.then = options.then;
-  if (options.thenAssignee !== undefined) body.thenAssignee = options.thenAssignee;
   if (options.comment !== undefined) body.comment = options.comment;
   if (options.type !== undefined) body.type = options.type;
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
   if (links.length) body.links = links;
+  if (thenStart !== undefined) body.thenStart = thenStart;
   const { client } = requireAuthClient();
-  const { data } = await client.post(taskPath(id, 'propose'), body);
+  const { data } = await client.post(taskPath(id, 'submit'), body);
   outputSuccess(data.data, formatTask);
 }
 
@@ -478,8 +512,6 @@ export interface TaskReportOptions {
   type?: string;
   /** A new report: its labels (`--label`, repeatable). */
   label?: string[];
-  /** A new report: the job it was part of, by name. */
-  job?: string;
   /** What came of it, at most 64,000 characters; a later result replaces the text. */
   resultText?: string;
   link?: string[];
@@ -487,7 +519,7 @@ export interface TaskReportOptions {
 
 /** Report work already done that needed no approval: a new task born Done, or a later result on a Done task. */
 export async function taskReport(id: string | undefined, options: TaskReportOptions): Promise<void> {
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', type: '--type', label: '--label', job: '--job' }, 'report');
+  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', type: '--type', label: '--label' }, 'report');
   const links = parseLinkFlags(options.link);
   const body: Record<string, unknown> = {};
   if (id === undefined) {
@@ -497,7 +529,6 @@ export async function taskReport(id: string | undefined, options: TaskReportOpti
     if (options.type !== undefined) body.type = options.type;
     const labels = labelFlags(options.label);
     if (labels.length) body.labels = labels;
-    if (options.job !== undefined) body.job = options.job;
   }
   if (options.resultText !== undefined) body.result = options.resultText;
   if (links.length) body.links = links;
@@ -514,38 +545,35 @@ export interface TaskDecideOptions {
   expectedRevision: string;
   /** Posted with the decision; a send back needs one (what to change). */
   comment?: string;
-  /** Approve only: the step to move the task to instead of the proposal's, or `false` (`--no-then`) for none. */
-  then?: string | false;
-  /** Approve only: who the task is for at the next step instead of the proposal's choice, or `false` (`--no-then-assignee`) for whoever starts it. */
-  thenAssignee?: string | false;
-  /** Approve only: a file whose text is carried out instead of the draft (sent as `edits.text`). */
+  /** Approve only: a file whose text is approved instead of the draft (sent as `edits.text`). */
   editedDraftFile?: string;
   /** Approve only: `<id>@<version>`, repeatable: a draft artifact at its current version (sent as `edits.artifacts`). Omit it to approve each draft file as it is now. */
   editArtifact?: string[];
+  /** Approve only: what starts when it is done, replacing the task's list in the same write (`false`: nothing). */
+  thenStart?: string[] | false;
 }
 
 const DECISIONS = [['approve', 'approve'], ['sendBack', 'send_back']] as const;
 
 /**
- * Decide a review addressed to you: approve (optionally with edits, a then and who takes it) or send it back with a
+ * Decide a review addressed to you: approve (optionally with edits), which finishes the task, or send it back with a
  * comment. A no is `rip task cancel` (plan D22). Every flag rule is checked before the edits file is read.
  */
 export async function taskDecide(id: string, options: TaskDecideOptions): Promise<void> {
   const chosen = DECISIONS.filter(([flag]) => options[flag]);
   if (chosen.length !== 1) throw invalid('Give exactly one of --approve and --send-back. To say no, cancel the task: rip task cancel <id> [--reason <text>].');
   const decision = chosen[0]![1];
-  if (decision !== 'approve' && options.then !== undefined) throw invalid('--then and --no-then go with --approve: they set the step an approval moves the task to.');
-  if (decision !== 'approve' && options.thenAssignee !== undefined) throw invalid('--then-assignee and --no-then-assignee go with --approve: they set who the task is for at the step an approval moves it to.');
-  if (decision !== 'approve' && options.editedDraftFile !== undefined) throw invalid('An edited draft goes with --approve: it is the text then carried out.');
-  if (decision !== 'approve' && options.editArtifact?.length) throw invalid('--edit-artifact goes with --approve: it names the version of a draft artifact then carried out.');
+  if (decision !== 'approve' && options.editedDraftFile !== undefined) throw invalid('An edited draft goes with --approve: it is the text then approved.');
+  if (decision !== 'approve' && options.editArtifact?.length) throw invalid('--edit-artifact goes with --approve: it names the version of a draft artifact then approved.');
   if (decision === 'send_back' && options.comment === undefined) throw invalid('A send back needs --comment: what to change before the next round.');
+  if (decision !== 'approve' && options.thenStart !== undefined) throw invalid('--then-start and --no-then-start go with --approve: what the approval starts.');
+  const thenStart = thenStartBody(options.thenStart);
   const expectedRevision = parseRevision(options.expectedRevision);
   const editedArtifacts = parseEditArtifacts(options.editArtifact);
   const edited = textFrom(undefined, options.editedDraftFile, 'edited-draft');
   const body: Record<string, unknown> = { expectedRevision, decision };
   if (options.comment !== undefined) body.comment = options.comment;
-  if (options.then !== undefined) body.then = options.then === false ? null : options.then;
-  if (options.thenAssignee !== undefined) body.thenAssignee = options.thenAssignee === false ? null : options.thenAssignee;
+  if (thenStart !== undefined) body.thenStart = thenStart;
   if (edited !== undefined || editedArtifacts.length) {
     body.edits = { ...(edited !== undefined ? { text: edited } : {}), ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
   }

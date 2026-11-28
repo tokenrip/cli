@@ -53,6 +53,12 @@ function requiredField(code: string, field: string): boolean {
   return code === 'PRECONDITION_REQUIRED' || (code === 'INVALID_SCOPE' && field === 'workspaceId');
 }
 
+/** What a refusal's `available` lists, by its code and field: a follow-on's types with a definition, a filter's declared values, else a table's columns. */
+function availableLabel(code: string, field: string | undefined): string {
+  if (field === 'thenStart') return 'Types with a task definition';
+  return code === 'INVALID_FILTER' ? 'Declared values' : 'Available columns';
+}
+
 export function outputError(err: CliError): never {
   if (isJsonMode()) {
     console.log(JSON.stringify({
@@ -83,7 +89,7 @@ export function outputError(err: CliError): never {
       if (err.code === 'PRECONDITION_REQUIRED' && details.field) console.error(`Required field: ${details.field}.`);
       // Any refusal naming its input (self-describing responses M2); a precondition and a scope keep their own line.
       if (details.field && !requiredField(err.code, details.field)) console.error(`Field: ${details.field}${details.path ? ` (${details.path})` : ''}`);
-      if (details.available) console.error(`${err.code === 'INVALID_FILTER' ? 'Declared values' : 'Available columns'}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? " (more in the table's schema)" : ''}`);
+      if (details.available) console.error(`${availableLabel(err.code, details.field)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? (details.field === 'thenStart' ? ' (more: rip definition list --workspace-id <ws>)' : " (more in the table's schema)") : ''}`);
       if (details.column !== undefined) console.error(`Header column ${details.column}`);
       if (err.code === 'INVALID_SCOPE' && details.field === 'workspaceId') console.error(`Required field: ${details.field}. Supply the workspace identity or omit workspace-only fields.`);
       if (details.fields?.length) console.error(`Omit incompatible fields: ${details.fields.join(', ')}. ${err.code === 'INELIGIBLE_STORAGE' ? 'Workspace content cannot use independently public storage.' : 'To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link'}`);
@@ -95,12 +101,14 @@ export function outputError(err: CliError): never {
       const answer: TaskAnswerDetails | undefined = details.task && typeof details.task === 'object' ? details.task : undefined;
       const holder = answer && 'holder' in answer ? answer.holder : details.holder;
       if (holder) console.error(`Held by: ${taskHolderLine(holder)}`);
+      // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
+      if (details.trigger) console.error(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
       if (details.output) console.error(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
       const reviewer = details.reviewer !== undefined || err.code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
       if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
       const status = details.status ?? answer?.status;
       if (status) console.error(`Status: ${status}`);
-      if (details.latestRound !== undefined) console.error(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never proposed)'}`);
+      if (details.latestRound !== undefined) console.error(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never submitted)'}`);
       // Who the task waits on and what the caller can do now: details, printed in every mode.
       if (answer) for (const line of taskAnswerLines(answer)) console.error(line);
       if (err.code === 'RATE_LIMITED' && details.retryAfterSeconds !== undefined) console.error(`Retry after: ${details.retryAfterSeconds} s`);
@@ -186,18 +194,23 @@ export const ERROR_HINTS: Record<string, string> = {
   DELETED: 'The item is in the trash. If you deleted it (or may delete it), bring it back with `rip trash restore <id>`; `rip trash list` shows the entry.',
   WORKSPACE_DELETED: 'The workspace is in the trash. A workspace admin can bring it back, with everything in it, using `rip trash restore <workspace-id>`.',
   WHY_REQUIRED: 'Add --why "<what the person is trying to accomplish>" or set TOKENRIP_WHY. If your rip has no --why flag, run `rip self-update`.',
-  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). If it is your proposal, stop here: once it is decided, `rip workspace load` lists it under Waiting on you (approved: carry it out; sent back: change it as the comment says and propose again; cancelled: do not carry it out). To withdraw your own proposal, `rip task stop <id>` (back to To do) or `rip task cancel <id>`. If it is someone else\'s, leave it to its reviewer.',
-  TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never proposed. `rip task show <id>` shows where it stands.',
-  REVIEW_NOT_YOURS: 'Decide only reviews addressed to you: `rip task list --workspace-id <ws> --reviewer me`. A person decides theirs in the dashboard; never decide your own proposal.',
+  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). If it is your submission, stop here: an approved round finishes the task (`rip task show <id>` says how it was decided); a sent-back one comes back to you, and `rip workspace load` lists it under Waiting on you: change it as the comment says and submit again; a cancelled one is over. To withdraw your own submission, `rip task stop <id>` (back to To do) or `rip task cancel <id>`. If it is someone else\'s, leave it to its reviewer.',
+  TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. `rip task show <id>` shows where it stands.',
+  REVIEW_NOT_YOURS: 'Decide only reviews addressed to you: `rip task list --workspace-id <ws> --reviewer me`. A person decides theirs in the dashboard; never decide your own submission.',
   INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`). Reason says why this one was refused; Candidates lists whom you can name.',
-  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who proposed: not yourself on your own proposal, and not the open round\'s proposer when you re-address a review with `rip task update --reviewer`. When proposing, omit --reviewer to ask your own person, or name the reviewer the task already has.',
-  TOO_MANY_PROPOSALS: 'You have 200 proposals waiting In review in this workspace. Wait for decisions, or withdraw some with `rip task stop <id>`, before proposing more.',
+  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. When submitting, omit --reviewer to ask your own person, or name the reviewer the task already has.',
+  TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace. Wait for decisions, or withdraw some with `rip task stop <id>`, before submitting more.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds. Finish it as it stands, or create a new task for the rest.',
-  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result-text "…"`.',
+  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result-text "…"`; a failed task waits on a person, who retries or cancels it.',
+  TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong; tell your person if they have not seen it.',
   OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, so do not send again. If its claim is stuck, settle it with `rip output update <id> --status sent|failed`.',
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
-  JOB_NAME_TAKEN: 'A job in this workspace already has that name, an archived one included: choose another name, or find the archived one with `rip job list --workspace-id <ws> --archived` and restore it (`rip job update <id> --restore`).',
-  JOB_NOT_FOUND: 'No job you can read has that id: `rip job list --workspace-id <ws>` lists them.',
+  DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws> --expected-revision <n>` (`--restore` brings back an archived one; `rip definition list --workspace-id <ws> --archived` lists them).',
+  TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger is never edited; turn it on or off with `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
+  TRIGGER_NOT_FOUND: 'No trigger you can read has that id: `rip trigger list --workspace-id <ws>` lists them.',
+  DEFINITION_NOT_FOUND: 'No task definition you can read matches: name it by its id, or by its type with --workspace-id. `rip definition list --workspace-id <ws>` lists them.',
+  REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed definition. Give your person the page in the message.',
+  REVIEW_REQUIRED: 'This task\'s type is reviewed (its task definition requires it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who: your own person; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report of this type is refused too: submit it, or report it without --type.',
   VERSION_IN_USE: "A task's review round uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round.",
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',
@@ -212,6 +225,8 @@ export const ERROR_HINTS: Record<string, string> = {
   MAILBOX_CODE_INVALID: 'Use the six-digit code from the latest confirmation email: `rip notify mailbox --code <code>`. Five wrong codes end it; then set the address again.',
   MAILBOX_CODE_EXPIRED: 'The code lasted 30 minutes or five tries. Set the address again for a new one: `rip notify mailbox <address>`.',
   MAILBOX_NOT_PENDING: 'No code is waiting. Set the address first (`rip notify mailbox <address>`), then confirm with the emailed code; `rip notify` shows the mailbox.',
+  ENDPOINT_NOT_SET: 'This agent has no endpoint. Register one first: `rip notify endpoint set <address> --header-env <VAR>`; `rip notify` shows how this agent is reached.',
+  ENDPOINT_ADDRESS_NOT_ALLOWED: 'Nothing was stored. Use a public https address whose name resolves to public addresses only, then set it again.',
   NO_TABLE_KEY: 'An upsert matches on the table\'s key, and this table has none: append without --upsert, or mark one column unique: true in its schema (rip artifact patch --metadata).',
   DUPLICATE_UNIQUE_VALUE: 'Nothing was written: the table\'s key column already holds this value, or the call repeats it. Change or remove the repeated value; to update a stored row instead, append with `--upsert` (it matches on the key).',
 };

@@ -6,7 +6,9 @@ import { labelFlags } from './task.js';
 
 /**
  * `rip output record|update|list` over `/v0/outputs` (leverage plan M5): an output records one thing an agent did outside Tokenrip, including a deploy
- * (sent, posted, published or deployed), with or without a task. To send once only,
+ * (sent, posted, published or deployed), on a task: with none named, the server files a record of
+ * work for it when it is sent (chains and triggers plans M10 and M15: at once when recorded sent, at
+ * `rip output update --status sent` for a claim) and the reply names it. To send once only,
  * record it `--status sending` with a `--key`, send, then `rip output update <id> --status sent`.
  */
 
@@ -19,7 +21,6 @@ export interface OutputRecordOptions {
   /** `<artifact>` or `<artifact>@<version>` (a number or a version id). */
   file?: string;
   task?: string;
-  job?: string;
   label?: string[];
   status?: string;
   key?: string;
@@ -33,7 +34,6 @@ export interface OutputUpdateOptions {
 
 export interface OutputListOptions {
   workspaceId: string;
-  job?: string;
   /** `--by-agent`: the handle (`--agent` is the CLI's global identity switch). */
   byAgent?: string;
   kind?: string;
@@ -69,7 +69,7 @@ const outputPath = (id?: string) => (id ? `/v0/outputs/${encodeURIComponent(id)}
 
 export async function outputRecord(options: OutputRecordOptions): Promise<void> {
   const body: Record<string, unknown> = { workspaceId: options.workspaceId, kind: options.kind };
-  for (const field of ['target', 'ref', 'text', 'task', 'job', 'status', 'key'] as const) {
+  for (const field of ['target', 'ref', 'text', 'task', 'status', 'key'] as const) {
     if (options[field] !== undefined) body[field] = options[field];
   }
   if (options.file !== undefined) body.file = fileFlag(options.file);
@@ -91,7 +91,7 @@ export async function outputUpdate(id: string, options: OutputUpdateOptions): Pr
 
 export async function outputList(options: OutputListOptions): Promise<void> {
   const q = new URLSearchParams({ workspaceId: options.workspaceId });
-  for (const field of ['job', 'kind', 'task', 'status', 'since', 'until', 'limit', 'cursor'] as const) {
+  for (const field of ['kind', 'task', 'status', 'since', 'until', 'limit', 'cursor'] as const) {
     if (options[field] !== undefined) q.set(field, options[field]!);
   }
   if (options.byAgent !== undefined) q.set('agent', options.byAgent);

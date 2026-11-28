@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
-import { formatMailbox, formatNoticeSettings } from '../formatters.js';
+import { formatEndpointRemoved, formatEndpointSet, formatEndpointTest, formatMailbox, formatNoticeSettings } from '../formatters.js';
 
 /**
  * `rip notify …` — who hears about workspace work by email: this agent's notification settings
@@ -9,7 +10,9 @@ import { formatMailbox, formatNoticeSettings } from '../formatters.js';
  * mailbox. Rides agent REST (`GET/PATCH /v0/notifications`, `POST /v0/notifications/mailbox` and
  * `POST /v0/notifications/mailbox/confirm`); mirrors: the dashboard's Settings and Agents pages, MCP
  * `notification_settings_get`, `notification_settings_set` and `notification_mailbox` (MCP sets and
- * removes the mailbox; the code is confirmed here or on the Agents page, never over MCP). Settings
+ * removes the mailbox; the code is confirmed here or on the Agents page, never over MCP). This agent's
+ * endpoint (`POST /v0/notifications/endpoint`, `…/test`, `…/remove`) has no MCP tool: its mirror is
+ * the Agents page, and a chat never carries the address or its header. Settings
  * are not workspace content, so none of these records a why (`--why` is accepted, not recorded).
  */
 
@@ -40,6 +43,9 @@ export async function notifySet(
   }
   if (named === 0 && options.tellPerson === undefined) {
     throw new CliError('INVALID_ARGUMENT', 'Nothing to change. Give <workspace-id> <type> <off|soon|digest>, or --tell-person <on|off>.');
+  }
+  if (type !== undefined && REMOVED_NOTICE_TYPES.has(type)) {
+    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. Two types remain: addressed and messages.`);
   }
   if (options.forPerson && options.tellPerson !== undefined) {
     throw new CliError('INVALID_ARGUMENT', "--tell-person is this agent's own switch; leave out --for-person.");
@@ -88,6 +94,64 @@ export async function notifyMailbox(address: string | undefined, options: { code
     throw err;
   }
 }
+
+/**
+ * `rip notify endpoint set <address> [--header <line> | --header-env <VAR> | --header-stdin]` registers
+ * or replaces this agent's endpoint, the https address Tokenrip calls when work becomes its turn
+ * (`POST /v0/notifications/endpoint` `{ address, header? }`). The header line (`Name: value`) is a
+ * secret, so it can come from an environment variable or stdin, as `rip connection` takes a secret,
+ * and stay out of the command line. The server checks both; no output repeats either: the reply's
+ * `reach` names only the host and the header's name.
+ */
+export async function notifyEndpointSet(address: string, options: EndpointHeaderOptions): Promise<void> {
+  const header = resolveEndpointHeader(options);
+  const { client } = requireAuthClient();
+  const { data } = await client.post('/v0/notifications/endpoint', header === undefined ? { address } : { address, header });
+  outputSuccess(data.data, formatEndpointSet);
+}
+
+/** `rip notify endpoint test` — one real call marked as a test, now (`POST /v0/notifications/endpoint/test`). */
+export async function notifyEndpointTest(): Promise<void> {
+  const { client } = requireAuthClient();
+  const { data } = await client.post('/v0/notifications/endpoint/test', {});
+  outputSuccess(data.data, formatEndpointTest);
+}
+
+/** `rip notify endpoint remove` — the mailbox or the person takes over (`POST /v0/notifications/endpoint/remove`). */
+export async function notifyEndpointRemove(): Promise<void> {
+  const { client } = requireAuthClient();
+  const { data } = await client.post('/v0/notifications/endpoint/remove', {});
+  outputSuccess(data.data, formatEndpointRemoved);
+}
+
+export interface EndpointHeaderOptions {
+  header?: string;
+  headerEnv?: string;
+  headerStdin?: boolean;
+}
+
+/** The header line from at most one source: the flag, an environment variable or stdin. No message names its value. */
+function resolveEndpointHeader(options: EndpointHeaderOptions): string | undefined {
+  const given = [options.header !== undefined, options.headerEnv !== undefined, options.headerStdin === true].filter(Boolean).length;
+  if (given > 1) throw new CliError('INVALID_ARGUMENT', 'Give the header one way: --header <line>, --header-env <VAR> or --header-stdin.');
+  if (options.headerEnv !== undefined) {
+    const value = process.env[options.headerEnv]?.trim();
+    if (!value) throw new CliError('INVALID_ARGUMENT', `Environment variable ${options.headerEnv} is empty or unset.`);
+    return value;
+  }
+  if (options.headerStdin) {
+    const value = fs.readFileSync(0, 'utf8').trim();
+    if (!value) throw new CliError('INVALID_ARGUMENT', 'No header line received on stdin.');
+    return value;
+  }
+  if (options.header === undefined) return undefined;
+  const value = options.header.trim();
+  if (!value) throw new CliError('INVALID_ARGUMENT', 'The header line is empty. Give it as one line "Name: value", or leave --header out.');
+  return value;
+}
+
+/** The three notice types removed in 2.6.36 (reactor-and-delivery design § 6): refused here before any request. */
+const REMOVED_NOTICE_TYPES = new Set(['new_files', 'changed_files', 'tasks_done']);
 
 /** Refusals of a mailbox code for want of exactly one verified person behind the agent. */
 const MAILBOX_OPERATOR_REFUSALS = new Set(['NO_OPERATOR', 'OPERATOR_AMBIGUOUS']);

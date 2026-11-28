@@ -1,0 +1,130 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { requireAuthClient } from '../auth-client.js';
+import { outputSuccess } from '../output.js';
+import { CliError } from '../errors.js';
+import { formatDefinition, formatDefinitionList, formatDefinitionVersions } from '../formatters.js';
+import { parseRevision } from '../input.js';
+
+/**
+ * `rip definition create|update|show|versions|list` over `/v0/definitions` (task definitions plan
+ * M2): a task definition says, for one task type in a workspace, what it is for, how it is done
+ * (instructions saved whole as numbered versions), who does it and whether a person reviews it.
+ * Every member reads them; whoever edits tasks writes them; turning review off is a workspace
+ * admin's, in their own browser (`REVIEW_OFF_FORBIDDEN` names the page).
+ *
+ * A definition is named by its id, or by its type with `--workspace-id`.
+ */
+
+interface DefinitionFields {
+  purpose?: string | false;
+  instructionsFile?: string;
+  doer?: string | false;
+  reviewer?: string | false;
+  review?: string;
+}
+
+export interface DefinitionCreateOptions extends DefinitionFields {
+  workspaceId: string;
+}
+
+export interface DefinitionUpdateOptions extends DefinitionFields {
+  workspaceId?: string;
+  expectedRevision: string;
+  archive?: boolean;
+  restore?: boolean;
+}
+
+function invalid(message: string): CliError {
+  return new CliError('INVALID_ARGUMENT', message);
+}
+
+/**
+ * `--instructions-file`: the file's text, sent whole as it is (an empty file is empty instructions).
+ * A missing file is `FILE_NOT_FOUND`; a directory or a file that cannot be read is `INVALID_ARGUMENT`.
+ */
+function instructionsFrom(file: string): string {
+  const absPath = path.resolve(file);
+  if (!fs.existsSync(absPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
+  if (fs.statSync(absPath).isDirectory()) throw invalid(`--instructions-file names a file of markdown, and ${absPath} is a directory.`);
+  try {
+    return fs.readFileSync(absPath, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw invalid(`--instructions-file could not be read${code ? ` (${code})` : ''}: ${absPath}. Check that the file is readable.`);
+  }
+}
+
+/** `--review`: required or none, as the API takes it. */
+function reviewFlag(value: string): string {
+  if (value !== 'required' && value !== 'none') throw invalid(`--review takes required or none, got "${value}".`);
+  return value;
+}
+
+/** The fields both writes send, each only when given; `false` (`--no-<flag>`) sends null. */
+function fieldsOf(options: DefinitionFields): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (options.purpose !== undefined) body.purpose = options.purpose === false ? null : options.purpose;
+  if (options.instructionsFile !== undefined) body.instructions = instructionsFrom(options.instructionsFile);
+  if (options.doer !== undefined) body.doer = options.doer === false ? null : options.doer;
+  if (options.reviewer !== undefined) body.reviewer = options.reviewer === false ? null : options.reviewer;
+  if (options.review !== undefined) body.review = reviewFlag(options.review);
+  return body;
+}
+
+const definitionPath = (definition?: string, rest = '') => (definition ? `/v0/definitions/${encodeURIComponent(definition)}${rest}` : '/v0/definitions');
+
+/** The query naming a definition's workspace, when it is named by its type. */
+function scoped(options: { workspaceId?: string }, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams({ ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}), ...extra });
+  const text = q.toString();
+  return text ? `?${text}` : '';
+}
+
+export async function definitionCreate(type: string, options: DefinitionCreateOptions): Promise<void> {
+  const body = { workspaceId: options.workspaceId, type, ...fieldsOf(options) };
+  const { client } = requireAuthClient();
+  const { data } = await client.post(definitionPath(), body);
+  outputSuccess(data.data, formatDefinition);
+}
+
+export async function definitionUpdate(definition: string, options: DefinitionUpdateOptions): Promise<void> {
+  if (options.archive && options.restore) throw invalid('Give --archive or --restore, not both.');
+  const body: Record<string, unknown> = {
+    ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+    expectedRevision: parseRevision(options.expectedRevision, 'rip definition show <definition>'),
+    ...fieldsOf(options),
+  };
+  if (options.archive) body.archived = true;
+  if (options.restore) body.archived = false;
+  const { client } = requireAuthClient();
+  const { data } = await client.patch(definitionPath(definition), body);
+  outputSuccess(data.data, formatDefinition);
+}
+
+export async function definitionShow(definition: string, options: { workspaceId?: string; instructionsVersion?: string }): Promise<void> {
+  const extra: Record<string, string> = {};
+  if (options.instructionsVersion !== undefined) {
+    if (!/^[1-9][0-9]*$/.test(options.instructionsVersion)) throw invalid(`--instructions-version must be a whole number of at least 1 (rip definition versions lists them), got "${options.instructionsVersion}".`);
+    extra.version = options.instructionsVersion;
+  }
+  const { client } = requireAuthClient();
+  const { data } = await client.get(`${definitionPath(definition)}${scoped(options, extra)}`);
+  outputSuccess(data.data, formatDefinition);
+}
+
+export async function definitionVersions(definition: string, options: { workspaceId?: string; cursor?: string }): Promise<void> {
+  const { client } = requireAuthClient();
+  const { data } = await client.get(`${definitionPath(definition, '/versions')}${scoped(options, options.cursor ? { cursor: options.cursor } : {})}`);
+  outputSuccess(data.data, formatDefinitionVersions);
+}
+
+export async function definitionList(options: { workspaceId: string; archived?: boolean; cursor?: string; limit?: string }): Promise<void> {
+  const q = new URLSearchParams({ workspaceId: options.workspaceId });
+  if (options.archived) q.set('archived', 'true');
+  if (options.cursor) q.set('cursor', options.cursor);
+  if (options.limit) q.set('limit', options.limit);
+  const { client } = requireAuthClient();
+  const { data } = await client.get(`${definitionPath()}?${q}`);
+  outputSuccess(data.data, formatDefinitionList);
+}

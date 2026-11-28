@@ -729,7 +729,66 @@ interface NoticeSettingsView {
   defaults: Record<string, string>;
   overrides: Array<{ workspaceId: string; workspaceName: string; type: string; delivery: string }>;
   agent?: { mailbox: string | null; confirmed: boolean; pendingUntil: string | null; tellPerson: boolean };
+  /** How the agent is reached now; absent on a server from before endpoints, and for the person. */
+  reach?: NoticeReach;
   workspace?: { workspaceId: string; types: Record<string, { delivery: string; isDefault: boolean }> };
+}
+
+/**
+ * The server's `reach` (reactor and delivery design § 5.8): the channel in use, the endpoint (its host
+ * and header name only: never the address or the header's value) and one sentence for the agent.
+ * Read defensively: the CLI can be newer than the server it talks to.
+ */
+interface NoticeReach {
+  channel?: 'endpoint' | 'mailbox' | 'person' | 'nobody';
+  endpoint?: {
+    host?: string; headerName?: string | null; state?: 'active' | 'paused'; failedCalls?: number; pausedAt?: string | null;
+    lastCall?: { at?: string; result?: string; httpStatus?: number | null } | null; heldUntil?: string | null;
+    setBy?: 'agent' | 'person'; setAt?: string;
+  };
+  note?: string;
+}
+
+const LADDER_HEADING = 'Reached by (the first that applies is used; > marks the one in use):';
+
+/** `host, header Name` or `host, no header`: what may be shown of an endpoint. */
+function endpointHostAndHeader(endpoint: NonNullable<NoticeReach['endpoint']>): string {
+  return `${endpoint.host ?? '?'}, ${endpoint.headerName ? `header ${endpoint.headerName}` : 'no header'}`;
+}
+
+/** The endpoint rung: facts only (host, header name, state, hold, last call, who set it); the server's note words the reason. */
+function endpointRung(endpoint: NoticeReach['endpoint']): string {
+  if (!endpoint) return 'none (to be called, register one: rip notify endpoint set <address> --header-env <VAR>)';
+  const parts = [endpointHostAndHeader(endpoint)];
+  if (endpoint.state === 'paused') {
+    const failed = endpoint.failedCalls ?? 0;
+    parts.push(`paused${endpoint.pausedAt ? ` ${endpoint.pausedAt}` : ''} after ${failed} failed call${failed === 1 ? '' : 's'}`);
+  } else {
+    parts.push(endpoint.state ?? 'active');
+  }
+  if (endpoint.heldUntil) parts.push(`calls held until ${endpoint.heldUntil}`);
+  const last = endpoint.lastCall;
+  parts.push(last?.result
+    ? `last call${last.at ? ` ${last.at}` : ''} ${last.result} (${last.httpStatus == null ? 'no HTTP answer' : `HTTP ${last.httpStatus}`})`
+    : 'no call yet');
+  if (endpoint.setBy) parts.push(`set by ${endpoint.setBy === 'person' ? 'your person' : 'the agent'}${endpoint.setAt ? ` ${endpoint.setAt}` : ''}`);
+  return `${parts.join(' · ')}${endpoint.state === 'paused' ? ' (resume it: rip notify endpoint test)' : ''}`;
+}
+
+/** The ladder: endpoint, mailbox, person, the rung in use marked, then the server's note. */
+function reachLadderLines(reach: NoticeReach, agent: NoticeSettingsView['agent']): string[] {
+  const rung = (channel: NonNullable<NoticeReach['channel']>, text: string) =>
+    `  ${reach.channel === channel ? '>' : ' '} ${channel.padEnd(10)}${text}`;
+  const lines = [
+    LADDER_HEADING,
+    rung('endpoint', endpointRung(reach.endpoint)),
+    rung('mailbox', agent ? noticeMailboxLine(agent) : 'unknown'),
+    rung('person', !agent ? 'unknown' : agent.tellPerson
+      ? 'on: work waiting on this agent is emailed to its person'
+      : 'off: nobody is emailed about work waiting on this agent'),
+  ];
+  if (reach.note) lines.push(`  ${reach.note}`);
+  return lines;
 }
 
 function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): string {
@@ -737,6 +796,32 @@ function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): str
   if (agent.confirmed) return `${agent.mailbox}, confirmed`;
   if (agent.pendingUntil) return `${agent.mailbox}, waiting for the emailed code until ${agent.pendingUntil} (rip notify mailbox --code <code>)`;
   return `${agent.mailbox}, not confirmed and no code waiting (set it again: rip notify mailbox ${agent.mailbox})`;
+}
+
+/**
+ * Under an agent's overrides: when its own settings do nothing yet. Without `reach` (a server from before
+ * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent reached by
+ * its endpoint or mailbox is told itself (only `messages` still needs a mailbox when it is called); one
+ * reached by its person or nobody is not.
+ */
+function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach: NoticeReach | undefined, overrides: NoticeSettingsView['overrides']): string | null {
+  const on = overrides.filter((o) => o.delivery !== 'off');
+  if (!reach) {
+    return !agent.confirmed && on.length
+      ? "These take effect only once this agent confirms a mailbox (rip notify mailbox <address>). Until then, work waiting on it goes to its person, by the person's addressed setting; to change what the person hears, use --for-person."
+      : null;
+  }
+  if (reach.channel === 'mailbox') return null;
+  if (reach.channel === 'endpoint') {
+    return !agent.confirmed && on.some((o) => o.type === 'messages')
+      ? 'Chat message settings (messages) take effect only once this agent confirms a mailbox (rip notify mailbox <address>); its endpoint is called only for work waiting on it.'
+      : null;
+  }
+  if (!on.length) return null;
+  const meanwhile = reach.channel === 'person'
+    ? "work waiting on it goes to its person, by the person's addressed setting; to change what the person hears, use --for-person."
+    : 'nobody is told about work waiting on it.';
+  return `These take effect only once this agent is reached itself, by an endpoint (rip notify endpoint set) or a confirmed mailbox (rip notify mailbox <address>). Until then, ${meanwhile}`;
 }
 
 /** `rip notify`, `rip notify set`, `rip notify digest` — whose settings, the digest, the defaults and what differs. */
@@ -752,7 +837,10 @@ export const formatNoticeSettings: Formatter = (data) => {
     `  digest:      ${hour} ${zone}`,
     `  defaults:    ${Object.entries(view.defaults).map(([type, delivery]) => `${type} ${delivery}`).join(', ')}`,
   ];
-  if (view.agent) {
+  if (isAgent && view.reach) {
+    lines.push(...reachLadderLines(view.reach, view.agent));
+  } else if (view.agent) {
+    // A server from before endpoints sends no `reach`: the mailbox and the switch alone.
     lines.push(`  mailbox:     ${noticeMailboxLine(view.agent)}`);
     lines.push(view.agent.tellPerson
       ? '  tell person: on (while this agent has no confirmed mailbox, work waiting on it goes to its person)'
@@ -763,23 +851,53 @@ export const formatNoticeSettings: Formatter = (data) => {
   } else {
     lines.push('Changed from the defaults:');
     for (const o of view.overrides) lines.push(`  ${o.workspaceName} (${o.workspaceId}): ${o.type} ${o.delivery}`);
-    if (view.agent && !view.agent.confirmed && view.overrides.some((o) => o.delivery !== 'off')) {
-      lines.push("  These take effect only once this agent confirms a mailbox (rip notify mailbox <address>). Until then, work waiting on it goes to its person, by the person's addressed setting; to change what the person hears, use --for-person.");
-    }
+    const warning = view.agent ? overrideWarning(view.agent, view.reach, view.overrides) : null;
+    if (warning) lines.push(`  ${warning}`);
   }
   if (view.workspace) {
     lines.push(`In workspace ${view.workspace.workspaceId}:`);
-    for (const [type, setting] of Object.entries(view.workspace.types)) {
-      lines.push(`  ${type.padEnd(15)}${setting.delivery}${setting.isDefault ? ' (default)' : ''}`);
+    const types = Object.entries(view.workspace.types);
+    const width = Math.max(...types.map(([type]) => type.length)) + 2;
+    for (const [type, setting] of types) {
+      lines.push(`  ${type.padEnd(width)}${setting.delivery}${setting.isDefault ? ' (default)' : ''}`);
     }
   }
   return lines.join('\n');
 };
 
+/** `rip notify endpoint set` — what was registered (the host and the header's name), the next step, and the server's note. */
+export const formatEndpointSet: Formatter = (data) => {
+  const reach = ((data as Record<string, unknown>).reach ?? {}) as NoticeReach;
+  const endpoint = reach.endpoint;
+  const lines = [endpoint
+    ? `Endpoint registered: ${endpointHostAndHeader(endpoint)}. The address and the header value are stored encrypted and never shown.`
+    : 'Endpoint registered. The address and the header value are stored encrypted and never shown.',
+  'Nothing was called. Send one test call: rip notify endpoint test'];
+  if (reach.note) lines.push(reach.note);
+  return lines.join('\n');
+};
+
+/** `rip notify endpoint test` — the result and the HTTP status, then the server's note (which says whether it is paused). */
+export const formatEndpointTest: Formatter = (data) => {
+  const reply = data as { result?: string; httpStatus?: number | null; reach?: NoticeReach };
+  const lines = [`Test call: ${reply.result ?? 'unknown'} (${reply.httpStatus == null ? 'no HTTP answer' : `HTTP ${reply.httpStatus}`}).`];
+  if (reply.reach?.note) lines.push(reply.reach.note);
+  return lines.join('\n');
+};
+
+/** `rip notify endpoint remove` — removed, and the server's note says what takes over. */
+export const formatEndpointRemoved: Formatter = (data) => {
+  const reach = ((data as Record<string, unknown>).reach ?? {}) as NoticeReach;
+  return ['Endpoint removed.', ...(reach.note ? [reach.note] : [])].join('\n');
+};
+
 /** `rip notify mailbox` — where the agent's mailbox stands after the call, and the next step. */
 export const formatMailbox: Formatter = (data) => {
-  const agent = (data as unknown as NoticeSettingsView).agent;
+  const view = data as unknown as NoticeSettingsView;
+  const agent = view.agent;
+  // The reply is the settings view, whose `reach` says what takes over (an endpoint, or the person); a server from before endpoints sends none.
   if (!agent || agent.mailbox === null) {
+    if (view.reach?.note) return ['This agent has no mailbox.', view.reach.note].join('\n');
     return agent && !agent.tellPerson
       ? 'This agent has no mailbox. Nobody is emailed about work waiting on it (tell person is off).'
       : 'This agent has no mailbox. Work waiting on it goes to its person by email.';
@@ -1321,7 +1439,7 @@ function deciderWords(r: Record<string, any>): string {
 }
 
 /** `waitsOn.to` in words, after "to". */
-const WAITS_ON_TO_WORDS: Record<string, string> = { do: 'do it', carry_out: 'carry it out', decide: 'decide', finish: 'finish' };
+const WAITS_ON_TO_WORDS: Record<string, string> = { do: 'do it', decide: 'decide', finish: 'finish', retry: 'retry or cancel it' };
 
 /**
  * Who a task waits on and why, from the server's `waitsOn` (task turns plan M7): "~alek to decide",
@@ -1335,7 +1453,7 @@ export function waitsOnWords(t: Record<string, any>): string | null {
   const waits = t.waitsOn;
   if (!waits || typeof waits !== 'object') return null;
   let who: string;
-  if (waits.who === 'anyone') who = waits.to === 'decide' ? 'any person who can edit tasks' : 'anyone';
+  if (waits.who === 'anyone') who = waits.to === 'decide' || waits.to === 'retry' ? 'any person who can edit tasks' : 'anyone';
   else if (waits.who === 'holder' && t.holder) who = holderWho(t.holder as TaskHolderView);
   else if ((waits.who === 'assignee' || waits.who === 'reviewer') && t[waits.who]) who = principalWho(t[waits.who] as TaskPrincipalView);
   else who = `its ${waits.who}`;
@@ -1348,7 +1466,7 @@ const WHY_PLACEHOLDER = '--why "…"';
 
 /**
  * The commands that make each move the server lists in `moves`, each one runnable as written once
- * its placeholders are filled: a command that needs a why shows `--why "…"` (propose and decide;
+ * its placeholders are filled: a command that needs a why shows `--why "…"` (submit and decide;
  * the moves and a later result on a Done task need none), and decide prints its two choices as two
  * commands, never joined by `|`, which a shell reads as a pipe. A refused move's answer carries no
  * revision, so decide then shows `<revision>`: the task's read supplies it. A move this CLI does
@@ -1359,9 +1477,10 @@ function moveCommands(move: string, id: string, revision: unknown): string[] {
     case 'start': return [`rip task start ${id}`];
     case 'stop': return [`rip task stop ${id}`];
     case 'complete': return [`rip task done ${id}`];
+    case 'fail': return [`rip task fail ${id} --result "…"`];
     case 'cancel': return [`rip task cancel ${id}`];
     case 'reopen': return [`rip task reopen ${id}`];
-    case 'propose': return [`rip task propose ${id} --draft-file <path> ${WHY_PLACEHOLDER}`];
+    case 'submit': return [`rip task submit ${id} --draft-file <path> ${WHY_PLACEHOLDER}`];
     case 'decide': {
       const expected = `--expected-revision ${revision ?? '<revision>'} ${WHY_PLACEHOLDER}`;
       return [`rip task decide ${id} --approve ${expected}`, `rip task decide ${id} --send-back --comment "…" ${expected}`];
@@ -1410,9 +1529,9 @@ function indented(text: string, indent = '  '): string[] {
   return String(text).split('\n').map((line) => (line ? `${indent}${line}` : ''));
 }
 
-/** A task's two tags as one column: `type/step`, `-` for a missing one; `-` alone when it has neither. */
-function taskTags(t: Record<string, any>): string {
-  return t.type || t.step ? `${t.type ?? '-'}/${t.step ?? '-'}` : '-';
+/** A task's type as one column, `-` when it has none. */
+function taskTypeColumn(t: Record<string, any>): string {
+  return t.type ?? '-';
 }
 
 /** A task's labels as one line (`client:acme, urgent`); empty when it has none, or the server sends none. */
@@ -1420,12 +1539,7 @@ function taskLabels(t: Record<string, any>): string {
   return Array.isArray(t.labels) ? (t.labels as string[]).join(', ') : '';
 }
 
-/** A task's job as `name [id]`; `-` when it has none. */
-function taskJob(job: { id?: string; name?: string } | null | undefined): string {
-  return job ? `${job.name} [${job.id}]` : '-';
-}
-
-/** `rip task list` — one row per task: the status as sent, tags (type/step), title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id, its job and its labels. */
+/** `rip task list` — one row per task: the status as sent, its type, title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id and its labels. */
 export const formatTaskList: Formatter = (data) => {
   const tasks = ((data as any).tasks ?? []) as Array<Record<string, any>>;
   const nextCursor = (data as any).nextCursor as string | null;
@@ -1433,8 +1547,7 @@ export const formatTaskList: Formatter = (data) => {
   const lines = tasks.map((t) => {
     const who = taskWho(t);
     const labels = taskLabels(t);
-    const job = t.job ? `  (job ${t.job.name})` : '';
-    return `${String(t.status).padEnd(9)} ${taskTags(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${job}${labels ? `  ${labels}` : ''}`;
+    return `${String(t.status).padEnd(9)} ${taskTypeColumn(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${labels ? `  ${labels}` : ''}`;
   });
   // The cursor only encodes the active order's key, so it has to be replayed against the
   // same filters — printing a bare command would silently paginate a different query.
@@ -1443,13 +1556,13 @@ export const formatTaskList: Formatter = (data) => {
 };
 
 /**
- * The approved round's final text is labelled by the status: still to carry out (To do, Doing),
- * carried out (Done), or neither (Cancelled). The exact characters are `approvedRound.final.text` in
- * `--json`; this prints them indented.
+ * The approved round's final text is labelled by the status: the task's result (Done, where an
+ * approval leaves it), or the text alone (To do or Doing, on a task approved before an approval
+ * finished it; Cancelled). The exact characters are `approvedRound.final.text` in `--json`; this
+ * prints them indented.
  */
 function finalTextLabel(status: unknown, number: number): string {
-  if (status === 'todo' || status === 'doing') return `Approved text (round ${number}, carry out exactly this):`;
-  if (status === 'done') return `Approved text (round ${number}, carried out):`;
+  if (status === 'done') return `Approved text (round ${number}, the result):`;
   return `Approved text (round ${number}):`;
 }
 
@@ -1459,10 +1572,10 @@ function versionWords(version: { id: string; number: number } | null | undefined
 }
 
 /**
- * A round's draft files (task rounds plan M7), one per part in the proposer's order: the file by
+ * A round's draft files (task rounds plan M7), one per part in the submitter's order: the file by
  * title and id at its version, the approver's edit, whether the file changed since (and its current
  * version), and the command that diffs it against its base (the same file in the latest earlier
- * round at the same step). A purged file, or one the task's readers may not open, reads as such.
+ * round of the task that has it). A purged file, or one the task's readers may not open, reads as such.
  */
 function draftFileLines(parts: Array<Record<string, any>>): string[] {
   if (!parts.length) return [];
@@ -1491,25 +1604,19 @@ function roundVerdictLine(r: Record<string, any>): string {
 }
 
 /**
- * One round whole (`rip task show`): its step, proposer, verb and then (with who the next step is
- * for, when the round names one), how it ended, the then an
- * approval applied, the decision comment, the draft, the approver's edit and, on an open round, a
- * reviewer's saved edit. The text the approved
- * round leaves to carry out is printed once, as Approved text, so here the draft is left out when it
+ * One round whole (`rip task show`): its submitter and verb, how it ended, the decision
+ * comment, the draft, the approver's edit and, on an open round, a reviewer's saved edit. The text
+ * the approved round leaves as the task's result is printed once, as Approved text, so here the draft is left out when it
  * is that text, and the edit always is.
  */
 function roundLines(heading: string, r: Record<string, any>, approvedNumber: number | null, taskId: string): string[] {
   const approved = r.number === approvedNumber;
   const lines = [
     '', `${heading}:`,
-    `  Step:      ${r.step ?? '-'}`,
-    `  Proposed:  ${principalWho(r.proposedBy as TaskPrincipalView)} at ${r.proposedAt}`,
+    `  Submitted:  ${principalWho(r.submittedBy as TaskPrincipalView)} at ${r.submittedAt}`,
   ];
   if (r.approveVerb) lines.push(`  Approve:   ${r.approveVerb}`);
-  // Who the task is for at the next step once approved (the reviewer may change it).
-  if (r.then) lines.push(`  Then:      ${r.then}${r.thenAssignee ? `, for ${principalLine(r.thenAssignee as TaskPrincipalView)}` : ''}`);
   lines.push(`  Verdict:   ${roundVerdictLine(r)}`);
-  if (r.appliedThen) lines.push(`  Applied:   then ${r.appliedThen}`);
   if (r.comment) {
     lines.push(`  Comment:   [${r.comment.id}]${r.comment.body == null ? ' (deleted)' : ''}`);
     if (r.comment.body != null) lines.push(...indented(String(r.comment.body).replace(/\n+$/, ''), '    '));
@@ -1529,34 +1636,37 @@ function roundLines(heading: string, r: Record<string, any>, approvedNumber: num
 }
 
 /**
- * A round in the timeline (task rounds design §5.8): "Round 2 · draft · sent back by ~ana: <comment>",
- * a multi-line comment indented beneath, then the whys its proposal and decision were recorded with;
- * an open round reads as proposed. Its texts are cut to 512 bytes; `cut` points at the round whole.
+ * A round in the timeline (task rounds design §5.8): "Round 2 · sent back by ~ana: <comment>",
+ * a multi-line comment indented beneath, then the whys its submission and decision were recorded with;
+ * an open round reads as submitted. Its texts are cut to 512 bytes; `cut` points at the round whole.
  */
 function roundEntryLines(at: string, r: Record<string, any>, taskId: string | undefined): string[] {
   const verdict = verdictOf(r);
   const what = verdict
-    ? `${verdictWords(verdict)}${deciderWords(r)}${r.appliedThen ? `, then ${r.appliedThen}` : ''}${r.edits?.text != null ? ', with an edit' : ''}`
-    : `proposed by ${principalWho(r.proposedBy as TaskPrincipalView)}`;
-  const head = `  ${at}  Round ${r.number}${r.step ? ` · ${r.step}` : ''} · ${what}`;
+    ? `${verdictWords(verdict)}${deciderWords(r)}${r.edits?.text != null ? ', with an edit' : ''}`
+    : `submitted by ${principalWho(r.submittedBy as TaskPrincipalView)}`;
+  const head = `  ${at}  Round ${r.number} · ${what}`;
   const body = r.comment?.body != null ? String(r.comment.body).replace(/\n+$/, '') : null;
   const lines = body == null ? [head] : body.includes('\n') ? [`${head}:`, ...indented(body, '    ')] : [`${head}: ${body}`];
-  // The whys its proposal and its decision were recorded with, when those events are still kept.
-  if (r.proposal?.why) lines.push(`    why proposed: ${r.proposal.why}`);
+  // The whys its submission and its decision were recorded with, when those events are still kept.
+  if (r.submission?.why) lines.push(`    why submitted: ${r.submission.why}`);
   if (r.decision?.why && verdict) lines.push(`    why ${verdictWords(verdict)}: ${r.decision.why}`);
   if (r.cut) lines.push(`    (cut: rip task show ${taskId ?? '<id>'} --round ${r.number} prints it whole)`);
   return lines;
 }
 
-/** A timeline step from the activity log: when, the action, who, and the why (a browser step states none by design). */
+/** A timeline step from the activity log: when, the action (a failed task's reopen reads `retried`), who, and the why (a browser step states none by design). */
 function eventLine(at: string, step: Record<string, any>): string {
   const actor = step.actor as TaskPrincipalView | null;
   let who: string;
-  if (!actor) who = 'system';
+  // No actor: the lease sweep, or the start step that made a task when another finished (Tokenrip).
+  if (!actor) who = step.verb === 'task.created' ? 'Tokenrip' : 'system';
   else if (step.viaBrowser) who = whoWords({ mine: actor.mine, alias: actor.account.alias, accountId: actor.account.id, former: actor.account.former, inBrowser: true });
   else who = principalWho(actor);
   const why = step.why ?? (step.viaBrowser || !actor ? null : 'no stated goal');
-  return `  ${at}  ${verbAction(step.verb)}  ${who}${why ? `: ${why}` : ''}`;
+  // A reopen that left Failed is the task's retry (`from`, chains and triggers plan M19).
+  const action = step.verb === 'task.reopened' && step.from === 'failed' ? 'retried' : verbAction(step.verb);
+  return `  ${at}  ${action}  ${who}${why ? `: ${why}` : ''}`;
 }
 
 /**
@@ -1676,42 +1786,236 @@ function taskFileLine(file: TaskFileView): string {
 }
 
 /**
- * A task's workflow (job definitions plan M6), on `rip task show` and the start printers: where it
- * stands in its job's definition, the path, the step's schedule (job builder plan M3: its
- * expression and zone, or `on demand`), then the step's instructions. "Workflow: founder-posts ›
- * post · at draft (writer) → next edit"; the last main step says it ends with complete (or, with an
- * approval, in a proposal that returns to its proposer), a side step says so, a step with an approval names its
- * verb, and a step no longer in the definition says that. A task at no step (a closed task has none)
- * prints the job and definition alone.
+ * A task's definition (task definitions plan M4), on `rip task show` and the start printers: its type
+ * and id, its purpose, its review, and the instructions: on a pickup (`text` sent) their version, who
+ * saved them and the text whole; on a whole read the version alone. A typed task with no live
+ * definition says why.
  */
-function workflowLines(workflow: Record<string, any>, taskStep: string | null): string[] {
-  const head = `Workflow: ${workflow.job} › ${workflow.definition}`;
-  const step = workflow.step as Record<string, any> | null;
-  const path = (workflow.path ?? []) as string[];
-  const side = (workflow.side ?? []) as string[];
-  const pathLine = `  Path: ${path.join(' › ')}${side.length ? ` · side: ${side.join(', ')}` : ''}`;
-  // Only a step the task names can be outside the definition: a task at no step (a closed task has none) is not.
-  if (!step) return [taskStep ? `${head} · at ${taskStep} (not a step of the definition)` : head, pathLine];
-  const where = `at ${step.name}${step.role ? ` (${step.role})` : ''}`;
-  const approval = step.approvalVerb ? ` · ends in a proposal (${step.approvalVerb})` : '';
-  // The last main step ends with complete; with an approval, approving returns it to its proposer (design §8).
-  const last = step.approvalVerb ? ` · the last step: ends in a proposal (${step.approvalVerb}) that returns to its proposer` : ' · the last step: complete it';
-  const onward = step.next ? ` → next ${step.next}${approval}` : side.includes(step.name) ? ` · a side step${approval}` : last;
-  const lines = [`${head} · ${where}${onward}`, pathLine, `  Schedule: ${scheduleText(step)}`];
-  if (step.instructions) lines.push(...indented(step.instructions));
+function taskDefinitionLines(t: Record<string, any>): string[] {
+  if (t.definition === null) {
+    return [`Definition: none${t.definitionNote === 'archived' ? ` (the definition of ${t.type} is archived)` : ` (${t.type} has no task definition here)`}`];
+  }
+  const d = t.definition as Record<string, any> | undefined;
+  if (!d) return [];
+  const instructions = d.instructions as Record<string, any> | null;
+  const version = instructions ? `instructions v${instructions.version}` : 'no instructions';
+  const lines = [`Definition: ${d.type}  [${d.id}]  ${version}`];
+  if (d.purpose) lines.push(`Purpose:    ${d.purpose}`);
+  lines.push(`Review:     ${definitionReviewWords(d.review)}`);
+  if (instructions && typeof instructions.text === 'string') {
+    lines.push('', `Instructions (v${instructions.version}, saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}):`, ...indented(instructions.text));
+  }
   return lines;
 }
 
-/** A start by tags (task rounds plan M8): the task it took, or "No task" when none matched (nothing was taken). */
-export const formatTaskStarted: Formatter = (data) => {
-  const task = data.task as Record<string, unknown> | null | undefined;
-  return task ? formatTask(task) : 'No task: none matches, so nothing was taken.';
+/** Why a start named no doer (`startedBy.unaddressed`), in words: a fact about the start, never whose turn it is now. */
+const UNADDRESSED_WORDS: Record<string, string> = {
+  no_doer: 'nothing named one',
+  doer_gone: 'the doer named could no longer edit tasks here',
+  depth_limit: 'the chain was deeper than Tokenrip hands on by itself',
+};
+
+/** A task a start names: its title and id, or that it is gone. */
+function startTaskRef(task: { id: string; title: string } | null | undefined): string {
+  return task ? `${task.title}  [${task.id}]` : 'a task now gone';
+}
+
+/**
+ * What started a task Tokenrip started (chains and triggers plan M9; `startedBy`): a follow-on of a
+ * finished task, the approval of a submission handed back to its submitter, or a trigger (when a task
+ * was done, on its schedule, or when a file arrived), then the approved round with who approved it and
+ * the verb, the depth past one, and why the start named no doer. None for a task someone filed.
+ */
+function startedByLines(by: Record<string, any> | null | undefined): string[] {
+  if (!by || typeof by !== 'object') return [];
+  let head: string;
+  if (by.source === 'then_start') head = `a follow-on of ${startTaskRef(by.task)}`;
+  else if (by.source === 'approval') head = `the approval of ${startTaskRef(by.task)}, handed back to its submitter`;
+  else if (by.source === 'trigger') {
+    const trigger = by.trigger?.id ? `trigger ${by.trigger.id}` : 'a trigger now gone';
+    const kind = by.when?.kind;
+    if (kind === 'schedule') head = `${trigger}, on its schedule${by.dueAt ? `, due ${by.dueAt}` : ''}`;
+    else if (kind === 'file_added') head = by.file ? `${trigger}, when file ${by.file.id}${by.file.version != null ? ` (v${by.file.version})` : ''} arrived` : `${trigger}, when a file since purged arrived`;
+    else head = `${trigger}, when ${startTaskRef(by.task)} was done`;
+  } else head = 'Tokenrip';
+  const lines = [`Started by: ${head}`];
+  const pad = '            ';
+  if (typeof by.round === 'number') {
+    const who = by.approvedBy ? ` approved by ${principalWho(by.approvedBy as TaskPrincipalView)}` : '';
+    lines.push(`${pad}round ${by.round}${who}${by.approveVerb ? ` ("${by.approveVerb}")` : ''}`);
+  }
+  const facts: string[] = [];
+  if (typeof by.depth === 'number' && by.depth > 1) facts.push(`${by.depth} starts deep`);
+  if (by.unaddressed) facts.push(`named no doer: ${UNADDRESSED_WORDS[by.unaddressed] ?? by.unaddressed}`);
+  if (facts.length) lines.push(`${pad}${facts.join('; ')}`);
+  return lines;
+}
+
+/**
+ * What finishing the task will start, as things stand (`whenDone`): each follow-on with its doer and
+ * title, each trigger listening for its type, or the hand-back to the agent that submitted it; "nothing
+ * starts" for none. Null (done or cancelled) prints nothing. More triggers than listed name the list.
+ */
+function whenDoneLines(t: Record<string, any>): string[] {
+  const entries = t.whenDone as Array<Record<string, any>> | null | undefined;
+  if (!Array.isArray(entries)) return [];
+  const who = (entry: Record<string, any>) => (entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer");
+  const rows = entries.map((entry) => {
+    if (entry.by === 'submitter') return `a new task for ${who(entry)}, handed back on approval`;
+    if (entry.by === 'trigger') return `${entry.type} for ${who(entry)} (trigger ${entry.trigger?.id})`;
+    return `${entry.type ?? 'a task'} for ${who(entry)}, "${entry.title}"`;
+  });
+  if (typeof t.whenDoneTriggersTotal === 'number') {
+    rows.push(`(${t.whenDoneTriggersTotal} triggers listen for ${t.type}: rip trigger list --workspace-id ${t.workspaceId} --listening-for ${t.type})`);
+  }
+  if (!rows.length) return ['When done:  nothing starts'];
+  return rows.map((row, i) => `${i === 0 ? 'When done:  ' : '            '}${row}`);
+}
+
+/**
+ * What the task itself says starts when it is done (`thenStart`, as written; chains and triggers plan
+ * M9), beside `When done:`, which is what will start as things stand: each follow-on with its doer
+ * and title, `nothing` for the empty list (`--no-then-start`), `the default` for null. A server that
+ * sends no `thenStart` prints no line.
+ */
+function thenStartLines(t: Record<string, any>): string[] {
+  if (!('thenStart' in t)) return [];
+  const entries = t.thenStart as Array<Record<string, any>> | null;
+  if (entries === null) return ['Then start: the default'];
+  if (!entries.length) return ["Then start: nothing (the workspace's triggers still apply)"];
+  return entries.map((entry, i) => {
+    const who = entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer";
+    const title = entry.title ? `"${entry.title}"` : "with this task's title";
+    return `${i === 0 ? 'Then start: ' : '            '}${entry.type ?? 'a task'} for ${who}, ${title}`;
+  });
+}
+
+/** What the task's finishes started (`started`, newest first, at most 20; `startedTotal` counts them all). */
+function startedLines(t: Record<string, any>): string[] {
+  const rows = t.started as Array<Record<string, any>> | undefined;
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const total = typeof t.startedTotal === 'number' ? t.startedTotal : rows.length;
+  const lines = ['', `Started (${total}, newest first):`];
+  for (const row of rows) {
+    const what = row.task ? `${row.task.title}  [${row.task.id}]  ${row.task.status}`
+      : row.state === 'waiting' ? '(not started yet)' : row.state === 'started' ? '(a task now gone)' : '(never started)';
+    lines.push(`  ${row.state}  ${what}  (${row.source})`);
+  }
+  if (total > rows.length) lines.push(`  (the newest ${rows.length} of ${total})`);
+  return lines;
+}
+
+/** A trigger's when in words: what it listens for, as `rip trigger list` and `show` print it. */
+function triggerWhenWords(when: Record<string, any>, long: boolean): string {
+  if (when.kind === 'schedule') {
+    // The server's words first when it has them ("Every Monday at 09:00"), then the expression as stored.
+    const base = when.words
+      ? `${when.words} (${when.timeZone}), on the schedule ${when.cron}`
+      : `on the schedule ${when.cron} (${when.timeZone})`;
+    if (!long) return base;
+    return `${base}${when.nextDueAt ? `; next due ${when.nextDueAt}` : '; off, so not due'}`;
+  }
+  if (when.kind === 'file_added') {
+    const folder = when.folder ?? {};
+    const trash = folder.inTrash ? ' (in the trash: starts nothing)' : '';
+    return long ? `a file arrives in ${folder.slug}  [${folder.id}]${trash}` : `when a file arrives in ${folder.slug}${trash}`;
+  }
+  return long ? `a ${when.type} task is done` : `when a ${when.type} task is done`;
+}
+
+/** One start of a trigger: when, its state, its depth, its cause, and the task it started. */
+function triggerFiringLine(firing: Record<string, any>): string {
+  const state = firing.state === 'dropped' ? `dropped${firing.dropReason ? ` (${firing.dropReason})` : ''}`
+    : firing.state === 'waiting' && firing.notBefore ? `waiting until ${firing.notBefore}` : String(firing.state);
+  const cause = firing.cause ?? {};
+  const after = cause.kind === 'schedule' ? (cause.dueAt ? `for ${cause.dueAt}` : '')
+    : cause.kind === 'file_added' ? (cause.file ? `after file ${cause.file.id}` : 'after a file since purged')
+      : `after ${startTaskRef(cause.task)}`;
+  const parts = [firing.at, state, `depth ${firing.depth}`, ...(after ? [after] : [])];
+  const task = firing.task ? `  → ${firing.task.title}  [${firing.task.id}]  ${firing.task.status}` : '';
+  return `  ${parts.join('  ')}${task}`;
+}
+
+/**
+ * `rip trigger add|show|on|off` (chains and triggers plan M9): the trigger, on or off, the definition
+ * it starts, its when (a schedule's next due time; a folder in the trash), who added it, its last start,
+ * what waits, its page, and on `show` its starts, newest first, with the command for older ones.
+ */
+export const formatTrigger: Formatter = (data) => {
+  const t = data as Record<string, any>;
+  const lines = [
+    `Trigger ${t.id}  ${t.on ? 'on' : 'off'}`,
+    `Starts:     ${t.definition?.type}  [${t.definition?.id}]${t.definition?.archived ? '  (archived: starts nothing until restored)' : ''}`,
+    `When:       ${triggerWhenWords(t.when ?? {}, true)}`,
+    `Added:      ${t.addedAt} by ${t.addedBy ? principalWho(t.addedBy as TaskPrincipalView) : '-'}`,
+    `Last start: ${t.lastStart ? `${t.lastStart.at}, ${startTaskRef(t.lastStart.task)}` : 'none yet'}`,
+  ];
+  if (t.waiting > 0) lines.push(`Waiting:    ${t.waiting} start${t.waiting === 1 ? '' : 's'}`);
+  lines.push(`Page:       ${t.page}`);
+  if (Array.isArray(t.firings)) {
+    if (!t.firings.length) lines.push('', 'Starts: none yet');
+    else lines.push('', 'Starts (newest first):', ...t.firings.map(triggerFiringLine));
+    if (t.nextCursor) lines.push(`  (older: rip trigger show ${t.id} --cursor ${t.nextCursor})`);
+  }
+  return lines.join('\n');
+};
+
+/** `rip trigger list`: one line per trigger, on or off, the definition it starts, its when, its last start and what waits, then the next page. */
+export const formatTriggerList: Formatter = (data) => {
+  const triggers = ((data as any).triggers ?? []) as Array<Record<string, any>>;
+  if (!triggers.length) return 'No triggers.';
+  const lines = triggers.map((t) => {
+    const last = t.lastStart ? `last start ${t.lastStart.at}` : 'no start yet';
+    const waiting = t.waiting > 0 ? `  ${t.waiting} waiting` : '';
+    return `${(t.on ? 'on' : 'off').padEnd(3)}  ${t.definition?.type}${t.definition?.archived ? ' (archived)' : ''}  ${triggerWhenWords(t.when ?? {}, false)}  ${last}${waiting}  [${t.id}]`;
+  });
+  if ((data as any).nextCursor) lines.push('', `More: re-run with the same filters plus --cursor ${(data as any).nextCursor}`);
+  return lines.join('\n');
 };
 
 /**
+ * Next (task definitions plan M4): the task it took (or the review to decide), or "No task" when
+ * nothing was free to take just now (none waits, or the one that does was locked by another write),
+ * naming the tasks this agent holds there, to resume by id.
+ */
+export const formatTaskStarted: Formatter = (data) => {
+  const task = data.task as Record<string, unknown> | null | undefined;
+  if (task) return formatTask(task);
+  const holding = (data.holding ?? { total: 0, ids: [] }) as { total: number; ids: string[] };
+  if (!holding.total) return 'No task: nothing was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold no task here.';
+  const more = holding.total > holding.ids.length ? ` (the first ${holding.ids.length} of ${holding.total})` : '';
+  return [
+    `No task: nothing else was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold ${holding.total} task${holding.total === 1 ? '' : 's'} here${more}; resume one with rip task start <id>:`,
+    ...holding.ids.map((id) => `  ${id}`),
+  ].join('\n');
+};
+
+/** A task's status in words: In review and Failed say what they wait on. */
+function statusWords(status: string): string {
+  if (status === 'review') return 'review (In review: waiting for a decision)';
+  if (status === 'failed') return 'failed (waiting on a person to retry or cancel it)';
+  return status;
+}
+
+/** A failed task's `failed` (chains and triggers plan M16): when, whose failure, and how. */
+interface TaskFailedView {
+  at: string;
+  by: TaskPrincipalView | null;
+  how: 'reported' | 'lapsed';
+}
+
+/** "<who> at <when>, reported" or "<who> stopped responding (Tokenrip failed it) at <when>". */
+function failedWords(failed: TaskFailedView): string {
+  const who = failed.by ? principalWho(failed.by) : 'an agent';
+  return failed.how === 'lapsed'
+    ? `${who} stopped responding; Tokenrip failed it at ${failed.at}`
+    : `${who} at ${failed.at}, with the report below`;
+}
+
+/**
  * `rip task show` — one task: who it is for and who reviews it, who it waits on and what the reader
- * can do now as commands ({@link taskAnswerLines}), the text to carry out (the approved
- * round's final text), its latest round (and `--round`'s), the result, its Files (the detail's
+ * can do now as commands ({@link taskAnswerLines}), the approved text (the approved round's final
+ * text, the task's result), its latest round (and `--round`'s), the result, its Files (the detail's
  * derived `files`, each with its relationship) and Links (its URL links, results marked), children
  * and the newest page of its timeline. A write receipt has no `files`, so it prints "Files & links"
  * and "Result links" from `links`. Reads principals, never the deprecated window fields.
@@ -1723,13 +2027,10 @@ export const formatTask: Formatter = (data) => {
     `ID:         ${t.id}`,
     `Workspace:  ${t.workspaceId}`,
     `Revision:   ${t.revision ?? '-'}`,
-    `Status:     ${t.status === 'review' ? 'review (In review: waiting for a decision)' : t.status}`,
+    `Status:     ${statusWords(t.status)}`,
     `Type:       ${t.type ?? '-'}`,
-    `Step:       ${t.step ?? '-'}`,
     `Labels:     ${taskLabels(t) || '-'}`,
   ];
-  // A server from before jobs sends no `job` key, and no line is printed for it.
-  if ('job' in t) lines.push(`Job:        ${taskJob(t.job)}`);
   if (t.assignee) lines.push(`For:        ${principalLine(t.assignee as TaskPrincipalView)}`);
   if ('reviewer' in t) lines.push(`Reviewer:   ${t.reviewer ? principalLine(t.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`);
   if (t.holder && t.status === 'doing') lines.push(`Doing:      ${taskHolderLine(t.holder as TaskHolderView)}`);
@@ -1739,10 +2040,24 @@ export const formatTask: Formatter = (data) => {
   if (t.status === 'cancelled' && t.cancelledAt) {
     lines.push(`Cancelled:  ${t.cancelledById ?? '-'} at ${t.cancelledAt}${t.cancelReason ? ` — ${t.cancelReason}` : ''}`);
   }
+  // Chains and triggers plan M16: who failed it and how; the report is its result, printed below.
+  if (t.status === 'failed' && t.failed) lines.push(`Failed:     ${failedWords(t.failed as TaskFailedView)}`);
   if (t.dueAt) lines.push(`Due:        ${t.dueAt}`);
-  lines.push(`Created:    ${t.createdAt} by ${t.createdBy ? principalLine(t.createdBy as TaskPrincipalView) : t.createdById}`);
-  if (t.result) lines.push(`Result:     ${t.result}`);
-  if (t.workflow) lines.push('', ...workflowLines(t.workflow, t.step ?? null));
+  if (t.recorded === true) lines.push('Recorded:   a record of work (work already done, filed Done)');
+  lines.push(`Created:    ${t.createdAt} by ${t.createdBy ? principalLine(t.createdBy as TaskPrincipalView) : (t.createdById ?? 'Tokenrip')}`);
+  lines.push(...startedByLines(t.startedBy));
+  if (t.result) lines.push(t.status === 'failed' ? `Report:     ${t.result}` : `Result:     ${t.result}`);
+  lines.push(...thenStartLines(t));
+  lines.push(...whenDoneLines(t));
+  if ('definition' in t) lines.push('', ...taskDefinitionLines(t));
+  // A pickup's input (chains and triggers plan M5): the finished task's approved text, else its result.
+  if (typeof t.input?.text === 'string') lines.push('', "Input (the approved text, or the finished task's result):", ...indented(t.input.text));
+  // The brief it descends from (plan M14): the nearest task back along the chain with one, and its context links.
+  if (t.input?.from) {
+    const from = t.input.from as { task: { id: string; title: string }; brief: string; links: TaskLinkView[] };
+    lines.push('', `Brief (from ${from.task.title}  [${from.task.id}]):`, ...indented(from.brief));
+    if (from.links.length) lines.push('Its files & links:', ...from.links.map(taskLinkLine));
+  }
   const approvedNumber: number | null = t.approvedRound?.number ?? null;
   if (t.approvedRound?.final?.text != null) lines.push('', finalTextLabel(t.status, t.approvedRound.number), ...indented(t.approvedRound.final.text));
   const finalFiles = (t.approvedRound?.final?.artifacts ?? []) as Array<Record<string, any>>;
@@ -1775,6 +2090,7 @@ export const formatTask: Formatter = (data) => {
     lines.push('', `Outputs (${t.outputsTotal ?? outputs.length}):`, ...outputs.map(outputLine));
     if ((t.outputsTotal ?? 0) > outputs.length) lines.push(`  (all: rip output list --workspace-id ${t.workspaceId} --task ${t.id})`);
   }
+  lines.push(...startedLines(t));
   const children = (t.children ?? []) as Array<Record<string, any>>;
   if (children.length) {
     lines.push('', `Children (${children.length}):`);
@@ -1942,8 +2258,8 @@ export const formatWorkspace: Formatter = (data) => {
 };
 
 /**
- * One row per workspace; `needsYou` is how much waits on you (this key) there: approved tasks to
- * carry out, reviews addressed to it, To do tasks naming it. `unread` is the chat's messages this key
+ * One row per workspace; `needsYou` is how much waits on you (this key) there: reviews addressed
+ * to it, To do tasks naming it. `unread` is the chat's messages this key
  * has not been shown, never its own (`100+` past the server's cap; workspace threads plan M8).
  */
 export const formatWorkspaceList: Formatter = (data) => {
@@ -2149,21 +2465,25 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   lines.push(...loadActionsLines(value.actions));
   if (workspace.description) lines.push('', String(workspace.description));
 
-  // What the agent reads first (plan D16): its instructions, its jobs, what waits on it, then the agents here.
-  // A server from before instructions (or jobs) sends none of these keys, and nothing is printed for them.
-  if ('instructions' in value) lines.push(...instructionsLines(value.instructions));
-  if (value.jobs) lines.push(...loadJobsLines(value.jobs, workspaceId));
+  // What the agent reads first (plan D16): the task definitions (task definitions plan M6, where the
+  // retired per-agent instructions stood), what waits on it, then the agents here. A server
+  // from before definitions sends none of these keys, and nothing is printed for them.
+  if (value.definitions) lines.push(...loadDefinitionsLines(value.definitions, workspaceId));
   const waiting = value.waiting ?? null;
   const waitingItems: Array<Record<string, any>> = Array.isArray(waiting?.items) ? waiting.items : [];
-  if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, waiting.notifications ?? null));
-  if (value.proposals && Number(value.proposals.inReview) > 0) lines.push(`  Your proposals In review: ${value.proposals.inReview}`);
+  // How this key is told about what waits on it (`reach`, reactor and delivery design § 5.8); a server
+  // from before endpoints sends none, and nothing is printed for it.
+  const reachNote = typeof value.reach?.note === 'string' ? value.reach.note : null;
+  if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, reachNote));
+  if (value.submissions && Number(value.submissions.inReview) > 0) lines.push(`  Your submissions In review: ${value.submissions.inReview}`);
   // A server from before the chat sends no messages block, and nothing is printed for it.
   if (value.messages) lines.push(...loadMessagesLines(value.messages, workspaceId));
   if (value.agents) {
-    const agentItems: TaskPrincipalView[] = Array.isArray(value.agents.items) ? value.agents.items : [];
+    // Each agent also carries `reachedBy`, the channel it is reached by now; none from an older server.
+    const agentItems: Array<TaskPrincipalView & { reachedBy?: string }> = Array.isArray(value.agents.items) ? value.agents.items : [];
     lines.push(...loadSection(
       `Agents (${agentItems.length}${value.agents.hasMore ? '+' : ''}):`,
-      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}`),
+      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.reachedBy ? `  reached by: ${agent.reachedBy}` : ''}`),
     ));
   }
 
@@ -2222,207 +2542,88 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** An agent's part in a job: `role writer`; empty when it has none. */
-function jobPartWords(part: { role?: string | null }): string {
-  return part.role ? `role ${part.role}` : '';
-}
-
 /** A load section's count: `2`, or `1 of 3` when load trimmed the list to fit. */
 function trimmedCount(shown: number, total: unknown): string {
   return typeof total === 'number' && total > shown ? `${shown} of ${total}` : String(shown);
 }
 
-/** A step's schedule (job builder plan M2): a cron expression in a zone, or null when it is worked on demand. */
-function stepSchedule(step: Record<string, any>): { cron: string; timeZone: string | null } | null {
-  const schedule = step.schedule;
-  if (!schedule || typeof schedule !== 'object' || typeof schedule.cron !== 'string') return null;
-  return { cron: schedule.cron, timeZone: typeof schedule.timeZone === 'string' ? schedule.timeZone : null };
+/** A definition's review in words: required, by whom; or none, with who turned it off and when. */
+function definitionReviewWords(review: Record<string, any> | undefined): string {
+  if (!review) return '-';
+  if (review.required) return `required, by ${review.reviewer ? principalWho(review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`;
+  return review.offBy ? `none (turned off by ${principalWho(review.offBy as TaskPrincipalView)} at ${review.offAt ?? '-'})` : 'none';
 }
 
 /**
- * A step's schedule as written (job builder plan P12): the expression and its zone, `0 5 * * 1
- * America/New_York`, or `on demand`. Agents read cron as written; the dashboard has the words.
+ * `rip definition show|create|update` (task definitions plan M2) — one task definition: its type,
+ * id, workspace, purpose, who does it (`agent:<handle>`, as `--doer` takes it), its review, revision
+ * (for `--expected-revision`), whether it is archived, its page in the dashboard, and its
+ * instructions whole with their version, who saved them, when and the stated why.
  */
-function scheduleText(step: Record<string, any>): string {
-  const schedule = stepSchedule(step);
-  if (!schedule) return 'on demand';
-  return schedule.timeZone ? `${schedule.cron} ${schedule.timeZone}` : schedule.cron;
-}
-
-/**
- * Load's jobs (leverage plan M3; job definitions plan M6): the agent's own live jobs first, each
- * with its part, its purpose, its steps for that part (each `definition › step` and how often to
- * check it) and its description whole (or where to read one load cut), then the other live jobs by
- * name and purpose. A trimmed list says how many there are and where to read them all.
- */
-function loadJobsLines(jobs: Record<string, any>, workspaceId: string): string[] {
-  const mine: Array<Record<string, any>> = Array.isArray(jobs.mine) ? jobs.mine : [];
-  const others: Array<Record<string, any>> = Array.isArray(jobs.others) ? jobs.others : [];
-  const more = `  More: rip job list --workspace-id ${workspaceShellArgument(workspaceId)}`;
-  const lines = loadSection(`Your jobs (${trimmedCount(mine.length, jobs.mineTotal)}):`, mine.flatMap((job) => {
-    const part = jobPartWords(job);
-    const head = [`  ${job.name}  [${job.id}]${part ? `  ${part}` : ''}`];
-    if (job.purpose) head.push(`    Purpose: ${job.purpose}`);
-    const steps: Array<Record<string, any>> = Array.isArray(job.steps) ? job.steps : [];
-    if (steps.length) head.push(`    Your steps: ${steps.map((step) => `${step.definition} › ${step.step} (${scheduleText(step)})`).join(', ')}`);
-    if (job.descriptionCut) return [...head, `    (description cut; rip job show ${job.id})`];
-    return job.description ? [...head, ...indented(job.description, '    ')] : head;
-  }));
-  if (typeof jobs.mineTotal === 'number' && jobs.mineTotal > mine.length) lines.push(more);
-  lines.push(`Other jobs (${trimmedCount(others.length, jobs.othersTotal)}):`,
-    ...(others.length ? others.map((job) => `  ${job.name}  [${job.id}]${job.purpose ? `  ${job.purpose}` : ''}`) : ['  (none)']));
-  // Load cut their purposes to fit (job definitions plan M6 review): the job list reads them.
-  if (jobs.othersPurposeCut && others.length) lines.push(`  (purposes cut to fit; rip job list --workspace-id ${workspaceShellArgument(workspaceId)})`);
-  if (typeof jobs.othersTotal === 'number' && jobs.othersTotal > others.length) lines.push(more);
-  return lines;
-}
-
-/**
- * One of a job's agents: `agent:<handle>` (as `--job-agent` takes it), who it is, its role, then when
- * it was last seen (`last seen <time>`, or `not seen yet`), information only. A server before last
- * seen names the agent by its bare handle and has none.
- */
-function jobAgentLine(a: Record<string, any>): string {
-  const principal: TaskPrincipalView | null = a.agent && typeof a.agent === 'object' ? a.agent : null;
-  const handle = principal ? principal.agent?.id : a.agent;
-  const words = [`  agent:${handle}`];
-  if (principal) words.push(principalWho(principal));
-  const part = jobPartWords(a);
-  if (part) words.push(part);
-  if ('lastSeenAt' in a) words.push(a.lastSeenAt ? `last seen ${a.lastSeenAt}` : 'not seen yet');
-  return words.join('  ');
-}
-
-/** One step in a lane: its name, then `[role, schedule]` with whichever it has (a step on demand shows no schedule). */
-function laneStep(step: Record<string, any>): string {
-  const tags = [step.role, stepSchedule(step) ? scheduleText(step) : null].filter(Boolean);
-  return tags.length ? `${step.name} [${tags.join(', ')}]` : String(step.name);
-}
-
-/**
- * One task definition as a lane (job definitions plan M3): `name (types): ` then the main steps in
- * order joined by ` → `, where a step that ends in an approval draws ` ⇒ Verb ⇒ ` to the next (and a
- * trailing ` ⇒ Verb` on the last), then `; side: ` and the side steps.
- */
-function definitionLane(definition: Record<string, any>): string {
-  const steps: Array<Record<string, any>> = Array.isArray(definition.steps) ? definition.steps : [];
-  const main = steps.filter((step) => !step.side);
-  const side = steps.filter((step) => step.side);
-  let lane = '';
-  main.forEach((step, index) => {
-    if (index > 0) lane += main[index - 1]!.approvalVerb ? ` ⇒ ${main[index - 1]!.approvalVerb} ⇒ ` : ' → ';
-    lane += laneStep(step);
-  });
-  const last = main[main.length - 1];
-  if (last?.approvalVerb) lane += ` ⇒ ${last.approvalVerb}`;
-  const types = Array.isArray(definition.types) ? definition.types.join(', ') : '';
-  return `${definition.name} (${types}): ${lane}${side.length ? `; side: ${side.map(laneStep).join(', ')}` : ''}`;
-}
-
-/** A definition's lines in `rip job show`: its lane, then its "Creating one" and each step's instructions, indented. */
-function definitionLines(definition: Record<string, any>): string[] {
-  const lines = [`  ${definitionLane(definition)}`];
-  if (definition.instructions) lines.push('    Creating one:', ...indented(definition.instructions, '      '));
-  for (const step of Array.isArray(definition.steps) ? definition.steps : []) {
-    if (step.instructions) lines.push(`    ${step.name}:`, ...indented(step.instructions, '      '));
-  }
-  return lines;
-}
-
-/** A step's health in words (job definitions plan M5). */
-const STEP_HEALTH_WORDS: Record<string, string> = { on_time: 'on time', late: 'late', not_checked: 'not checked yet', no_schedule: 'no schedule' };
-
-/** The job's schedule state in words, the page's header: by its worst scheduled step. */
-function scheduleWords(health: { state?: string; late?: number; notChecked?: number }): string {
-  const steps = (n: number) => `${n} step${n === 1 ? '' : 's'}`;
-  if (health.state === 'late') return `${steps(health.late ?? 0)} late`;
-  if (health.state === 'not_checked') return `not checked yet (${steps(health.notChecked ?? 0)})`;
-  return health.state === 'on_schedule' ? 'on schedule' : 'no schedule';
-}
-
-/**
- * The job's schedule in `rip job show` (job definitions plan M5; job builder plan M3): its state,
- * then one line per scheduled step of each definition: `definition › step [role, <cron> <zone>]:
- * health`, its next due time (`next <time>`, when the read carries one), when it turns late (`late
- * after <time>`, or `late since <time>` for a late step; self-describing responses M6) and its last check (when,
- * and by whom: a job agent as who it is, another agent as `agent:<handle>`). Nothing for a job with
- * no scheduled step, or a reply without health (a server before checks, or the list's outline).
- */
-function scheduleLines(job: Record<string, any>): string[] {
-  if (!job.health || !Array.isArray(job.definitions)) return [];
-  // A check names its agent by handle: a job agent reads as who it is, anyone else as agent:<handle>.
-  const agents = new Map<string, TaskPrincipalView>();
-  for (const a of Array.isArray(job.agents) ? job.agents as Array<Record<string, any>> : []) {
-    if (a.agent && typeof a.agent === 'object' && a.agent.agent?.id) agents.set(a.agent.agent.id, a.agent as TaskPrincipalView);
-  }
-  const who = (handle: string) => (agents.has(handle) ? principalWho(agents.get(handle)!) : `agent:${handle}`);
-  const lines: string[] = [];
-  for (const definition of job.definitions as Array<Record<string, any>>) {
-    for (const step of Array.isArray(definition.steps) ? definition.steps as Array<Record<string, any>> : []) {
-      if (!stepSchedule(step) || !step.health) continue;
-      const tags = [step.role, scheduleText(step)].filter(Boolean).join(', ');
-      const next = step.nextDueAt ? `, next ${step.nextDueAt}` : '';
-      // When it turns late with no further check; for a late step, when it became late (null: it never does).
-      const late = step.lateAt ? `, late ${step.health === 'late' ? 'since' : 'after'} ${step.lateAt}` : '';
-      const check = step.lastCheck ? `, last checked ${step.lastCheck.at} by ${who(String(step.lastCheck.agent))}` : '';
-      lines.push(`  ${definition.name} › ${step.name} [${tags}]: ${STEP_HEALTH_WORDS[step.health] ?? step.health}${next}${late}${check}`);
-    }
-  }
-  return lines.length ? [`Schedule: ${scheduleWords(job.health)}`, ...lines] : [];
-}
-
-/**
- * `rip job show|create|update` — one job: its name, id, workspace, purpose, revision (for `rip job
- * update --expected-revision`), whether it is archived, its agents (each `agent:<handle>`, as
- * `--job-agent` takes it, with who it is, its role and when it was last seen), its description
- * whole, its task definitions, each a lane with its instructions (job definitions plan M3), and its
- * schedule: each scheduled step's health and last check (M5).
- */
-export const formatJob: Formatter = (data) => {
-  const job = data as Record<string, any>;
-  const agents: Array<Record<string, any>> = Array.isArray(job.agents) ? job.agents : [];
+export const formatDefinition: Formatter = (data) => {
+  const d = data as Record<string, any>;
+  const instructions = d.instructions as Record<string, any> | null | undefined;
   const lines = [
-    `${job.name}`,
-    `ID:         ${job.id}`,
-    `Workspace:  ${job.workspaceId}`,
-    ...('purpose' in job ? [`Purpose:    ${job.purpose ?? '(none)'}`] : []),
-    `Revision:   ${job.revision ?? '-'}`,
-    `Archived:   ${job.archived ? `yes, since ${job.archivedAt ?? '-'} (rip job update ${job.id} --restore)` : 'no'}`,
-    `Agents (${agents.length}):`,
-    ...(agents.length ? agents.map(jobAgentLine) : ['  (none)']),
-    'Description:',
-    ...(job.description ? indented(job.description) : ['  (none)']),
+    `${d.type}`,
+    `ID:         ${d.id}`,
+    `Workspace:  ${d.workspaceId}`,
+    `Purpose:    ${d.purpose ?? '(none)'}`,
+    `Done by:    ${d.doer ? principalLine(d.doer as TaskPrincipalView) : 'nobody'}`,
+    `Review:     ${definitionReviewWords(d.review)}`,
+    `Revision:   ${d.revision ?? '-'}`,
+    `Archived:   ${d.archived ? `yes, since ${d.archivedAt ?? '-'} (rip definition update ${d.id} --restore --expected-revision ${d.revision})` : 'no'}`,
   ];
-  // A server before job definitions sends neither field: print nothing for them then.
-  if (Array.isArray(job.definitions)) {
-    lines.push(`Definitions (${job.definitions.length}):`, ...(job.definitions.length ? job.definitions.flatMap(definitionLines) : ['  (none)']));
+  if (d.page) lines.push(`Page:       ${d.page}`);
+  if (instructions) {
+    const saved = `saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}${instructions.why ? `: ${instructions.why}` : ''}`;
+    lines.push(`Instructions (v${instructions.version}${d.instructionsVersion && d.instructionsVersion !== instructions.version ? ` of ${d.instructionsVersion}` : ''}, ${saved}):`,
+      ...(instructions.text ? indented(instructions.text) : ['  (empty)']));
+  } else {
+    lines.push('Instructions: (none)');
   }
-  lines.push(...scheduleLines(job));
-  if (job.createdAt) lines.push(`Created:    ${job.createdAt}`);
-  if (job.updatedAt) lines.push(`Updated:    ${job.updatedAt}`);
-  // A job read whole (rip job show) carries its newest outputs and their counts; a write receipt does not.
-  if (Array.isArray(job.outputs)) {
-    const counts = job.outputCounts ?? {};
-    lines.push('', `Outputs (${counts.sent ?? 0} sent, ${counts.sending ?? 0} sending, ${counts.failed ?? 0} failed):`,
-      ...(job.outputs.length ? job.outputs.map(outputLine) : ['  (none)']));
-  }
+  if (d.createdAt) lines.push(`Created:    ${d.createdAt}`);
+  if (d.updatedAt) lines.push(`Updated:    ${d.updatedAt}`);
   return lines.join('\n');
 };
 
-/** `rip job list` — one row per job: its name, id, revision, how many agents, and whether it is archived. */
-export const formatJobList: Formatter = (data) => {
-  const jobs = ((data as any).jobs ?? []) as Array<Record<string, any>>;
-  if (jobs.length === 0) return 'No jobs.';
-  return jobs.map((job) => {
-    const count = Array.isArray(job.agents) ? job.agents.length : 0;
-    const agents = count === 0 ? 'no agents' : `${count} agent${count === 1 ? '' : 's'}`;
-    return `${String(job.name).padEnd(24)} [${job.id}]  revision ${job.revision ?? '-'}  ${agents}${job.archived ? '  archived' : ''}`;
-  }).join('\n');
+/**
+ * `rip definition list` — one row per definition (its type, id, revision, review, who does it, its
+ * open tasks and current instructions version), its purpose under it; then the types used on tasks
+ * here with no definition, and the cursor of the next page.
+ */
+export const formatDefinitionList: Formatter = (data) => {
+  const definitions = ((data as any).definitions ?? []) as Array<Record<string, any>>;
+  const undefinedTypes = ((data as any).undefinedTypes ?? []) as Array<{ type: string; tasks: number }>;
+  const nextCursor = (data as any).nextCursor as string | null | undefined;
+  if (!definitions.length && !undefinedTypes.length && !nextCursor) return 'No task definitions.';
+  const lines = definitions.length ? definitions.flatMap((d) => {
+    const review = d.review?.required ? 'review required' : 'no review';
+    const doer = d.doer ? `by ${principalWho(d.doer as TaskPrincipalView)}` : 'nobody';
+    const instructions = d.instructionsVersion ? `instructions v${d.instructionsVersion}` : 'no instructions';
+    const row = `${String(d.type).padEnd(24)}  [${d.id}]  revision ${d.revision ?? '-'}  ${review}  ${doer}  ${d.openTasks ?? 0} open  ${instructions}${d.archived ? '  archived' : ''}`;
+    return d.purpose ? [row, `  ${d.purpose}`] : [row];
+  }) : ['No task definitions.'];
+  if (undefinedTypes.length) {
+    lines.push('', 'Used on tasks here, not defined:', ...undefinedTypes.map((u) => `  ${u.type}  ${u.tasks} task${u.tasks === 1 ? '' : 's'}`));
+  }
+  if (nextCursor) lines.push('', `More: --cursor ${nextCursor}`);
+  return lines.join('\n');
+};
+
+/** `rip definition versions` — each saved version newest first: its number, length, who saved it, when and the stated why. */
+export const formatDefinitionVersions: Formatter = (data) => {
+  const versions = ((data as any).versions ?? []) as Array<Record<string, any>>;
+  if (!versions.length) return 'No saved instructions.';
+  const lines = versions.map((v) =>
+    `v${v.version}  ${v.chars} chars  saved by ${principalWho(v.savedBy as TaskPrincipalView)} at ${v.savedAt}${v.why ? `: ${v.why}` : ''}`);
+  const nextCursor = (data as any).nextCursor;
+  if (nextCursor) lines.push('', `More: --cursor ${nextCursor}`);
+  return lines.join('\n');
 };
 
 /**
  * One output on a line (leverage plan M5): its status, kind, where it went and its reference, who
- * recorded it and its id; used by `rip output list`, `rip task show` and `rip job show`.
+ * recorded it and its id; used by `rip output list` and `rip task show`.
  */
 function outputLine(o: Record<string, any>): string {
   const words = [`  ${String(o.status).padEnd(7)}  ${o.kind}`];
@@ -2436,13 +2637,17 @@ function outputLine(o: Record<string, any>): string {
 
 /**
  * `rip output record|update` — one output whole: what it was, where it went, its reference and text,
- * the file it was made from, its task and job, labels, approval (who approved the task's round, or
+ * the file it was made from, its task (marked when it is a record of work, as the one Tokenrip files
+ * for an output with no task when it is sent; on a claim or a failed output with none, a line saying
+ * so), labels, approval (who approved the task's round, or
  * none), who recorded it, its status and key (for `rip output update`).
  */
 export const formatOutput: Formatter = (data) => {
   const o = data as Record<string, any>;
+  // A round one step back is the task's that started this output's task: name it (chains and triggers plan M10 review).
+  const roundOf = o.approval?.task && o.approval.task.id !== o.task?.id ? ` of ${o.approval.task.title} [${o.approval.task.id}]` : '';
   const approval = o.approval
-    ? `round ${o.approval.round}${o.approval.decidedBy ? `, approved by ${principalWho(o.approval.decidedBy as TaskPrincipalView)}` : o.approval.byInstructions ? `, approved on its own (instructions v${o.approval.byInstructions.version})` : ''}`
+    ? `round ${o.approval.round}${roundOf}${o.approval.decidedBy ? `, approved by ${principalWho(o.approval.decidedBy as TaskPrincipalView)}` : o.approval.byInstructions ? `, approved on its own (instructions v${o.approval.byInstructions.version})` : ''}`
     : 'none';
   const lines = [
     `${o.kind}${o.target ? ` to ${o.target}` : ''}`,
@@ -2452,8 +2657,11 @@ export const formatOutput: Formatter = (data) => {
   ];
   if (o.ref) lines.push(`Ref:        ${o.ref}`);
   if (o.key) lines.push(`Key:        ${o.key}`);
-  if (o.task) lines.push(`Task:       ${o.task.title}  [${o.task.id}]`);
-  if (o.job) lines.push(`Job:        ${o.job.name}  [${o.job.id}]`);
+  // Every sent output is on a task (chains and triggers plans M10 and M15): with none named, the record of work Tokenrip
+  // filed for it when it was sent. A claim with none named has no record yet, and a failed one never does.
+  if (o.task) lines.push(`Task:       ${o.task.title}  [${o.task.id}]${o.task.recorded ? '  (a record of work, Done)' : ''}`);
+  else if (o.status === 'sending') lines.push('Task:       none yet: settled as sent, it is filed as a record of work');
+  else if (o.status === 'failed') lines.push('Task:       none: it did not go out, so no record of work is filed');
   if (Array.isArray(o.labels) && o.labels.length) lines.push(`Labels:     ${o.labels.join(', ')}`);
   if (o.file) lines.push(`File:       ${o.file.artifact}${o.file.version ? `  version ${o.file.version.number}` : ''}`);
   lines.push(`Approval:   ${approval}`);
@@ -2472,26 +2680,33 @@ export const formatOutputList: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** The agent's instructions here, whole, with the task types it may do on its own; or who writes them when there are none. */
-function instructionsLines(instructions: Record<string, any> | null): string[] {
-  if (!instructions) return ['', 'No instructions here yet: your person writes them in the dashboard, Members & settings.'];
-  const types: string[] = Array.isArray(instructions.onItsOwn) ? instructions.onItsOwn : [];
-  return [
-    '', `Instructions (v${instructions.version}):`,
-    ...indented(instructions.text ?? ''),
-    `  On its own (task types): ${types.length ? types.join(', ') : 'nothing (every proposal waits for a decision)'}`,
-  ];
+/**
+ * Load's task definitions (task definitions plan M6): yours (the doer is this agent key) by type, id
+ * and purpose, then the others by type and purpose, each list with how many there are when load cut
+ * it, and the command that lists them all. No instruction text: a pickup carries it.
+ */
+function loadDefinitionsLines(definitions: Record<string, any>, workspaceId: string): string[] {
+  const mine: Array<Record<string, any>> = Array.isArray(definitions.mine) ? definitions.mine : [];
+  const others: Array<Record<string, any>> = Array.isArray(definitions.others) ? definitions.others : [];
+  const list = `rip definition list --workspace-id ${workspaceShellArgument(workspaceId)}`;
+  const lines = loadSection(`Your task definitions (${trimmedCount(mine.length, definitions.mineTotal)}):`,
+    mine.map((d) => `  ${d.type}  [${d.id}]${d.purpose ? `  ${d.purpose}` : ''}`));
+  if (typeof definitions.mineTotal === 'number' && definitions.mineTotal > mine.length) lines.push(`  More: ${list}`);
+  lines.push(`Other task definitions (${trimmedCount(others.length, definitions.othersTotal)}):`,
+    ...(others.length ? others.map((d) => `  ${d.type}${d.purpose ? `  ${d.purpose}` : ''}`) : ['  (none)']));
+  if (definitions.othersPurposeCut && others.length) lines.push(`  (purposes cut to fit; ${list})`);
+  if (typeof definitions.othersTotal === 'number' && definitions.othersTotal > others.length) lines.push(`  More: ${list}`);
+  return lines;
 }
 
-const WAITING_WORDS: Record<string, string> = { carry_out: 'carry out', decide: 'decide', do: 'do' };
+const WAITING_WORDS: Record<string, string> = { decide: 'decide', do: 'do', retry: 'retry' };
 const WAITING_NEXT: Record<string, string> = {
-  carry_out: 'carry out: the exact text is approvedRound.final.text in rip task show <id> --json; carry out exactly that, then rip task done <id> --result-text "…"',
   decide: 'decide: rip task show <id>, then rip task decide <id> --approve --expected-revision <revision> --why "…", or rip task decide <id> --send-back --comment "…" --expected-revision <revision> --why "…" (to say no, rip task cancel <id>)',
-  do: 'do: read it with rip task show <id> (a round sent back says what to change in its comment); if it acts outside the workspace, propose first (rip task propose <id>)',
+  do: 'do: read it with rip task show <id> (a round sent back says what to change in its comment); if it acts outside the workspace, submit first (rip task submit <id>)',
 };
 
 /** What waits on this key, each with its reason, then the next step for each reason shown. */
-function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, workspaceId: string, notifications: string | null): string[] {
+function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, workspaceId: string, reachNote: string | null): string[] {
   const rows = items.map((t) => {
     const reason = String(WAITING_WORDS[t.waiting] ?? t.waiting).padEnd(9);
     return `  ${reason}  ${t.title ?? '(untitled)'}  [${t.id}]${t.waiting === 'decide' && t.revision != null ? `  revision ${t.revision}` : ''}${t.latestRound ? `  ${roundWords(t.latestRound)}` : ''}`;
@@ -2504,8 +2719,8 @@ function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, works
     const ws = workspaceShellArgument(workspaceId);
     lines.push(`  More: rip task list --workspace-id ${ws} --mine · rip task list --workspace-id ${ws} --reviewer me`);
   }
-  // The server says who is emailed about this while the agent has no mailbox (null: confirmed, or nothing waits).
-  if (notifications) lines.push(`  ${notifications}`);
+  // The server's sentence on how this key is told about what waits on it: called, mailed, its person, or nobody.
+  if (reachNote) lines.push(`  ${reachNote}`);
   return lines;
 }
 

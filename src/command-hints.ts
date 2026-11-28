@@ -31,19 +31,59 @@ export function listCommandsOnUnknown(program: Command): void {
  * own line. Only the message changes, so commander still writes and exits as before.
  */
 export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string, string>>): void {
-  const previous = cmd.error;
-  cmd.error = function (this: Command, message: string, options?: ErrorOptions): never {
-    const unknown = options?.code === 'commander.unknownOption' ? /unknown option '(--[^'=]+)/.exec(message)?.[1] : undefined;
-    const replacement = unknown ? renamed[unknown] : undefined;
-    return previous.call(this, replacement ? `${message}\n${unknown} is now ${replacement}.` : message, options);
+  onUnknownOption(cmd, (option, message) => {
+    const replacement = renamed[option];
+    return replacement ? `${message}\n${option} is now ${replacement}.` : message;
+  });
+}
+
+/**
+ * A renamed command stays unknown (no alias window), and its refusal names the replacement: commander's
+ * `error: unknown command 'propose'` gains `propose is now submit.` on the line under it (above the group's
+ * command list from `listCommandsOnUnknown`). Only the message changes, so commander still writes and
+ * exits as before.
+ */
+export function nameRenamedCommands(group: Command, renamed: Readonly<Record<string, string>>): void {
+  const previous = group.error;
+  group.error = function (this: Command, message: string, options?: ErrorOptions): never {
+    const name = options?.code === 'commander.unknownCommand' ? /unknown command '([^']+)'/.exec(message)?.[1] : undefined;
+    const replacement = name ? renamed[name] : undefined;
+    if (!replacement) return previous.call(this, message, options);
+    // Right under commander's line, before any line a later wrapper (the group's command list) added.
+    const [first, ...rest] = message.split('\n');
+    return previous.call(this, [first, `${name} is now ${replacement}.`, ...rest].join('\n'), options);
   };
 }
 
-/** `cmd`'s errors with commander's `code` gain `hint` on a line of its own; every other error is unchanged. */
+/**
+ * A removed option with no replacement stays unknown, and its refusal says what took its place: commander's
+ * `error: unknown option '<option>'` loses its "(Did you mean …?)" guess (a near spelling such as `--json`
+ * would mislead) and gains `line` on its own line. Only the message changes, as with `nameRenamedOptions`.
+ */
+export function nameRemovedOptions(cmd: Command, options: readonly string[], line: string): void {
+  onUnknownOption(cmd, (option, message) =>
+    options.includes(option) ? `${message.replace(/\n\(Did you mean [^\n]*\?\)$/, '')}\n${line}` : message);
+}
+
+/** `cmd`'s `commander.unknownOption` refusal is rewritten by `rewrite`; every other error, and the exit, is unchanged. */
+function onUnknownOption(cmd: Command, rewrite: (option: string, message: string) => string): void {
+  const previous = cmd.error;
+  cmd.error = function (this: Command, message: string, options?: ErrorOptions): never {
+    const unknown = options?.code === 'commander.unknownOption' ? /unknown option '(--[^'=]+)/.exec(message)?.[1] : undefined;
+    return previous.call(this, unknown ? rewrite(unknown, message) : message, options);
+  };
+}
+
+/**
+ * `cmd`'s errors with commander's `code` gain `hint` on a line of its own; every other error is unchanged.
+ * It wraps whatever `error` the command already has (`nameRenamedCommands`, `nameRenamedOptions`), so
+ * those lines are kept.
+ */
 function appendOn(cmd: Command, code: string, hint: string): void {
+  const previous = cmd.error;
   cmd.error = function (this: Command, message: string, options?: ErrorOptions): never {
     const text = options?.code === code ? `${message}\n${hint}` : message;
-    return Command.prototype.error.call(this, text, options);
+    return previous.call(this, text, options);
   };
 }
 
