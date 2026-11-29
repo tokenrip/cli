@@ -1049,10 +1049,12 @@ EXAMPLES:
   $ rip notify --workspace-id <workspace> --for-person
   $ rip notify
 
-  Two types: addressed (work waiting on you: soon by default) and messages
-  (a message in the workspace's chat: soon by default). Each is off, soon
-  (a few minutes after it happens) or digest (one email a day at the
-  person's digest hour). Only differences from the defaults are stored.
+  Three types: addressed (work waiting on you: soon by default), messages
+  (a message in the workspace's chat: soon by default) and corrections (a
+  correction one of the person's agents recorded, in force at once: soon by
+  default; the person's only, set with --for-person). Each is off, soon (a
+  few minutes after it happens) or digest (one email a day at the person's
+  digest hour). Only differences from the defaults are stored.
 ${NOTIFY_TARGETS}
 `)
   .action(wrapCommand(async (options) => {
@@ -1063,7 +1065,7 @@ ${NOTIFY_TARGETS}
 notify
   .command('set')
   .argument('[workspace-id]', 'Workspace id or slug')
-  .argument('[type]', 'addressed or messages')
+  .argument('[type]', "addressed, messages or corrections (the person's only: with --for-person)")
   .argument('[delivery]', 'off, soon or digest')
   .description('Change one type in one workspace, or this agent\'s "tell my person" switch')
   .option('--for-person', "Change your person's setting instead of this agent's")
@@ -1072,6 +1074,7 @@ notify
 EXAMPLES:
   $ rip notify set <workspace> messages digest --for-person
   $ rip notify set <workspace> addressed off --for-person
+  $ rip notify set <workspace> corrections digest --for-person   # the person's emails about their agents' corrections
   $ rip notify set <workspace> messages off              # this agent's own: chat messages need its mailbox
   $ rip notify set --tell-person off
 
@@ -2206,7 +2209,7 @@ withOptionalWhy(task
   .command('done'))
   .argument('<id>', 'Task id')
   .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, [])
-  .option('--result-text <text>', 'What came of it, at most 64,000 characters (e.g. "4 likes", or a whole report)')
+  .option('--result-text <text>', 'What was done, at most 64,000 characters (e.g. "Sent to 3 people", or a whole report). A number measured later goes on the output: rip output measure')
   .allowExcessArguments(false)
   .description('Complete a task: one that is free (To do) or yours. An approved submission is already Done')
   .action(wrapCommand(async (id, options) => {
@@ -2288,7 +2291,7 @@ withWhy(task
   .option('--workspace-id <id>', 'Workspace id or slug: a new report\'s workspace (or --parent-id)')
   .option('--parent-id <id>', 'A new report: a task it belongs under; its workspace is the report\'s (omit --workspace-id)')
   .option('--title <title>', 'A new report: what you did')
-  .option('--result-text <text>', 'What came of it, at most 64,000 characters; a later result replaces it')
+  .option('--result-text <text>', 'What was done, at most 64,000 characters; a later result replaces it')
   .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, [])
   .option('--type <type>', 'A new report: what kind of work it was (a tag); a type whose task definition requires review is refused REVIEW_REQUIRED: submit that work instead')
   .option('--label <label>', 'A new report: a label, your person\'s own word for grouping work (repeatable; at most 20)', collectLink)
@@ -2298,7 +2301,10 @@ withWhy(task
   .addHelpText('after', `
 EXAMPLES:
   $ rip task report --workspace-id 4f2c1b90-... --title "Audited the pricing table" --result-text "3 prices corrected" --link artifact:<digest-id>
-  $ rip task report 7a1c2d1e-... --result-text "12 likes"
+  $ rip task report 7a1c2d1e-... --result-text "Report attached" --link artifact:<report-id>
+
+  A later result is a report in words. A number measured later (an output's
+  likes or opens) goes on that output: rip output measure <output-id> likes.7d=12
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskReport } = await import('./commands/task.js');
@@ -2314,8 +2320,9 @@ const taskDecideCommand = withThenStart(withWhy(task
   .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change)')
   .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim')
   .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, [])
+  .option('--correction <text>', 'With either choice: one correction for every task of this type, recorded on its task definition in the same write, with this round as its source (at most 500 characters). Keep it to what holds for every task of the type, not this draft alone. When it cannot be recorded (no live definition, or the definition full) nothing is decided: send it again without it')
   .allowExcessArguments(false)
-  .description('Decide a review addressed to you: approve (optionally with edits) or send it back with a comment. To say no, cancel the task: rip task cancel <id> [--reason]')
+  .description('Decide a review addressed to you: approve (optionally with edits) or send it back with a comment, and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3
@@ -2323,6 +2330,7 @@ EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edit-artifact 3c9e7f10-...@4
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --then-start '{"type":"send-email","assignee":"agent:mailer"}'
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Name the day, not the date"
+  $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Say Friday" --correction "Name the day, not the date."
   $ rip task cancel 7a1c2d1e-... --reason "Not this week"   # to say no
 `)
   .action(wrapCommand(async (id, options) => {
@@ -2416,12 +2424,15 @@ withWhy(definition
   .option('--review <required|none>', 'required turns review on; none turns it off, which is only a workspace admin\'s, in their own browser')
   .option('--archive', 'Archive it: it keeps its type and applies to no task. A reviewed definition is archived only by a workspace admin, in their own browser')
   .option('--restore', 'Restore an archived definition')
+  .option('--includes <id>', 'With --instructions-file: a correction in force that the new text works in (repeatable, at most 20). The save retires each into the new version; dropping a correction without changing the text is rip correction retire', collectLink)
   .allowExcessArguments(false)
-  .description('Change a task definition at the revision you read: its purpose, instructions, doer, reviewer or review, or archive and restore it')
+  .description('Change a task definition at the revision you read: its purpose, instructions, doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes)')
   .addHelpText('after', `
 EXAMPLES:
   $ rip definition update draft-article --workspace-id content --expected-revision 2 --instructions-file draft-article.md
   $ rip definition update 0195f0a2-... --expected-revision 3 --doer agent:me --no-reviewer
+  $ rip definition update draft-article --workspace-id content --expected-revision 4 --instructions-file draft-article.md \\
+      --includes 0195f0a2-... --includes 0195f0a3-...    # the new text works these corrections in
 `)
   .action(wrapCommand(async (ref, options) => {
     const { definitionUpdate } = await import('./commands/definition.js');
@@ -2433,8 +2444,14 @@ definition
   .argument('<definition>', 'The definition: its id, or its type with --workspace-id')
   .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
   .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip definition versions lists them). Not --version, which prints the CLI\'s own')
+  .option('--numbers', 'Add its last 8 weeks (UTC, each from Monday): tasks done, reviews decided and sent back, corrections added, the median review wait')
   .allowExcessArguments(false)
-  .description('Show one task definition whole: its purpose, who does it, its review, revision, page, and its current instructions (or --instructions-version <n>) with who saved them')
+  .description('Show one task definition whole: its purpose, who does it, its review, revision, page, its current instructions (or --instructions-version <n>) with who saved them, its corrections in force and an instructions update in progress')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip definition show draft-article --workspace-id content
+  $ rip definition show draft-article --workspace-id content --numbers
+`)
   .action(wrapCommand(async (ref, options) => {
     const { definitionShow } = await import('./commands/definition.js');
     await definitionShow(ref, options);
@@ -2536,6 +2553,66 @@ withWhy(trigger
     await triggerSwitch(id, false);
   }));
 
+// ── correction commands ──────────────────────────────────────────────
+const correction = program
+  .command('correction')
+  .description('Corrections: one point about how a type of work is done, recorded once on its task definition. In force at once: every pickup of the type carries it under the instructions. Retired, or included in new instructions, never edited');
+
+withWhy(correction
+  .command('add'))
+  .argument('<definition>', 'The task definition it is about: its id, or its type with --workspace-id (a live one)')
+  .argument('<text>', 'The correction, as your person stated it: one point that holds for every task of the type, 1 to 500 characters (at most 1500 bytes as a pickup sends it)')
+  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
+  .option('--task <id>', 'The task it came up on, recorded as its source with that task\'s open round (else its latest decided one). Leave it out when it came up in chat')
+  .allowExcessArguments(false)
+  .description('Record a correction on a task definition: use it when your person corrects how a type of work is done, beyond the piece in hand. It is in force at once and your person is told (by their notice setting), with its page to retire it. The same text already in force answers with that one; at 20 in force it is refused CORRECTIONS_FULL')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip correction add draft-article "Name the day, not the date." --workspace-id content --why "Keep the founder's voice in every draft"
+  $ rip correction add 0195f0a2-... "Sign off with the first name." --task 7a1c2d1e-... --why "…"
+
+  Recorded by an agent, it is in force at once and your person is told (by
+  their notice setting); say in one line what you recorded. A type with no task definition has nowhere to
+  keep one: define the type first (rip definition create).
+`)
+  .action(wrapCommand(async (definitionRef, text, options) => {
+    const { correctionAdd } = await import('./commands/correction.js');
+    await correctionAdd(definitionRef, text, options);
+  }));
+
+withWhy(correction
+  .command('retire'))
+  .argument('<id>', 'Correction id (from rip correction list, rip definition show or the add\'s receipt)')
+  .allowExcessArguments(false)
+  .description('Retire a correction: no later pickup carries it, and it stays in the retired list with who retired it and when. Retiring one already retired changes nothing')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip correction retire 0195f0a2-... --why "The founder changed their mind about sign-offs"
+`)
+  .action(wrapCommand(async (id) => {
+    const { correctionRetire } = await import('./commands/correction.js');
+    await correctionRetire(id);
+  }));
+
+correction
+  .command('list')
+  .argument('<definition>', 'The task definition: its id, or its type with --workspace-id')
+  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
+  .option('--retired', 'The retired corrections instead, newest first, paged')
+  .option('--cursor <id>', 'The next page, of those in force or (with --retired) the retired ones: the cursor the previous page printed')
+  .option('--limit <n>', 'Corrections per page, 1 to 100 (default 50)')
+  .allowExcessArguments(false)
+  .description('List a task definition\'s corrections in force, oldest first, whole, with who recorded each, why and where it came from (--retired: the retired ones)')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip correction list draft-article --workspace-id content
+  $ rip correction list draft-article --workspace-id content --retired
+`)
+  .action(wrapCommand(async (definitionRef, options) => {
+    const { correctionList } = await import('./commands/correction.js');
+    await correctionList(definitionRef, options);
+  }));
+
 // ── output commands ──────────────────────────────────────────────────
 const output = program
   .command('output')
@@ -2579,6 +2656,22 @@ withOptionalWhy(output
   .action(wrapCommand(async (id, options) => {
     const { outputUpdate } = await import('./commands/output.js');
     await outputUpdate(id, options);
+  }));
+
+withOptionalWhy(output
+  .command('measure'))
+  .argument('<output>', 'A sent output\'s id (from rip output record or rip output list)')
+  .argument('<metric=value...>', 'What it achieved, each metric=value: your own name with its window in it (likes.7d, clicks.28d, replies, open_rate) and a finite number; 1 to 20, each metric once')
+  .option('--at <time>', 'When you read the numbers, an ISO timestamp not in the future (default now)')
+  .description('Record what a sent output achieved, as named numbers, so whoever plans the next work reads what worked. An outcome is never changed: record the right number again, which reads first. At most 50 per output: record points worth comparing, not a daily series')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip output measure 01a1adf7-... likes.7d=12 replies=3
+  $ rip output measure 01a1adf7-... open_rate=0.38 --at 2026-11-12T09:00:00Z
+`)
+  .action(wrapCommand(async (id, pairs, options) => {
+    const { outputMeasure } = await import('./commands/output.js');
+    await outputMeasure(id, pairs, options);
   }));
 
 output

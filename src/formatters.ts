@@ -1800,12 +1800,52 @@ function taskDefinitionLines(t: Record<string, any>): string[] {
   const instructions = d.instructions as Record<string, any> | null;
   const version = instructions ? `instructions v${instructions.version}` : 'no instructions';
   const lines = [`Definition: ${d.type}  [${d.id}]  ${version}`];
+  // A whole read counts the corrections in force (corrections and outcomes plan M2); a pickup carries them whole, below.
+  if (typeof d.correctionsInForce === 'number' && d.correctionsInForce > 0) {
+    lines.push(`Corrections: ${d.correctionsInForce} in force (rip definition show ${d.id} prints them)`);
+  }
   if (d.purpose) lines.push(`Purpose:    ${d.purpose}`);
   lines.push(`Review:     ${definitionReviewWords(d.review)}`);
   if (instructions && typeof instructions.text === 'string') {
     lines.push('', `Instructions (v${instructions.version}, saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}):`, ...indented(instructions.text));
   }
+  // A pickup's corrections in force, after the instructions, oldest first: each followed, the later standing where two disagree.
+  const corrections = Array.isArray(d.corrections) ? d.corrections as Array<Record<string, any>> : [];
+  if (corrections.length) {
+    lines.push('', 'Corrections in force (where two disagree, the later stands):');
+    corrections.forEach((c, i) => lines.push(...numberedLines(`${i + 1}. `, String(c.text), [`${c.at}  [${c.id}]`])));
+  }
   return lines;
+}
+
+/**
+ * One item of a list: `marker` before the text's first line, its other lines and then `after` (each
+ * line) under it, aligned with the text. Nothing is cut.
+ */
+function numberedLines(marker: string, text: string, after: string[]): string[] {
+  const pad = ' '.repeat(2 + marker.length);
+  const [first = '', ...rest] = text.split('\n');
+  return [`  ${marker}${first}`, ...rest.map((line) => `${pad}${line}`), ...after.map((line) => `${pad}${line}`)];
+}
+
+/** Where a correction came from: its task (or that the task is gone) and round; null for one recorded with no task. */
+function correctionSource(source: Record<string, any> | null | undefined): string | null {
+  if (!source) return null;
+  const task = source.task ? `${source.task.title}  [${source.task.id}]` : 'a task now gone';
+  return `${task}${typeof source.round === 'number' ? `, round ${source.round}` : ''}`;
+}
+
+/**
+ * A correction as a definition read and the list print it (corrections and outcomes plan M12): its
+ * text whole, then its id, when, who recorded it and where from, its why, and once retired when, by
+ * whom and the instructions version it was folded into.
+ */
+function correctionItemLines(c: Record<string, any>, marker: string): string[] {
+  const source = correctionSource(c.source);
+  const meta = [`[${c.id}] ${c.createdAt} by ${principalWho(c.by as TaskPrincipalView)}${source ? `, from ${source}` : ''}`];
+  if (c.why) meta.push(`why: ${c.why}`);
+  if (c.retired) meta.push(`retired ${c.retired.at} by ${principalWho(c.retired.by as TaskPrincipalView)}${typeof c.retired.includedIn === 'number' ? `, included in instructions v${c.retired.includedIn}` : ''}`);
+  return numberedLines(marker, String(c.text), meta);
 }
 
 /** Why a start named no doer (`startedBy.unaddressed`), in words: a fact about the start, never whose turn it is now. */
@@ -1828,6 +1868,16 @@ function startTaskRef(task: { id: string; title: string } | null | undefined): s
  */
 function startedByLines(by: Record<string, any> | null | undefined): string[] {
   if (!by || typeof by !== 'object') return [];
+  const lines: string[] = [];
+  const pad = '            ';
+  // A fold's task (corrections and outcomes plan M9): its cause is the fold, not a kind of event, so `when` is null.
+  if (by.source === 'instructions_update') {
+    lines.push(by.instructionsUpdate
+      ? `Started by Tokenrip: to update the instructions of ${by.instructionsUpdate.definition.type} with its corrections  [${by.instructionsUpdate.definition.id}]`
+      : "Started by Tokenrip: to update a task definition's instructions with its corrections (its draft has since been removed)");
+    if (by.unaddressed) lines.push(`${pad}named no doer: ${UNADDRESSED_WORDS[by.unaddressed] ?? by.unaddressed}`);
+    return lines;
+  }
   let head: string;
   if (by.source === 'then_start') head = `a follow-on of ${startTaskRef(by.task)}`;
   else if (by.source === 'approval') head = `the approval of ${startTaskRef(by.task)}, handed back to its submitter`;
@@ -1838,8 +1888,7 @@ function startedByLines(by: Record<string, any> | null | undefined): string[] {
     else if (kind === 'file_added') head = by.file ? `${trigger}, when file ${by.file.id}${by.file.version != null ? ` (v${by.file.version})` : ''} arrived` : `${trigger}, when a file since purged arrived`;
     else head = `${trigger}, when ${startTaskRef(by.task)} was done`;
   } else head = 'Tokenrip';
-  const lines = [`Started by: ${head}`];
-  const pad = '            ';
+  lines.push(`Started by: ${head}`);
   if (typeof by.round === 'number') {
     const who = by.approvedBy ? ` approved by ${principalWho(by.approvedBy as TaskPrincipalView)}` : '';
     lines.push(`${pad}round ${by.round}${who}${by.approveVerb ? ` ("${by.approveVerb}")` : ''}`);
@@ -2107,6 +2156,20 @@ export const formatTask: Formatter = (data) => {
   return lines.join('\n');
 };
 
+/**
+ * `rip task decide` (corrections and outcomes plan M12): the task, then the correction the decision
+ * recorded when one was sent: in force for every task of the type, how many of how many, and whether
+ * the person is told (the email follows their notice setting); or that the same text was already in force and nothing was recorded.
+ */
+export const formatDecision: Formatter = (data) => {
+  const c = (data as Record<string, any>).correction as Record<string, any> | undefined;
+  if (!c || typeof c !== 'object') return formatTask(data);
+  const line = c.existing
+    ? `Correction: ${c.id}  already in force (the same text), so nothing was recorded (${c.inForce} of ${c.limit})`
+    : `Correction: ${c.id}  in force for every task of this type (${c.inForce} of ${c.limit})${c.personTold ? '; your person is told (by their notice setting) and can retire it on its page' : ''}`;
+  return `${formatTask(data)}\n\n${line}`;
+};
+
 /** The `true` capability names, so an agent sees what it may do without `--json`. */
 function capabilityList(capabilities: unknown): string | null {
   if (!capabilities || typeof capabilities !== 'object') return null;
@@ -2366,7 +2429,7 @@ function subjectWords(subject: Record<string, any> | undefined): string {
 }
 
 /**
- * One change of a step: its actions, item, versions and rows, then one diff command for
+ * One change of a step: its actions, item, versions, rows and corrections, then one diff command for
  * the whole change, from its first remaining version to its last (design §5.3). The command is
  * printed only for an edit of a reachable file the step did not create, while a listed version
  * still exists. A shortened list whose first version was deleted has no known range (the versions
@@ -2387,6 +2450,10 @@ function sessionChangeLines(change: Record<string, any>, indent: string): string
   }
   const rows = change.rows;
   if (rows) line += `  +${rows.added ?? 0} ~${rows.updated ?? 0} -${rows.deleted ?? 0} rows`;
+  // A definition's corrections, as rows are counted: those added and retired, then how many its instructions update included.
+  const corrections = change.corrections;
+  if (corrections?.added || corrections?.retired) line += `  +${corrections.added ?? 0} -${corrections.retired ?? 0} corrections`;
+  if (corrections?.included) line += `  (${corrections.included} included)`;
   const lines = [line];
   // `artifact.updated` is the verb rows written before precise verbs carry. A created file is new: nothing to compare.
   const edited = actions.includes('artifact.edited') || actions.includes('artifact.updated');
@@ -2581,10 +2648,123 @@ export const formatDefinition: Formatter = (data) => {
   } else {
     lines.push('Instructions: (none)');
   }
+  lines.push(...definitionCorrectionLines(d));
+  if (Array.isArray(d.numbers)) lines.push(...numbersLines(d.numbers as Array<Record<string, any>>));
+  // A save that included corrections (plan M10): the instructions update's task that waited on a person, and what the save did to it.
+  if (d.instructionsUpdateTask) lines.push(`Instructions update task: ${d.instructionsUpdateTask.id}  ${d.instructionsUpdateTask.status}${d.instructionsUpdateTask.status === 'done' ? ' (this save finished it)' : ' (left as it was)'}`);
   if (d.createdAt) lines.push(`Created:    ${d.createdAt}`);
   if (d.updatedAt) lines.push(`Updated:    ${d.updatedAt}`);
   return lines.join('\n');
 };
+
+/**
+ * A definition's corrections in force, whole and oldest first, with how many it may hold, then the
+ * fold that waits (corrections and outcomes plan M12): being drafted, or a draft waiting on a person
+ * with its task. A server before corrections sends no `corrections`, and prints nothing.
+ */
+function definitionCorrectionLines(d: Record<string, any>): string[] {
+  const block = d.corrections as { inForce?: Array<Record<string, any>>; limit?: number } | undefined;
+  const lines: string[] = [];
+  if (block && Array.isArray(block.inForce)) {
+    if (!block.inForce.length) lines.push('Corrections: none in force');
+    else {
+      lines.push(`Corrections in force (${block.inForce.length} of ${block.limit}; where two disagree, the later stands):`);
+      block.inForce.forEach((c, i) => lines.push(...correctionItemLines(c, `${i + 1}. `)));
+    }
+  }
+  const fold = d.instructionsUpdate as { state?: string; taskId?: string | null } | null | undefined;
+  if (fold?.state === 'drafting') lines.push('Instructions update: Tokenrip is drafting updated instructions that work them in');
+  else if (fold?.state === 'ready') {
+    lines.push(`Instructions update: updated instructions that work them in wait on a person${fold.taskId ? `: task ${fold.taskId}` : ' (its task starts shortly)'}`);
+  }
+  return lines;
+}
+
+/** A time a review waited, in words: `45s`, `12m`, `1h 5m`, `1d 2h`; `-` for none. */
+function waitWords(ms: number | null | undefined): string {
+  if (typeof ms !== 'number') return '-';
+  const minutes = Math.floor(ms / 60_000);
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / (24 * 60))}d ${Math.floor((minutes % (24 * 60)) / 60)}h`;
+}
+
+/** `rip definition show --numbers`: the eight weeks as a table, the current week first (design § 5.9). */
+function numbersLines(weeks: Array<Record<string, any>>): string[] {
+  const row = (week: string, done: string, reviewed: string, sentBack: string, corrections: string, wait: string) =>
+    `  ${week.padEnd(10)}  ${done.padStart(4)}  ${reviewed.padStart(8)}  ${sentBack.padStart(9)}  ${corrections.padStart(11)}  ${wait}`;
+  return [
+    `Last ${weeks.length} weeks (UTC, each from Monday; the current week first):`,
+    row('week', 'done', 'reviewed', 'sent back', 'corrections', 'review wait'),
+    ...weeks.map((w) => row(String(w.week), String(w.done), String(w.reviewed), String(w.sentBack), String(w.correctionsAdded), waitWords(w.reviewWaitMs))),
+  ];
+}
+
+/**
+ * `rip correction add|retire` (corrections and outcomes plan M12): the correction, in force or retired
+ * (when, by whom, folded into which version), its text whole, who recorded it, why and from where, how
+ * many the definition holds in force of how many, and on an add whether the person is told (by their notice setting) and the
+ * page where a person retires it. An add whose text was already in force says nothing was recorded,
+ * and nothing about telling anyone: that correction's author is not this caller.
+ */
+export const formatCorrection: Formatter = (data) => {
+  const r = data as Record<string, any>;
+  const c = (r.correction ?? {}) as Record<string, any>;
+  const head = c.retired
+    ? `retired ${c.retired.at} by ${principalWho(c.retired.by as TaskPrincipalView)}${typeof c.retired.includedIn === 'number' ? `, included in instructions v${c.retired.includedIn}` : ''}`
+    : `in force${r.existing ? ' (already: the same text was in force, so nothing was recorded)' : ''}`;
+  const [first = '', ...rest] = String(c.text ?? '').split('\n');
+  const lines = [
+    `Correction ${c.id}  ${head}`,
+    `Text:       ${first}`, ...rest.map((line) => `            ${line}`),
+    `By:         ${c.by ? principalWho(c.by as TaskPrincipalView) : '-'}`,
+  ];
+  if (c.why) lines.push(`Why:        ${c.why}`);
+  lines.push(`Source:     ${correctionSource(c.source) ?? 'none (recorded with no task)'}`);
+  lines.push(`Recorded:   ${c.createdAt}`);
+  lines.push(`In force:   ${r.inForce} of ${r.limit} on this definition (every pickup of its type carries them)`);
+  if (r.personTold && !r.existing) lines.push('Told:       your person is told (by their notice setting) and can retire it on its page');
+  if (r.page) lines.push(`Page:       ${r.page}`);
+  return lines.join('\n');
+};
+
+/** What `rip correction list` asked for, so the next page's command is printed whole. */
+export interface CorrectionListRequest {
+  definition: string;
+  workspaceId?: string;
+  retired?: boolean;
+  cursor?: string;
+  limit?: string;
+}
+
+/**
+ * `rip correction list`: those in force, oldest first and numbered (the later stands where two
+ * disagree), with how many of how many; or with `--retired` the retired ones, newest first. A page
+ * read from a cursor numbers its own rows from 1 and says so (the server sends no position), and a
+ * next page prints the whole command that reads it, `--retired` and `--limit` kept.
+ */
+export function formatCorrectionList(data: Record<string, unknown>, request: CorrectionListRequest): string {
+  const page = data as { corrections?: Array<Record<string, any>>; nextCursor?: string | null; inForce?: number; limit?: number };
+  const corrections = page.corrections ?? [];
+  const retired = request.retired === true;
+  if (!corrections.length) return retired ? 'No retired corrections.' : `No corrections in force (${page.inForce ?? 0} of ${page.limit ?? '-'}).`;
+  const continued = request.cursor !== undefined ? '; continued from --cursor, numbered from 1 on this page' : '';
+  const lines = retired
+    ? [`Retired corrections (newest first${request.cursor !== undefined ? '; continued from --cursor' : ''}):`, ...corrections.flatMap((c) => correctionItemLines(c, '- '))]
+    : [`Corrections in force (${page.inForce ?? corrections.length} of ${page.limit}, oldest first; where two disagree, the later stands${continued}):`,
+      ...corrections.flatMap((c, i) => correctionItemLines(c, `${i + 1}. `))];
+  if (page.nextCursor) {
+    const flags = [
+      request.workspaceId !== undefined ? `--workspace-id ${workspaceShellArgument(request.workspaceId)}` : '',
+      retired ? '--retired' : '',
+      request.limit !== undefined ? `--limit ${request.limit}` : '',
+      `--cursor ${workspaceShellArgument(page.nextCursor)}`,
+    ].filter(Boolean).join(' ');
+    lines.push('', `More: rip correction list ${workspaceShellArgument(request.definition)} ${flags}`);
+  }
+  return lines.join('\n');
+}
 
 /**
  * `rip definition list` — one row per definition (its type, id, revision, review, who does it, its
@@ -2632,7 +2812,10 @@ function outputLine(o: Record<string, any>): string {
   if (o.agent) words.push(`by ${principalWho(o.agent as TaskPrincipalView)}`);
   else if (o.recordedBy) words.push(`by ${o.recordedBy.alias ? `~${o.recordedBy.alias}` : o.recordedBy.id}`);
   words.push(`[${o.id}]`);
-  return words.join('  ');
+  // What it achieved (corrections and outcomes plan M12), newest first, on the line under it.
+  const outcomes = Array.isArray(o.outcomes) ? o.outcomes as Array<Record<string, any>> : [];
+  const achieved = outcomes.length ? `\n           achieved: ${outcomes.map((x) => `${x.metric} ${x.value} (${x.observedAt})`).join(', ')}` : '';
+  return words.join('  ') + achieved;
 }
 
 /**
@@ -2666,6 +2849,14 @@ export const formatOutput: Formatter = (data) => {
   if (o.file) lines.push(`File:       ${o.file.artifact}${o.file.version ? `  version ${o.file.version.number}` : ''}`);
   lines.push(`Approval:   ${approval}`);
   lines.push(`Recorded:   ${o.createdAt} by ${o.agent ? principalWho(o.agent as TaskPrincipalView) : (o.recordedBy?.alias ? `~${o.recordedBy.alias}` : o.recordedBy?.id ?? '-')}`);
+  // What it achieved (corrections and outcomes plan M12): each outcome newest first, when it was observed and who recorded it.
+  const outcomes = Array.isArray(o.outcomes) ? o.outcomes as Array<Record<string, any>> : [];
+  if (outcomes.length) {
+    const metricWidth = Math.max(...outcomes.map((x) => String(x.metric).length));
+    const valueWidth = Math.max(...outcomes.map((x) => String(x.value).length));
+    lines.push('Outcomes (newest first):', ...outcomes.map((x) =>
+      `  ${String(x.metric).padEnd(metricWidth)}  ${String(x.value).padEnd(valueWidth)}  observed ${x.observedAt}, recorded by ${x.recordedBy ? principalWho(x.recordedBy as TaskPrincipalView) : '-'}`));
+  }
   if (o.text) lines.push('', ...indented(o.text));
   return lines.join('\n');
 };

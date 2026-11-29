@@ -4,7 +4,7 @@ import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
 import { parseRevision } from '../input.js';
-import { formatTask, formatTaskList, formatTaskStarted, formatTaskTimeline } from '../formatters.js';
+import { formatDecision, formatTask, formatTaskList, formatTaskStarted, formatTaskTimeline } from '../formatters.js';
 
 export interface TaskListOptions {
   /** The workspace, or `parentId` alone (its children, in its workspace). */
@@ -362,7 +362,7 @@ export function parseLinkFlags(raw: string[] | undefined, flag = '--link', withV
   });
 }
 
-/** Complete with what the work produced: links (`--link`) and what came of it (`--result-text`, at most 64,000 characters). */
+/** Complete with what the work produced: links (`--link`) and what was done (`--result-text`, at most 64,000 characters). */
 export async function taskDone(id: string, options: { link?: string[]; resultText?: string }): Promise<void> {
   const links = parseLinkFlags(options.link);
   const { client } = requireAuthClient();
@@ -512,7 +512,7 @@ export interface TaskReportOptions {
   type?: string;
   /** A new report: its labels (`--label`, repeatable). */
   label?: string[];
-  /** What came of it, at most 64,000 characters; a later result replaces the text. */
+  /** What was done, at most 64,000 characters; a later result replaces the text. */
   resultText?: string;
   link?: string[];
 }
@@ -551,6 +551,8 @@ export interface TaskDecideOptions {
   editArtifact?: string[];
   /** Approve only: what starts when it is done, replacing the task's list in the same write (`false`: nothing). */
   thenStart?: string[] | false;
+  /** Either choice: one correction recorded on the type's definition in the same write, this round its source (corrections and outcomes plan M12). */
+  correction?: string;
 }
 
 const DECISIONS = [['approve', 'approve'], ['sendBack', 'send_back']] as const;
@@ -574,10 +576,11 @@ export async function taskDecide(id: string, options: TaskDecideOptions): Promis
   const body: Record<string, unknown> = { expectedRevision, decision };
   if (options.comment !== undefined) body.comment = options.comment;
   if (thenStart !== undefined) body.thenStart = thenStart;
+  if (options.correction !== undefined) body.correction = options.correction;
   if (edited !== undefined || editedArtifacts.length) {
     body.edits = { ...(edited !== undefined ? { text: edited } : {}), ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
   }
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'decide'), body);
-  outputSuccess(data.data, formatTask);
+  outputSuccess(data.data, formatDecision);
 }

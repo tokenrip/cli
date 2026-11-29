@@ -104,6 +104,13 @@ export function outputError(err: CliError): never {
       // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
       if (details.trigger) console.error(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
       if (details.output) console.error(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
+      // Corrections and outcomes plan M12: a full definition with its page, a full output, a fold naming corrections not in force.
+      if (err.code === 'CORRECTIONS_FULL' && details.definition) {
+        console.error(`Corrections: ${details.inForce} of ${details.limit} in force on ${details.definition.type}  [${details.definition.id}]`);
+        console.error(`Page: ${details.page}`);
+      }
+      if (err.code === 'OUTCOMES_FULL' && details.count !== undefined) console.error(`Outcomes: ${details.count} of ${details.limit} on this output`);
+      if (details.corrections?.length) console.error(`Not in force: ${details.corrections.join(', ')}`);
       const reviewer = details.reviewer !== undefined || err.code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
       if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
       const status = details.status ?? answer?.status;
@@ -205,6 +212,13 @@ export const ERROR_HINTS: Record<string, string> = {
   TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong; tell your person if they have not seen it.',
   OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, so do not send again. If its claim is stuck, settle it with `rip output update <id> --status sent|failed`.',
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
+  OUTPUT_NOT_SENT: 'Nothing was recorded: only a sent output takes outcomes. A claim (sending) is settled first, `rip output update <id> --status sent` once it went out; a failed one did not go out.',
+  OUTCOMES_FULL: 'Nothing was recorded: an output holds at most 50 outcomes. Record points worth comparing (likes.7d, likes.28d), not a daily series; keep a series in a table.',
+  CORRECTIONS_FULL: 'Nothing was recorded. Make room on the definition first: accept the updated instructions that may wait on its page, include some in new instructions (`rip definition update <definition> --instructions-file <file> --includes <id> --expected-revision <n> --why "…"`), or retire one (`rip correction retire <id> --why "…"`); `rip correction list <definition>` lists those in force. Then add this again. On a decision (`rip task decide --correction`) nothing was decided: send the decision again without --correction.',
+  CORRECTION_NOT_FOUND: 'No correction you can read has that id: `rip correction list <definition>` lists them by id (`--retired` the retired ones).',
+  CORRECTION_NOT_IN_FORCE: 'Nothing was saved. `rip definition show <definition>` lists the corrections in force: name with --includes only those the new text works in.',
+  NO_LIVE_DEFINITION: 'Nothing was decided. Send the decision again without --correction. To keep the point for every task of a type, define the type first (`rip definition create <type> --workspace-id <ws>`), then `rip correction add`.',
+  DEFINITION_ARCHIVED: 'Nothing was recorded. Restore the definition first (`rip definition update <definition> --restore --expected-revision <n> --why "…"`), or record it on a live one; on a decision, send it again without --correction.',
   DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws> --expected-revision <n>` (`--restore` brings back an archived one; `rip definition list --workspace-id <ws> --archived` lists them).',
   TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger is never edited; turn it on or off with `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
   TRIGGER_NOT_FOUND: 'No trigger you can read has that id: `rip trigger list --workspace-id <ws>` lists them.',

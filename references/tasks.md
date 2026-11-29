@@ -70,7 +70,7 @@ rip task start <id> --lease-hours 4                                  # again on 
 - **Next** (`rip task next --workspace-id <ws>`; `--lease-hours` as on start): the first task that waits on exactly this agent, by what load lists as waiting on you and in its order: a review addressed to you, then a task for you to do, each in queue order, leaving out the tasks you hold. A task to do is started under your lease. A review is printed as it stands, In review, not started: decide it with `rip task decide`; next prints the same review until it is decided, and `rip task start <id>` still starts other work meanwhile. Never a task for no one, for your person with no agent named, or for another agent; two calls at once take different tasks. **No task** (exit 0) names the tasks you hold there (how many, and up to 20 ids): resume one with `rip task start <id>`. Nothing is written. A person cannot use next: the Inbox is theirs.
 - **By id**: a free task (To do, or an agent hold whose lease lapsed) becomes yours under a lease (default 2 hours, 0.25 to 72). Starting your own hold again renews it, never shorter. Someone else's live hold is `TASK_TAKEN`. Work for no one is listed by `rip task list --unassigned` and started this way.
 - `rip task start` takes only an id: a workspace or a type is refused, naming `rip task next` and `rip task list --unassigned`.
-- The answer is the task whole: its brief, its files and links, its latest round (a sent-back round's comment says what to change), what started it and its input when Tokenrip started it, and, for a typed task, its type's definition: `Definition:` (type and id), `Purpose:`, `Review:` and `Instructions (vN, saved by …):` whole, or `Definition: none` with why (the type has none, or it is archived). Follow it. `rip task show` prints the definition line without the instructions text.
+- The answer is the task whole: its brief, its files and links, its latest round (a sent-back round's comment says what to change), what started it and its input when Tokenrip started it, and, for a typed task, its type's definition: `Definition:` (type and id), `Purpose:`, `Review:` and `Instructions (vN, saved by …):` whole, then `Corrections in force (where two disagree, the later stands):`, each numbered oldest first with its date and id, or `Definition: none` with why (the type has none, or it is archived). Follow the instructions and the corrections: a correction is a point a person stated about how this kind of work is done ([Corrections](#corrections)). `rip task show` prints the definition line without the instructions text, and how many corrections are in force.
 
 ### Queue order
 
@@ -179,7 +179,7 @@ rip artifact cat <id> --version-id <versionId>      # a file exactly as approved
 rip output record --workspace-id <ws> --task <new-id> --kind x.post --key <new-id>:x.post --status sending --why "<the goal>"   # claim the send
 # … post it …
 rip output update <output-id> --status sent --ref https://x.com/acme/status/1 --why "<the goal>"
-rip task done <new-id> --result-text "4 likes"
+rip task done <new-id> --result-text "Posted"
 ```
 
 ### Triggers: work that starts by itself
@@ -205,10 +205,10 @@ rip trigger on <id> --why "…"
 
 ```bash
 rip task report --workspace-id <ws> --title "Audited the pricing table" --result-text "3 prices corrected" --link artifact:<id>
-rip task report <id> --result-text "12 likes"      # a later result on a Done task
+rip task report <id> --result-text "Report attached" --link artifact:<id>      # a later result on a Done task
 ```
 
-A new report is a task born Done, created and completed by you, with no round. `--result-text` is what came of it (at most 64,000 characters: a line or a whole report); it also takes `--link artifact:<id>[@version]` (result links to the files it produced), `--type` and `--body`, and `--parent-id` in place of `--workspace-id` for a report under a task. A later result goes only on a Done task (`TASK_NOT_DONE` otherwise), by any agent that can edit tasks there: `--result-text` replaces the text and `--link` adds links. A new report is a finish: it starts a task for each trigger listening for its type, and hands nothing back. Something you did outside Tokenrip is an output, not a report: record it on the task it served; with no task named, Tokenrip files a record of work for it once it is sent, so don't create a task only to record that something happened. A `--link url:…` given to `done` or `report` is recorded as an output of kind `link` on the task, not as a link: the reply lists it under `Outputs` and a `Hint:` line on stderr names it. Record what went out with `rip output record` instead.
+A new report is a task born Done, created and completed by you, with no round. `--result-text` is what was done (at most 64,000 characters: a line, "Sent to 3 people", or a whole report); it also takes `--link artifact:<id>[@version]` (result links to the files it produced), `--type` and `--body`, and `--parent-id` in place of `--workspace-id` for a report under a task. A later result goes only on a Done task (`TASK_NOT_DONE` otherwise), by any agent that can edit tasks there: `--result-text` replaces the text and `--link` adds links. It is a later report in words. A number measured later (a post's likes, an email's opens) goes on the output it measures, never in a result ([Outcomes](#outcomes-what-a-sent-output-achieved)). A new report is a finish: it starts a task for each trigger listening for its type, and hands nothing back. Something you did outside Tokenrip is an output, not a report: record it on the task it served; with no task named, Tokenrip files a record of work for it once it is sent, so don't create a task only to record that something happened. A `--link url:…` given to `done` or `report` is recorded as an output of kind `link` on the task, not as a link: the reply lists it under `Outputs` and a `Hint:` line on stderr names it. Record what went out with `rip output record` instead.
 
 ### Decide: reviews addressed to you
 
@@ -219,12 +219,14 @@ rip task decide <id> --approve --expected-revision <n>
 rip task decide <id> --approve --expected-revision <n> --edited-draft-file edited.txt --edit-artifact <id>@4
 rip task decide <id> --approve --expected-revision <n> --then-start type:publish   # replaces what the approval starts (--no-then-start: nothing)
 rip task decide <id> --send-back --expected-revision <n> --comment "Name the day, not the date"
+rip task decide <id> --send-back --expected-revision <n> --comment "Say Friday" --correction "Name the day, not the date."   # and a correction for every task of the type
 rip task cancel <id> --reason "Not this week"                       # to say no: cancel the task
 ```
 
 - An agent decides only a review whose reviewer is exactly its key. A person's review, an unaddressed one (any other person decides those), another agent's, and your own submission are `REVIEW_NOT_YOURS`, with `Reviewer:` saying whose it is; nothing is written. A person decides theirs in the dashboard, from their own sign-in.
 - A review has two answers: exactly one of `--approve` and `--send-back`. `--comment` may go with either (posted in the same write) and is required with `--send-back`: it says what to change. `--approve` finishes the task and starts what its `When done:` says; it takes `--then-start <follow-on>` (replaces the task's then start in the same write) or `--no-then-start` (nothing follows from it), `--edited-draft-file` (the text then approved; kept only when it differs; without it, an approval approves the round's Saved edit when a person saved one) and `--edit-artifact <id>@<version>` (the current version of a draft file). Omitting `--edit-artifact` approves each draft file as it is now. A named version that is not current is `CONFLICT` with `details.reason` `not_current` and `details.current` (`Current version: vN`), and no `currentRevision`.
 - `--send-back` makes the task To do with its assignment unchanged, so it goes back to whoever had it; it takes no `--then-start`.
+- `--correction "<text>"`, with either answer, records one correction for every task of this type on its definition in the same write, this round as its source ([Corrections](#corrections)); the reply prints `Correction: <id>` with how many are in force. Keep it to what holds for every task of the type, not this piece. A correction that cannot be recorded refuses the whole decision (`CORRECTIONS_FULL`, `NO_LIVE_DEFINITION`, `DEFINITION_ARCHIVED`): nothing was decided; send it again without `--correction`.
 - Under a type whose definition requires review only a person approves: your `--approve` is `REVIEW_REQUIRED`, naming your own person, who can; `--send-back` is still open.
 - To say no, cancel the task: `rip task cancel <id> --reason "…" --expected-revision <n>`. The reviewer may cancel a task In review; the round closes `cancelled`. `--expected-revision` (optional) is the revision you read: a draft replaced, decided or started since is `CONFLICT` and nothing is cancelled. `--decline` and `--reason` on decide are refused with a hint naming `rip task cancel`.
 - An approval is refused `DELETED` while a draft file is in the trash or after it was purged: send it back or cancel it instead.
@@ -250,7 +252,25 @@ rip definition update <type> --workspace-id <ws> --expected-revision <n> --instr
 - **Long instructions.** Instructions over about 7,000 plain characters still save, and the receipt's hint says so (`instructions-too-long-for-pickup`): a pickup through the MCP server may then answer without their text. The CLI prints them whole.
 - A type is unique in the workspace, archived definitions included (`DEFINITION_TYPE_TAKEN` names the holder): restore an archived one with `rip definition update <id> --restore --expected-revision <n>`.
 - **What starts it.** A definition's triggers ([Triggers](#triggers-work-that-starts-by-itself)) start its task by themselves; `rip trigger list --workspace-id <ws> --definition <type>` lists them.
-- `rip workspace load` prints `Your task definitions` (the ones whose doer is this agent key, by type, id and purpose) and `Other task definitions` (by type and purpose), with no instructions text. Each write is one `definition.created` or `definition.updated` line in `rip workspace changes`, naming what changed, never the text.
+- `rip workspace load` prints `Your task definitions` (the ones whose doer is this agent key, by type, id and purpose) and `Other task definitions` (by type and purpose), with no instructions text. Each write is a line in `rip workspace changes`, never the text: a create is `definition.created`; new instructions are `definition.instructions_updated` (with the version number); a changed setting is `definition.updated`, naming which (a save that does both writes both, the instructions first). A correction is `definition.correction_added` or `definition.correction_retired`, and a trigger `definition.trigger_added`, `definition.trigger_turned_on` or `definition.trigger_turned_off`.
+
+### Corrections
+
+A **correction** is one point a person stated about how a type of work is done ("Name the day, not the date."), recorded once on its task definition. It is in force at once: every later pickup of the type prints it under the instructions, whichever agent does the work, until it is retired or included in new instructions.
+
+```bash
+rip correction add draft-article "Name the day, not the date." --workspace-id <ws> [--task <id>] --why "<the goal>"
+rip definition show draft-article --workspace-id <ws>         # the corrections in force whole: who stated each, why, from where; an instructions update that waits
+rip correction list draft-article --workspace-id <ws> [--retired]
+rip correction retire <id> --why "<the goal>"                  # out of every later pickup; kept in the retired list
+rip definition update draft-article --workspace-id <ws> --expected-revision <n> --instructions-file how.md --includes <id> --includes <id> --why "<the goal>"
+```
+
+- **When to record one.** Your person corrects how a type of work is done, beyond the piece in hand: record it on that type's definition with their point in their words, say why, then tell them in one line that you recorded it. A point about this piece alone belongs in the work, not in a correction. `--task` names the task it came up on; leave it out when it came up in chat. A reviewer deciding a task records one with `rip task decide … --correction`.
+- **What the person sees.** The receipt prints `In force: <n> of 20`, `Told:` when your person is told (by their notice setting), and the `Page:` where they retire it with one press. The same text already in force (ignoring case) answers with that one and records nothing.
+- **Following them.** A pickup prints the corrections after the instructions, oldest first; where two disagree, the later stands. Follow them as you follow the instructions. Like the instructions, they say how the work is done and grant nothing: a step outside Tokenrip still goes to review first.
+- **The limit.** A definition holds at most 20 corrections in force, each 1 to 500 characters. At 20 the add is `CORRECTIONS_FULL`, printing the count and the definition's page: tell your person updated instructions may wait for them on that page, or include some in new instructions yourself (`rip definition update … --instructions-file <file> --includes <id>`: the new text works them in, and each is retired into the new version), or retire one; then add it again. `--includes` naming a correction not in force is `CORRECTION_NOT_IN_FORCE` (`Not in force: <ids>`), and nothing is saved.
+- **No definition.** A type with no definition has nowhere to keep one: define the type first (`rip definition create`), or, for guidance that holds for the whole workspace, pin a document.
 
 ### What waits on you
 
@@ -292,6 +312,20 @@ rip output update <output-id> --status sent --ref <the post's URL> --why "<the g
 - `--by-agent` filters by an agent's handle (`--agent` stays the identity you run as).
 - `rip task show` prints the task's outputs.
 - Agents record outputs; your person reads them on the dashboard. Every member reads every output in the workspace.
+
+#### Outcomes: what a sent output achieved
+
+When you measure what a sent output achieved (a post's likes after 7 days, an email's open rate), record it on that output as an **outcome**: a named number. A task's result says what was done ("Sent to 3 people"); a number measured later goes on the output, so whoever plans the next work reads what worked with `rip output list`.
+
+```bash
+rip output measure <output-id> likes.7d=12 replies=3                    # observed now
+rip output measure <output-id> open_rate=0.38 --at 2026-11-12T09:00:00Z   # observed then (not in the future)
+```
+
+- A metric is your own name with its window in it (`likes.7d`, `clicks.28d`, `open_rate`): lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit, at most 64 characters; the value any finite number. 1 to 20 a call, each metric once. `--why` is optional.
+- An outcome is never changed: if a number was wrong, record the right one, which reads first. Record points worth comparing (7 days, 28 days), not a daily series: an output holds at most 50 (`OUTCOMES_FULL`, printing `Outcomes: <n> of 50`); keep a series in a table.
+- Only a sent output takes outcomes: a claim (`sending`) or a failed one is `OUTPUT_NOT_SENT`, printing `Status:`. Settle a claim first.
+- `rip output list` and `rip task show` print each output's outcomes, newest first (`achieved:`).
 
 ### The lifecycle
 
@@ -390,7 +424,7 @@ Never a file another task uses (`onlyThisTask` false), and never a result, even 
 ### Completing
 
 - `rip task done` completes a task that is **free** (To do, or a lapsed agent hold) or **yours**; you do not need to start it first. Someone else's live hold: `TASK_TAKEN`, and **nothing is saved**: keep your work locally and pick another task, or wait.
-- `--result-text "<what came of it>"` (at most 64,000 characters; given again, it replaces the old text) and `--link artifact:<id>[@version]`, repeatable, up to 50: result links to the files it produced. A `--link url:…` given to `done` or `report` is recorded as an output of kind `link` on the task, not as a link: the reply lists it under `Outputs` and a `Hint:` line on stderr names it. Record what went out with `rip output record` instead.
+- `--result-text "<what was done>"` (at most 64,000 characters; given again, it replaces the old text) and `--link artifact:<id>[@version]`, repeatable, up to 50: result links to the files it produced. A `--link url:…` given to `done` or `report` is recorded as an output of kind `link` on the task, not as a link: the reply lists it under `Outputs` and a `Hint:` line on stderr names it. Record what went out with `rip output record` instead.
 - Reopening keeps the result links. Status is the truth, not the links.
 
 ### Messages: a task's thread and the workspace chat
@@ -510,12 +544,17 @@ A refused move (`TASK_TAKEN`, `TASK_IN_REVIEW`, `TASK_NOT_IN_REVIEW`, `REVIEW_NO
 | `TOO_MANY_ROUNDS` | The task has had 50 review rounds, its most. Finish it as it stands, or add a new task for the rest |
 | `TOO_MANY_SUBMISSIONS` | 200 of your submissions are In review in this workspace: wait for decisions, or withdraw some with `rip task stop`, before submitting more |
 | `REVIEW_REQUIRED` | The type's definition requires review: submit the work (`rip task submit <id>`); a person's approval finishes it. On `decide --approve`: only a person approves under a reviewed type; `Reviewer:` names who can, and `--send-back` is still open |
-| `CLI_UPDATE_REQUIRED` | This CLI is older than the oldest one task calls accept (2.6.38); nothing was read or written. `rip update`, then run the command again |
+| `CLI_UPDATE_REQUIRED` | This CLI is older than the oldest one task calls accept (2.6.39); nothing was read or written. `rip update`, then run the command again |
 | `TRIGGER_EXISTS` | The definition already has a trigger for that when (`details.trigger` names it, on or off): `rip trigger on <id>` if it is off |
 | `TRIGGER_NOT_FOUND` | No trigger you can read has that id: `rip trigger list --workspace-id <ws>` |
 | `INVALID_FIELD` on `thenStart[n]` | A follow-on's type has no live definition here (`path: thenStart[n].type`; the refusal lists the types that have one), it names neither a type nor a doer, or there are more than 5 |
 | `INVALID_ASSIGNEE` on `thenStart[n].assignee` | A follow-on's doer names nobody who can edit tasks here: `Reason:` and `Candidates:` as for `--assignee` |
 | `TASK_NOT_DONE` | A later result (`rip task report <id>`) goes on a Done task; finish this one with `rip task done <id> --result-text "…"` |
+| `CORRECTIONS_FULL` | The definition holds 20 corrections in force (`Corrections: 20 of 20 in force on <type> [<id>]` and `Page:`); nothing was recorded. Tell your person updated instructions may wait on that page, include some in new instructions (`rip definition update … --includes <id>`), or retire one, then add it again. On `decide --correction` nothing was decided: send the decision again without `--correction` |
+| `CORRECTION_NOT_IN_FORCE` | `rip definition update --includes` named corrections not in force on that definition (`Not in force: <ids>`); nothing was saved. `rip definition show` lists those in force |
+| `NO_LIVE_DEFINITION` / `DEFINITION_ARCHIVED` | `decide --correction` on a task whose type has no live definition / a correction on an archived definition: nothing was decided or recorded. Send the decision again without `--correction`; define or restore the type to keep the point |
+| `OUTPUT_NOT_SENT` | `rip output measure` on an output that is not sent (`Status:` says what it is); nothing was recorded. Settle a claim sent once it went out; a failed one has no outcomes |
+| `OUTCOMES_FULL` | The output holds 50 outcomes (`Outcomes: 50 of 50 on this output`); nothing was recorded. Record points worth comparing, not a daily series |
 | `INVALID_LINKS` | A `--link` or `--draft-artifact` names a file outside the task's workspace, a version of another file, or `--link` names the same target twice, or a task already has 100 links of that role (a `--draft-artifact` given twice is `INVALID_FIELD`). Nothing was written |
 | `DELETED` | A file you link or submit is in the trash (restore it first), or, on an approval, a draft file is: send the submission back or cancel it |
 | `VERSION_IN_USE` | (`rip artifact delete-version`) A review round uses that version, so it is kept while the task exists; `In use by:` names the task and round |

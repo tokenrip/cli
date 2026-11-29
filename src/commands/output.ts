@@ -10,6 +10,8 @@ import { labelFlags } from './task.js';
  * work for it when it is sent (chains and triggers plans M10 and M15: at once when recorded sent, at
  * `rip output update --status sent` for a claim) and the reply names it. To send once only,
  * record it `--status sending` with a `--key`, send, then `rip output update <id> --status sent`.
+ * `rip output measure` records what a sent output achieved, as named numbers (corrections and
+ * outcomes plan M12).
  */
 
 export interface OutputRecordOptions {
@@ -86,6 +88,41 @@ export async function outputUpdate(id: string, options: OutputUpdateOptions): Pr
   if (options.text !== undefined) body.text = options.text;
   const { client } = requireAuthClient();
   const { data } = await client.patch(outputPath(id), body);
+  outputSuccess(data.data, formatOutput);
+}
+
+export interface OutputMeasureOptions {
+  /** When the numbers were read, an ISO timestamp (the server refuses one in the future); else now. */
+  at?: string;
+}
+
+/** A finite decimal number as typed (`12`, `0.38`, `-1.5e3`); hex, `Infinity` and words are not. */
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * `<metric=value>`: the metric before the first `=` (the server checks its grammar, which allows no
+ * `=`), the value a finite decimal number. Anything else is refused before any request.
+ */
+export function outcomePair(raw: string): { metric: string; value: number } {
+  const at = raw.indexOf('=');
+  const metric = at > 0 ? raw.slice(0, at) : '';
+  const text = at > 0 ? raw.slice(at + 1) : '';
+  const value = DECIMAL.test(text) ? Number(text) : Number.NaN;
+  if (!metric || !Number.isFinite(value)) {
+    throw invalid(`Each outcome is metric=value, the value a finite number (likes.7d=12, open_rate=0.38); got "${raw}".`);
+  }
+  return { metric, value };
+}
+
+/**
+ * `rip output measure <output> <metric=value...> [--at <time>]` (corrections and outcomes plan M12):
+ * `POST /v0/outputs/:id/outcomes` with one outcome a pair, each observed at `--at` when given. Answers
+ * the output with its outcomes, newest first.
+ */
+export async function outputMeasure(id: string, pairs: string[], options: OutputMeasureOptions): Promise<void> {
+  const outcomes = pairs.map((pair) => ({ ...outcomePair(pair), ...(options.at !== undefined ? { observedAt: options.at } : {}) }));
+  const { client } = requireAuthClient();
+  const { data } = await client.post(`${outputPath(id)}/outcomes`, { outcomes });
   outputSuccess(data.data, formatOutput);
 }
 

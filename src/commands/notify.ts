@@ -29,7 +29,9 @@ export async function notifyShow(options: { workspaceId?: string; forPerson?: bo
 /**
  * `rip notify set <workspace-id> <type> <off|soon|digest> [--for-person]` changes one type in one
  * workspace; `rip notify set --tell-person <on|off>` turns this agent's switch (whether work waiting
- * on it goes to its person while it has no confirmed mailbox). The server checks the values.
+ * on it goes to its person while it has no confirmed mailbox). The server checks the values: the
+ * third type, `corrections`, is the person's only (corrections and outcomes plan M5), so for an agent
+ * the server refuses it naming `type`.
  */
 export async function notifySet(
   workspaceId: string | undefined,
@@ -45,7 +47,7 @@ export async function notifySet(
     throw new CliError('INVALID_ARGUMENT', 'Nothing to change. Give <workspace-id> <type> <off|soon|digest>, or --tell-person <on|off>.');
   }
   if (type !== undefined && REMOVED_NOTICE_TYPES.has(type)) {
-    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. Two types remain: addressed and messages.`);
+    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. Three types remain: addressed, messages and corrections (the person's own).`);
   }
   if (options.forPerson && options.tellPerson !== undefined) {
     throw new CliError('INVALID_ARGUMENT', "--tell-person is this agent's own switch; leave out --for-person.");

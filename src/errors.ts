@@ -55,6 +55,17 @@ export interface DomainErrorDetails {
   /** `TRIGGER_EXISTS` (chains and triggers plan M9): the trigger that holds the when, and whether it is on. */
   trigger?: { id: string; on: boolean };
   /**
+   * `CORRECTIONS_FULL` (corrections and outcomes plan M1): the definition that is full, how many it holds
+   * in force (`limit` the most it may) and its page, where a person includes them in new instructions or retires them. All four or none.
+   */
+  definition?: { id: string; type: string };
+  inForce?: number;
+  page?: string;
+  /** `OUTCOMES_FULL` (plan M6): how many outcomes the output holds (`limit` the most it may). Both or neither. */
+  count?: number;
+  /** `CORRECTION_NOT_IN_FORCE` (plan M4): the corrections a fold named that are not in force on the definition, as sent. */
+  corrections?: string[];
+  /**
    * `WORKSPACE_LIMIT_REACHED`: the owner held to its plan, the plan, and how many it allows and has.
    * `STORAGE_LIMIT_REACHED`, `ACTIONS_LIMIT_REACHED`: the plan too.
    */
@@ -402,8 +413,14 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       const output = outputDetails(body.output);
       if (output) details.output = output;
     }
-  } else if (code === 'OUTPUT_SETTLED') {
+  } else if (code === 'OUTPUT_SETTLED' || code === 'OUTPUT_NOT_SENT') {
     if (typeof body.status === 'string' && OUTPUT_STATUSES.has(body.status)) details.status = body.status;
+  } else if (code === 'OUTCOMES_FULL') {
+    if (count(body.count) && count(body.limit)) Object.assign(details, { count: body.count, limit: body.limit });
+  } else if (code === 'CORRECTIONS_FULL') Object.assign(details, correctionsFullDetails(body));
+  else if (code === 'CORRECTION_NOT_IN_FORCE') {
+    const ids = body.corrections;
+    if (Array.isArray(ids) && ids.length >= 1 && ids.length <= CORRECTIONS_IN_FORCE_MAX && ids.every((id) => typeof id === 'string' && ANY_UUID.test(id))) details.corrections = ids as string[];
   } else if (code === 'TASK_NOT_IN_REVIEW') {
     if (typeof body.status === 'string' && TASK_STATUSES.has(body.status)) details.status = body.status;
     if (body.latestRound === null) details.latestRound = null;
@@ -426,6 +443,24 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   // The input it refuses, whatever the code; a code's own field check above wins.
   if (details.field === undefined) Object.assign(details, namedFieldDetails(body));
   return Object.keys(details).length ? details : undefined;
+}
+
+/** The server's `CORRECTIONS_IN_FORCE_MAX` (apps/backend/src/db/models/correction-vocabulary.ts): also the most a fold names. */
+const CORRECTIONS_IN_FORCE_MAX = 20;
+/** A task type as the server's `TAG_RULE` allows it (lowercase letters, digits, `-` and `_`, at most 64). */
+const TASK_TYPE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * `CORRECTIONS_FULL`'s details, all four or none: the definition (its id and type), how many it holds
+ * in force, the most it may, and its page in the dashboard (an https address).
+ */
+function correctionsFullDetails(body: Record<string, unknown>): DomainErrorDetails {
+  const definition = body.definition as Record<string, unknown> | undefined;
+  const { inForce, limit, page } = body;
+  if (!definition || typeof definition !== 'object' || typeof definition.id !== 'string' || !ANY_UUID.test(definition.id)
+    || typeof definition.type !== 'string' || !TASK_TYPE.test(definition.type)) return {};
+  if (!count(inForce) || !count(limit) || typeof page !== 'string' || page.length > 2048 || !/^https?:\/\/\S+$/.test(page)) return {};
+  return { definition: { id: definition.id, type: definition.type }, inForce, limit, page };
 }
 
 /** The server's operation name on `KEY_ACCESS_LIMITED` (apps/backend/src/execution/failure.ts). */

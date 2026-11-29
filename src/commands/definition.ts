@@ -13,7 +13,9 @@ import { parseRevision } from '../input.js';
  * Every member reads them; whoever edits tasks writes them; turning review off is a workspace
  * admin's, in their own browser (`REVIEW_OFF_FORBIDDEN` names the page).
  *
- * A definition is named by its id, or by its type with `--workspace-id`.
+ * A definition is named by its id, or by its type with `--workspace-id`. `show` prints its corrections
+ * in force and a fold that waits, and with `--numbers` its last eight weeks; `update --includes <id>` folds
+ * corrections into new instructions (corrections and outcomes plan M12).
  */
 
 interface DefinitionFields {
@@ -33,6 +35,8 @@ export interface DefinitionUpdateOptions extends DefinitionFields {
   expectedRevision: string;
   archive?: boolean;
   restore?: boolean;
+  /** `--includes <id>`, repeatable: the corrections in force the new instructions work in, retired into the new version (corrections and outcomes plan M12); sent as `includesCorrections`. */
+  includes?: string[];
 }
 
 function invalid(message: string): CliError {
@@ -97,13 +101,15 @@ export async function definitionUpdate(definition: string, options: DefinitionUp
   };
   if (options.archive) body.archived = true;
   if (options.restore) body.archived = false;
+  if (options.includes?.length) body.includesCorrections = options.includes;
   const { client } = requireAuthClient();
   const { data } = await client.patch(definitionPath(definition), body);
   outputSuccess(data.data, formatDefinition);
 }
 
-export async function definitionShow(definition: string, options: { workspaceId?: string; instructionsVersion?: string }): Promise<void> {
+export async function definitionShow(definition: string, options: { workspaceId?: string; instructionsVersion?: string; numbers?: boolean }): Promise<void> {
   const extra: Record<string, string> = {};
+  if (options.numbers) extra.numbers = 'true';
   if (options.instructionsVersion !== undefined) {
     if (!/^[1-9][0-9]*$/.test(options.instructionsVersion)) throw invalid(`--instructions-version must be a whole number of at least 1 (rip definition versions lists them), got "${options.instructionsVersion}".`);
     extra.version = options.instructionsVersion;

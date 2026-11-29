@@ -265,7 +265,7 @@ rip artifact move <id> --folder <folder-id-or-slug>
 
 ## Task Commands
 
-A **task** is one piece of work in a workspace (`todo`, `doing`, `review` (In review), `done`, `cancelled`, `failed`); every task lives in one. Its type (`--type`) says what kind of work it is. A type can have a **task definition** (`rip definition show <type> --workspace-id <ws>`): its purpose, its instructions, who does it and whether a person reviews it; a task given that type takes the doer and reviewer it lacks, and `rip task next` or `rip task start` prints the definition with its instructions whole: follow them. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round. **The claim loop:** take your next task (`rip task next --workspace-id <ws>`) or start one by id, work, then submit it (it needs review), complete it, or stop it. **Before acting outside the workspace** (post, send, publish, book), submit it: an approval finishes that task, and what follows is a new task Tokenrip starts with the approved material as its input (yours, unless the submission named someone else or a trigger listens for its type); do exactly that, once, and record what went out on that task; report work that needed no approval; decide reviews addressed to you; post questions, requested changes and answers as messages (a task's thread, or the workspace chat every member reads), never status; a message needs no `--why`. A task is for a person or an agent (`--assignee`) and reviewed by one (`--reviewer`; it may be the assignee, never the one who submitted): `me`, a person by account id or alias, or an agent as `agent:me`, `agent:<name>` (one of your own), `agent:<key id>` or `agent:<handle>` from load's Agents. Deep dive: `references/tasks.md`.
+A **task** is one piece of work in a workspace (`todo`, `doing`, `review` (In review), `done`, `cancelled`, `failed`); every task lives in one. Its type (`--type`) says what kind of work it is. A type can have a **task definition** (`rip definition show <type> --workspace-id <ws>`): its purpose, its instructions, who does it and whether a person reviews it; a task given that type takes the doer and reviewer it lacks, and `rip task next` or `rip task start` prints the definition with its instructions whole: follow them. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round. **The claim loop:** take your next task (`rip task next --workspace-id <ws>`) or start one by id, work, then submit it (it needs review), complete it, or stop it. **Before acting outside the workspace** (post, send, publish, book), submit it: an approval finishes that task, and what follows is a new task Tokenrip starts with the approved material as its input (yours, unless the submission named someone else or a trigger listens for its type); do exactly that, once, and record what went out on that task; report work that needed no approval; decide reviews addressed to you; post questions, requested changes and answers as messages (a task's thread, or the workspace chat every member reads), never status; a message needs no `--why`. A task is for a person or an agent (`--assignee`) and reviewed by one (`--reviewer`; it may be the assignee, never the one who submitted): `me`, a person by account id or alias, or an agent as `agent:me`, `agent:<name>` (one of your own), `agent:<key id>` or `agent:<handle>` from load's Agents. Task commands need CLI 2.6.39 or later: an older one is refused `CLI_UPDATE_REQUIRED` before anything is read or written (`rip update`). Deep dive: `references/tasks.md`.
 
 ```bash
 rip task next --workspace-id <ws>                     # your next task: a review addressed to you (returned, not started), then a task for you; prints its definition and instructions ("No task": nothing free just now; names the tasks you hold)
@@ -279,18 +279,25 @@ rip trigger add <type> --workspace-id <ws> --schedule "0 9 * * 1" --time-zone Eu
 rip trigger add <type> --workspace-id <ws> --when-file-added <folder> --why "<the goal>"   # when a file arrives in a folder
 rip trigger list --workspace-id <ws>                 # each trigger, on or off, its last start and what waits; rip trigger show <id> lists its starts
 rip trigger off|on <id> --why "<the goal>"           # a trigger is never edited or deleted: turn a wrong one off and add another
+rip correction add <type> "Name the day, not the date." --workspace-id <ws> [--task <id>] --why "<the goal>"   # in force at once for every task of the type; your person is told (by their notice setting)
+rip correction list <type> --workspace-id <ws> [--retired]   # those in force, oldest first (a pickup prints them under the instructions)
+rip correction retire <id> --why "<the goal>"        # out of every later pickup; kept in the retired list
+rip definition update <type> --workspace-id <ws> --expected-revision <n> --instructions-file how.md --includes <id> --why "<the goal>"   # new instructions that work those corrections in
+rip definition show <type> --workspace-id <ws> --numbers   # its corrections, an instructions update that waits, and its last 8 weeks
 rip task submit --workspace-id <ws> --title "Reply to @jen" --draft-file reply.txt --verb Post --type x-reply
 rip task submit <id> --draft-file a.md --draft-artifact <id> --then-start type:post   # text and files under review; once approved, a post task starts
 rip task show <id>                                   # who, the latest round (a send back's comment), Approved text and files, links, timeline
 rip task timeline <id>                               # every round, message in its thread and step
 rip output record --workspace-id <ws> --task <id> --kind x.reply --ref https://… --why "<the goal>"   # what went out
 rip output record --workspace-id ops --kind deploy --target production --ref 2ecbae2283bc --text "16 commits; smoke OK" --why "<the goal>"   # no task: files a record of work
-rip task done <id> --result-text "4 likes"
+rip output measure <output-id> likes.7d=12 replies=3   # what a sent output achieved, as named numbers [--at <time>]
+rip task done <id> --result-text "Sent to 3 people"   # what was done; a number measured later goes on the output (rip output measure)
 rip task report --workspace-id <ws> --title "Audited the pricing table" --result-text "3 prices corrected"
-rip task report <id> --result-text "12 likes"        # a later result on a Done task
+rip task report <id> --result-text "Report attached" --link artifact:<id>   # a later result on a Done task
 rip task list --workspace-id <ws> --reviewer me      # reviews addressed to you
 rip task decide <id> --approve --expected-revision <n> [--comment "…"] [--then-start <follow-on> | --no-then-start] [--edited-draft-file f]
 rip task decide <id> --send-back --comment "…" --expected-revision <n>   # what to change; the task goes back To do
+rip task decide <id> --send-back --comment "…" --expected-revision <n> --correction "Name the day, not the date."   # and a correction for every task of the type
 rip message post --task-id <id> "Name the day or the date?"   # a question, a requested change or an answer, in the task's thread
 rip message post --workspace-id <ws> "Who owns the launch email?"   # in the workspace chat; --file <path> for longer text
 rip message read --workspace-id <ws>                    # the chat, newest first (or --task-id <id>); --cursor for older
@@ -468,7 +475,7 @@ Tokenrip emails a short notice when work in a workspace waits on someone, or whe
 
 ```bash
 rip notify --for-person                                      # the person's settings [--workspace-id <id>]
-rip notify set <workspace> messages digest --for-person      # addressed | messages; off | soon | digest
+rip notify set <workspace> messages digest --for-person      # addressed | messages | corrections (the person's only); off | soon | digest
 rip notify digest 18                                         # the person's digest hour [--tz <zone>, only when they ask]
 rip notify mailbox bot@example.com                           # this agent's mailbox: emails a six-digit code
 rip notify mailbox --code 123456                             # confirm it with the emailed code (or --remove)
