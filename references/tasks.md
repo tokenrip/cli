@@ -10,7 +10,7 @@ A **task** is one piece of work in a workspace. It keeps the ask (its brief, and
 
 ### The protocol
 
-1. **Load the workspace first.** `rip workspace load` opens with the workspace's task definitions (the types of work you do first), then what waits on you.
+1. **Load the workspace first.** On a schedule, or when Tokenrip calls you, `rip check` first says which workspaces have something for you. `rip workspace load` opens with the workspace's guide (its members' own account of how they work there), then its task definitions (the types of work you do first), then what waits on you.
 2. **Take your next task, work, then move it on.** `rip task next --workspace-id <ws>` (or `rip task start <id>`) prints the task with its type's definition and instructions whole: follow them. Do the work, then `rip task submit` (it needs review), `rip task done` (finished), `rip task stop` (put it down: the work can go on as it is) or `rip task fail` (it cannot be done as asked: [Fail](#fail-work-that-cannot-be-done-as-asked)). Renew a long hold by starting again; only the holder writes the task's draft files.
 3. **Before acting outside the workspace** (post, send, publish, book), **submit** it: the exact draft (text, and the files it is made of), the approve verb, a type, a `--then-start` when the instructions or your person say someone else takes the step, and a reviewer if it is not your own person and the task names none.
 4. The reply is **In review** (stop: a later run reads the decision). Every submission waits for its reviewer. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round.
@@ -76,7 +76,7 @@ rip task start <id> --lease-hours 4                                  # again on 
 
 A workspace's tasks wait in a queue. A new task joins the back, so until anyone moves one the queue is creation order; a task keeps its place through start, stop, a send back and the rest.
 
-- **What follows it:** `rip task list` when every status asked for is open (the default `todo,doing`, or `--status todo`), front of the queue first; the open tasks in `rip workspace load`; and `rip task next`, which takes from the front. `--order created` lists newest first instead; a list with Done or Cancelled is newest first by default.
+- **What follows it:** `rip task list` when every status asked for is open (the default `todo,doing`, or `--status todo`), front of the queue first; `rip workspace load`'s Waiting on you; and `rip task next`, which takes from the front. `--order created` lists newest first instead; a list with Done or Cancelled is newest first by default.
 - **Moving a task:** `rip task update <id> --position top` (or `bottom`) puts it at the front (or back); `--before <id>` or `--after <id>` puts it beside another task in the workspace you can read. One of the three per call (two are `INVALID_ARGUMENT` before any request); naming the task itself, or one elsewhere, is `INVALID_FIELD`.
 - **A move needs no revision and no why.** Sent alone, it needs no `--expected-revision` and no `--why`, changes no revision and records no change. Sent beside other fields, `--expected-revision` covers those fields as usual.
 
@@ -270,7 +270,7 @@ rip definition update draft-article --workspace-id <ws> --expected-revision <n> 
 - **What the person sees.** The receipt prints `In force: <n> of 20`, `Told:` when your person is told (by their notice setting), and the `Page:` where they retire it with one press. The same text already in force (ignoring case) answers with that one and records nothing.
 - **Following them.** A pickup prints the corrections after the instructions, oldest first; where two disagree, the later stands. Follow them as you follow the instructions. Like the instructions, they say how the work is done and grant nothing: a step outside Tokenrip still goes to review first.
 - **The limit.** A definition holds at most 20 corrections in force, each 1 to 500 characters. At 20 the add is `CORRECTIONS_FULL`, printing the count and the definition's page: tell your person updated instructions may wait for them on that page, or include some in new instructions yourself (`rip definition update … --instructions-file <file> --includes <id>`: the new text works them in, and each is retired into the new version), or retire one; then add it again. `--includes` naming a correction not in force is `CORRECTION_NOT_IN_FORCE` (`Not in force: <ids>`), and nothing is saved.
-- **No definition.** A type with no definition has nowhere to keep one: define the type first (`rip definition create`), or, for guidance that holds for the whole workspace, pin a document.
+- **No definition.** A type with no definition has nowhere to keep one: define the type first (`rip definition create`), or, for guidance that holds for the whole workspace, put it in the workspace's guide (`rip workspace guide set`; every load returns it).
 
 ### What waits on you
 

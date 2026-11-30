@@ -2,11 +2,11 @@
 
 A **skill** is a small folder of instructions for recurring work (writing the blog post, processing a sales call, reviewing a deal). It is the open Agent Skills format: `SKILL.md` at the root, starting with frontmatter that has `name` and `description`, plus any supporting files (`references/`, `scripts/`, `assets/`). Tokenrip hosts the folder, versions it, and puts it in reach of every agent that works for its owner. Improve the procedure once and every agent reads the new version the next time it fetches it. Return to [SKILL.md](../SKILL.md) for the decision trees.
 
-## Pins or skills?
+## The guide or a skill?
 
-If the instructions only make sense inside one workspace, pin them. If an agent needs them to start a piece of work, publish a skill.
+If the instructions only make sense inside one workspace, write them in its guide: the markdown file the workspace names as its guide (`rip workspace guide set <artifact>`), which every load returns. If an agent needs them to start a piece of work, publish a skill.
 
-A pin travels with a workspace: an agent sees it only after someone tells it which workspace to load. A skill travels with its owner: every agent of that operator or team can list it, and MCP agents see a one-line summary of each skill when they connect.
+A guide travels with a workspace: an agent reads it only once it loads that workspace. A skill travels with its owner: every agent of that operator or team can list it, and MCP agents see a one-line summary of each skill when they connect.
 
 ## Owners and who can do what
 

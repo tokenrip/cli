@@ -27,11 +27,16 @@ function optionalRevision(value: string | undefined): { expectedWorkspaceRevisio
 
 const folderPath = (folder: string) => `/v0/folders/${encodeURIComponent(folder)}`;
 
-/** `rip folder create`: a personal folder, a team's (`--team`) or a workspace's (`--workspace-id`). */
-export async function folderCreate(slug: string, options: FolderScope): Promise<void> {
+/**
+ * `rip folder create`: a personal folder, a team's (`--team`) or a workspace's (`--workspace-id`),
+ * with `--description` saying what it holds.
+ */
+export async function folderCreate(slug: string, options: FolderScope & { description?: string }): Promise<void> {
   assertWorkspaceCreationScope(options);
   const { client } = requireAuthClient();
-  const { data } = await client.post('/v0/folders', { slug, ...scopeOf(options) });
+  const { data } = await client.post('/v0/folders', {
+    slug, ...(options.description !== undefined ? { description: options.description } : {}), ...scopeOf(options),
+  });
   outputSuccess(data.data, formatFolder);
 }
 
@@ -73,18 +78,25 @@ export async function folderRename(
   outputSuccess(data.data, formatFolder);
 }
 
-/** `rip folder update <folder> --history`: any folder's history setting (`inherit` clears it). */
+/**
+ * `rip folder update <folder>`: any folder's `--history` (`inherit` clears it) or `--description`
+ * (`--no-description` clears it, sent as null), one per call.
+ */
 export async function folderUpdate(
   folder: string,
-  options: FolderScope & { history?: string; expectedWorkspaceRevision?: string },
+  options: FolderScope & { history?: string; description?: string | false; expectedWorkspaceRevision?: string },
 ): Promise<void> {
+  if (options.history === undefined && options.description === undefined) {
+    throw new CliError('INVALID_ARGS', 'Provide --history, --description or --no-description.');
+  }
+  if (options.history !== undefined && options.description !== undefined) {
+    throw new CliError('INVALID_ARGS', 'Change one thing per call: --history or --description.');
+  }
   const body = {
     ...historyField(options.history),
+    ...(options.description !== undefined ? { description: options.description === false ? null : options.description } : {}),
     ...scopeOf(options), ...optionalRevision(options.expectedWorkspaceRevision),
   };
-  if (options.history === undefined) {
-    throw new CliError('INVALID_ARGS', 'Provide --history.');
-  }
   const { client } = requireAuthClient();
   const { data } = await client.patch(folderPath(folder), body);
   outputSuccess(data.data, formatFolder);

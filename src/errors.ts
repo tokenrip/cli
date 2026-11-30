@@ -120,10 +120,12 @@ export interface DomainErrorDetails {
   /**
    * `KEY_ACCESS_LIMITED`: `workspaceId` when the refusal names one (the door omits it). `level` is
    * the grant, or null when that workspace is outside the key (or the door named none). `operation`
-   * is what was refused.
+   * is what was refused. `guide`: the file's id, when the write was refused because that file is the
+   * workspace's guide (`operation` is then `manageContext`).
    */
   level?: 'read' | 'write' | null;
   operation?: string;
+  guide?: string;
 }
 /** The server's `CapacityLimit` (apps/backend/src/api/ratelimit/capacity-limits.ts). */
 export type CapacityLimit = 'requests' | 'concurrent' | 'streams';
@@ -467,16 +469,20 @@ function correctionsFullDetails(body: Record<string, unknown>): DomainErrorDetai
 const KEY_ACCESS_OPERATION = /^[a-z][a-zA-Z0-9_.]{0,80}$/;
 
 /**
- * `KEY_ACCESS_LIMITED`'s details, field by field, as the server keeps them. A bad `level`,
- * `operation` or `workspaceId` drops the whole detail. The door omits `workspaceId`.
+ * `KEY_ACCESS_LIMITED`'s details, field by field, as the server keeps them (`keyAccessLimitedDetails`
+ * in apps/backend/src/execution/failure.ts): `level` and `operation`, `workspaceId` when the refusal
+ * names a workspace (the door omits it), and `guide` beside it when the file written is the
+ * workspace's guide. A bad field drops the whole detail.
  */
 function keyAccessLimitedDetails(body: Record<string, unknown>): DomainErrorDetails {
-  const { workspaceId, level, operation } = body;
+  const { workspaceId, level, operation, guide } = body;
   if (level !== 'read' && level !== 'write' && level !== null) return {};
   if (typeof operation !== 'string' || !KEY_ACCESS_OPERATION.test(operation)) return {};
   if (workspaceId === undefined) return { level, operation };
   if (typeof workspaceId !== 'string' || !ANY_UUID.test(workspaceId)) return {};
-  return { workspaceId, level, operation };
+  if (guide === undefined) return { workspaceId, level, operation };
+  if (typeof guide !== 'string' || !ANY_UUID.test(guide)) return {};
+  return { workspaceId, level, operation, guide };
 }
 
 /** The server's `PlanLabel` (apps/backend/src/api/service/billing-plans.ts); `tests/unit/plan-catalog-parity.test.ts` pins it. */

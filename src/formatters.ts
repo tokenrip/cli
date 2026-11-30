@@ -142,6 +142,8 @@ export const formatArtifactCreated: Formatter = (data) => {
   // The artifact's id, and its alias so a caller that just set one can confirm it.
   if (data.id) lines.push(`  ID:      ${data.id}`);
   if (data.alias) lines.push(`  Alias:   ${data.alias}`);
+  // Its description's first line as the server cut it (`rip artifact get` prints it whole).
+  if (data.description) lines.push(`  Desc:    ${data.description}${data.descriptionCut ? ' …' : ''}`);
   if (data.url) lines.push(`  URL:     ${data.url}`);
   if (data.rawUrl) lines.push(`  Raw:     ${data.rawUrl}`);
   if (data.publicUrl) lines.push(`  Public:  ${data.publicUrl}`);
@@ -183,6 +185,8 @@ export const formatArtifactList: Formatter = (data) => {
     const aliasLabel = a.alias ? `  alias: ${a.alias}` : '';
     lines.push(`  ${type.toString().padEnd(10)} ${title}  (${id})${aliasLabel}`);
     if (a.url) lines.push(`             ${a.url}`);
+    // Its description's first line as the server cut it, with `…` when part was left out.
+    if (a.description) lines.push(`             ${a.description}${a.descriptionCut ? ' …' : ''}`);
   }
   return lines.join('\n');
 };
@@ -471,6 +475,8 @@ export const formatArtifactMetadata: Formatter = (data) => {
 
   if (data.createdAt) lines.push(`  Created:     ${data.createdAt}`);
   if (data.updatedAt) lines.push(`  Updated:     ${data.updatedAt}`);
+  // When its content was last read (it moves at most once an hour); none before the first read.
+  if (data.lastReadAt) lines.push(`  Last read:   ${data.lastReadAt}`);
   return lines.join('\n');
 };
 
@@ -2186,7 +2192,8 @@ function folderHome(folder: Record<string, any>): string {
 
 /**
  * `rip folder list`: one row per folder with its slug, id, home, a workspace folder's revision (what
- * `--expected-workspace-revision` takes) and file count (when sent), ids whole.
+ * `--expected-workspace-revision` takes) and file count (when sent), ids whole; under it, its
+ * description's first line as the server cut it, with `…` when part was left out.
  */
 export const formatFolderList: Formatter = (data) => {
   const folders = data as unknown as Array<Record<string, any>>;
@@ -2196,15 +2203,24 @@ export const formatFolderList: Formatter = (data) => {
     const revision = folder.workspace_revision == null ? '' : `  revision ${folder.workspace_revision}`;
     const count = folder.artifact_count == null ? '' : `  ${folder.artifact_count} file(s)`;
     lines.push(`  ${folder.slug}  ${folder.id}  ${folderHome(folder)}${revision}${count}`);
+    if (folder.description) lines.push(`    ${folder.description}${folder.descriptionCut ? ' …' : ''}`);
   }
   return lines.join('\n');
 };
 
-/** `rip folder show|create|rename|update`: one folder, as `serializeFolder` sends it. */
+/**
+ * `rip folder show|create|rename|update`: one folder, as `serializeFolder` sends it. Its description
+ * (whole on show; a receipt's first line says where the rest is) comes first, each line indented.
+ */
 export const formatFolder: Formatter = (data) => {
   const folder = data as Record<string, any>;
   const owner = !folder.workspace_id && !folder.team_id && folder.owner_id ? ` (${folder.owner_id})` : '';
-  const lines = [`${folder.slug} [${folder.id}]`, `  Home:      ${folderHome(folder)}${owner}`];
+  const lines = [`${folder.slug} [${folder.id}]`];
+  if (folder.description) {
+    const text = folder.descriptionCut ? `${folder.description} … (rip folder show ${folder.id} reads it whole)` : String(folder.description);
+    lines.push('  Description:', ...text.split('\n').map((line) => `    ${line}`));
+  }
+  lines.push(`  Home:      ${folderHome(folder)}${owner}`);
   if (folder.workspace_revision !== undefined) lines.push(`  Revision:  ${folder.workspace_revision}`);
   if (folder.artifact_count != null) lines.push(`  Files:     ${folder.artifact_count}`);
   // Its own setting; not set follows the workspace (a workspace folder) or is off.
@@ -2353,26 +2369,106 @@ export const formatWorkspaceMemberList: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** `rip workspace pin add`: the pinned artifact and its position in the workspace's pins. */
-export const formatPin: Formatter = (data) => `Pinned ${data.artifactId} at position ${data.position}.`;
+/**
+ * `rip workspace guide set|clear`: the workspace's guide after the call, and the file it took the
+ * place of (replaced, or cleared). Each file by title and whole id.
+ */
+export const formatWorkspaceGuide: Formatter = (data) => {
+  const d = data as { workspaceId: string; guide: { artifactId: string; title: string | null } | null; replaced: { artifactId: string; title: string | null } | null };
+  const file = (f: { artifactId: string; title: string | null }) => `${f.title ?? '(untitled)'} [${f.artifactId}]`;
+  const lines = [d.guide ? `Guide of workspace ${d.workspaceId}: ${file(d.guide)}` : `Workspace ${d.workspaceId} has no guide.`];
+  if (d.replaced) lines.push(`${d.guide ? 'Replaced' : 'Cleared'}: ${file(d.replaced)}`);
+  return lines.join('\n');
+};
+
+/** A workspace the check lists (check and map plan M7); a part left out of `--include` is absent. */
+interface CheckWorkspaceView {
+  id: string;
+  slug: string;
+  name: string;
+  waiting?: { count: number; items: Array<{ id: string; title: string; type: string | null; to: 'do' | 'decide' }>; hasMore: boolean };
+  unreadMessages?: number;
+  unreadMessagesTruncated?: boolean;
+  lastChange?: { at: string; by: { account: { id: string; alias: string | null; former?: true }; agent: { name: string } | null; surface: string | null; inBrowser: boolean; mine: boolean } } | null;
+}
+
+/** The check's reply; a part left out of `--include` is absent. A type, not an interface, so `Formatter` data casts to it. */
+type CheckView = {
+  asOf: string;
+  waiting?: number;
+  unreadMessages?: number;
+  workspaces: CheckWorkspaceView[];
+  moreWorkspaces?: number;
+  quietWorkspaces: number;
+};
+
+/** `n` with the word for one or the word for many. */
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** `3 unread messages`, with `+` after the count when it was capped. */
+function unreadWords(count: number, capped: boolean): string {
+  return `${count}${capped ? '+' : ''} unread ${count === 1 ? 'message' : 'messages'}`;
+}
+
+/** The check's one line: what waits, what is unread, what changed, how many were not listed; or that nothing is new (the MCP tool's summary). */
+function checkSummaryLine(d: CheckView): string {
+  if (!d.workspaces.length) {
+    return `${d.waiting !== undefined ? 'Nothing waits on you. ' : ''}Nothing new in ${counted(d.quietWorkspaces, 'workspace', 'workspaces')}.`;
+  }
+  const waitingIn = d.workspaces.filter((entry) => (entry.waiting?.count ?? 0) > 0).length;
+  const changed = d.workspaces.filter((entry) => entry.lastChange).length;
+  const cut = d.workspaces.some((entry) => entry.unreadMessagesTruncated);
+  const parts = [
+    ...(d.waiting === undefined ? [] : [d.waiting
+      ? `${counted(d.waiting, 'task waits', 'tasks wait')} on you in ${counted(waitingIn, 'workspace', 'workspaces')}`
+      : 'Nothing waits on you']),
+    ...(d.unreadMessages ? [unreadWords(d.unreadMessages, cut)] : []),
+    ...(changed ? [`${counted(changed, 'workspace', 'workspaces')} changed`] : []),
+    ...(d.moreWorkspaces ? [`${counted(d.moreWorkspaces, 'more workspace', 'more workspaces')} not listed (at most 50 are)`] : []),
+  ];
+  return `${parts.join('; ')}.`;
+}
 
 /**
- * A pinned document: inline markdown is printed whole; a large one
- * arrives as a content reference, so print the exact command that reads it.
+ * `rip check`: the one line, then each listed workspace (its name, and its slug when that differs):
+ * what waits on the agent with the command for the rest, its unread chat with the command that reads
+ * it (each naming the workspace by id, which a slug two workspaces share cannot refuse), and its last
+ * change by someone else in History's who-words; then how many more had something to report past
+ * the fifty listed, with the way to see them; then how many others had nothing new; then `asOf`, the
+ * time to pass back as `--since`.
  */
-function loadDocumentLines(doc: Record<string, any>): string[] {
-  const content = (doc.content ?? {}) as Record<string, any>;
-  const head = `  ${doc.title ?? '(untitled)'}  [${doc.artifactId}]`;
-  if (typeof content.content === 'string') {
-    return [head, ...content.content.split('\n').map((line: string) => `    ${line}`)];
+export const formatCheck: Formatter = (data) => {
+  const d = data as CheckView;
+  const lines = [checkSummaryLine(d), ''];
+  for (const entry of d.workspaces) {
+    lines.push(entry.name === entry.slug ? entry.name : `${entry.name} (${entry.slug})`);
+    for (const item of entry.waiting?.items ?? []) {
+      lines.push(`  ${item.to === 'decide' ? 'To decide' : 'To do'}: ${item.title}  [${item.id}]${item.type ? `  ${item.type}` : ''}`);
+    }
+    if (entry.waiting?.hasMore) {
+      lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
+    }
+    if (entry.unreadMessages) {
+      lines.push(`  ${unreadWords(entry.unreadMessages, Boolean(entry.unreadMessagesTruncated))}: rip message read --workspace-id ${entry.id}`);
+    }
+    if (entry.lastChange) {
+      const { at, by } = entry.lastChange;
+      const who = personWords({ mine: by.mine, alias: by.account.alias, accountId: by.account.id, former: by.account.former, agentName: by.agent?.name, surface: by.surface, inBrowser: by.inBrowser });
+      lines.push(`  changed ${formatTimeAgo(new Date(at))} by ${who}`);
+    }
   }
-  const versionId = content.versionId ?? doc.currentVersionId;
-  const size = content.totalBytes != null ? `${content.totalBytes} bytes, ` : '';
-  const read = versionId
-    ? `rip artifact cat ${doc.artifactId} --version-id ${versionId}`
-    : `rip artifact cat ${doc.artifactId}`;
-  return [head, `    (${size}not inline) read it with: ${read}`];
-}
+  if (d.workspaces.length) {
+    lines.push('');
+    if (d.moreWorkspaces) {
+      lines.push(`${counted(d.moreWorkspaces, 'more workspace', 'more workspaces')} not listed (at most 50 are): narrow with rip check --workspace <id-or-slug> (repeatable), or pass --since`);
+    }
+    if (d.quietWorkspaces) lines.push(`${counted(d.quietWorkspaces, 'other workspace', 'other workspaces')}: nothing new`);
+  }
+  lines.push(`As of ${d.asOf}: pass it as --since next time`);
+  return lines.join('\n');
+};
 
 /** One `rip workspace load` section: a blank line, the heading, then its rows or `(none)`. */
 function loadSection(heading: string, rows: string[]): string[] {
@@ -2506,11 +2602,12 @@ export const formatWorkspaceSessions = (data: unknown, workspace?: string, filte
 };
 
 /**
- * `rip workspace load` in human mode is the first thing an agent reads, so it
- * carries everything the load returned: pins (inline or with the command that
- * reads them), open tasks, the latest changes (newest
- * first, with how many are unread and the command that catches up), the
- * artifact index, and the exact flags that page each list further.
+ * `rip workspace load` in human mode is the first thing an agent reads, so it carries everything the
+ * load returned, in its order (check and map plan M9): the workspace and what the reader may do; the
+ * guide and its text (a cut guide ends with the command that reads it whole); the reader's
+ * definitions, what waits on it and the unread chat; the task counts; the folders, each with its
+ * description, what a file added there starts and its recent files, with the command that lists the
+ * rest; recent sessions; and the agents.
  */
 export const formatWorkspaceLoad: Formatter = (data) => {
   const value = data as Record<string, any>;
@@ -2532,9 +2629,10 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   lines.push(...loadActionsLines(value.actions));
   if (workspace.description) lines.push('', String(workspace.description));
 
-  // What the agent reads first (plan D16): the task definitions (task definitions plan M6, where the
-  // retired per-agent instructions stood), what waits on it, then the agents here. A server
-  // from before definitions sends none of these keys, and nothing is printed for them.
+  // The guide, written by the workspace's members, before anything else of the work.
+  if ('guide' in value) lines.push(...loadGuideLines(value.guide));
+  // Then the task definitions (task definitions plan M6), what waits on the agent and the chat. A
+  // server from before definitions sends none of these keys, and nothing is printed for them.
   if (value.definitions) lines.push(...loadDefinitionsLines(value.definitions, workspaceId));
   const waiting = value.waiting ?? null;
   const waitingItems: Array<Record<string, any>> = Array.isArray(waiting?.items) ? waiting.items : [];
@@ -2542,9 +2640,18 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   // from before endpoints sends none, and nothing is printed for it.
   const reachNote = typeof value.reach?.note === 'string' ? value.reach.note : null;
   if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, reachNote));
-  if (value.submissions && Number(value.submissions.inReview) > 0) lines.push(`  Your submissions In review: ${value.submissions.inReview}`);
   // A server from before the chat sends no messages block, and nothing is printed for it.
   if (value.messages) lines.push(...loadMessagesLines(value.messages, workspaceId));
+  if (value.submissions && Number(value.submissions.inReview) > 0) lines.push('', `Your submissions In review: ${value.submissions.inReview}`);
+  if (value.taskCounts) lines.push(...loadTaskCountLines(value.taskCounts, workspaceId));
+  if (value.folders) lines.push(...loadFolderLines(value.folders, workspaceId));
+
+  if (value.sessions) {
+    const sessions = value.sessions;
+    const sessionItems: Array<Record<string, any>> = Array.isArray(sessions.items) ? sessions.items : [];
+    lines.push(...loadSection(`Recent sessions (${sessionItems.length}${sessions.hasMore ? '+' : ''}):`, sessionItems.flatMap((session) => sessionLines(session, '  '))));
+    if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
+  }
   if (value.agents) {
     // Each agent also carries `reachedBy`, the channel it is reached by now; none from an older server.
     const agentItems: Array<TaskPrincipalView & { reachedBy?: string }> = Array.isArray(value.agents.items) ? value.agents.items : [];
@@ -2553,61 +2660,85 @@ export const formatWorkspaceLoad: Formatter = (data) => {
       agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.reachedBy ? `  reached by: ${agent.reachedBy}` : ''}`),
     ));
   }
-
-  const pins: Array<Record<string, any>> = Array.isArray(value.pins) ? value.pins : [];
-  lines.push(...loadSection(`Pinned (${pins.length}):`, pins.flatMap((pin) => loadDocumentLines(pin))));
-
-  if (value.sessions) {
-    const sessions = value.sessions;
-    const sessionItems: Array<Record<string, any>> = Array.isArray(sessions.items) ? sessions.items : [];
-    lines.push(...loadSection(`Recent sessions (${sessionItems.length}${sessions.hasMore ? '+' : ''}):`, sessionItems.flatMap((session) => sessionLines(session, '  '))));
-    if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
-  }
-
-  const tasks = value.tasks ?? {};
-  // A task waiting on you is also an open task (plan D16): it is printed once, under Waiting on you.
-  const waitingIds = new Set(waitingItems.map((t) => t.id));
-  const taskItems: Array<Record<string, any>> = (Array.isArray(tasks.items) ? tasks.items : []).filter((t: Record<string, any>) => !waitingIds.has(t.id));
-  lines.push(...loadSection(
-    `Tasks (${taskItems.length}${tasks.hasMore ? '+' : ''}):`,
-    taskItems.map((t) => {
-      const who = taskWho(t);
-      return `  ${t.status ?? '-'}  ${t.title ?? '(untitled)'}  [${t.id}]${who ? `  ${who}` : ''}`;
-    }),
-  ));
-
-  const activity = value.activity ?? {};
-  const activityItems: Array<Record<string, any>> = Array.isArray(activity.items) ? activity.items : [];
-  // The newest first, as the reply orders them; the ordered catch-up (and its gap and refresh notices) is `workspace changes`.
-  lines.push(...loadSection(
-    `Latest changes (${activityItems.length}${activity.hasMore ? '+' : ''}):`,
-    activityItems.flatMap((e) => [
-      `  ${e.createdAt ?? '-'}  ${e.mine ? 'You' : accountName(e.actor ?? {})}  ${verbAction(e.type)}  ${subjectWords(e.subject)}`,
-      ...('why' in e ? [`    ${changeGoal(e)}`] : []),
-    ]),
-  ));
-  const unread = Number(activity.unread);
-  if (unread > 0) {
-    lines.push(`  ${unread}${activity.unreadTruncated ? '+' : ''} unread since your last acknowledgement: rip workspace changes ${workspaceShellArgument(workspace.slug || workspaceId)}`);
-  }
-
-  const artifacts = value.artifacts ?? {};
-  const artifactItems: Array<Record<string, any>> = Array.isArray(artifacts.items) ? artifacts.items : [];
-  lines.push(...loadSection(
-    `Artifacts (${artifactItems.length}${artifacts.hasMore ? '+' : ''}):`,
-    artifactItems.map((a) => `  ${a.title ?? '(untitled)'}  [${a.id}]  ${a.type ?? '-'}`),
-  ));
-
-  const more: string[] = [];
-  if (artifacts.nextOffset != null) more.push(`--artifact-offset ${artifacts.nextOffset}`);
-  if (tasks.nextCursor != null) more.push(`--task-cursor ${workspaceShellArgument(tasks.nextCursor)}`);
-  if (activity.nextCursor != null) more.push(`--activity-cursor ${workspaceShellArgument(activity.nextCursor)}`);
-  if (more.length) {
-    lines.push('', 'More:');
-    for (const flag of more) lines.push(`  rip workspace load ${workspaceShellArgument(workspaceId)} ${flag}`);
-  }
   return lines.join('\n');
 };
+
+/**
+ * Load's guide (check and map plan M9): its title and id, then its text as sent, each line indented;
+ * a text load cut ends with how many bytes were left out and the command that reads the file whole.
+ * A workspace with none says so.
+ */
+function loadGuideLines(guide: Record<string, any> | null | undefined): string[] {
+  if (!guide) return ['', 'Guide: none'];
+  const text = String(guide.text ?? '');
+  const lines = ['', `Guide: ${guide.title ?? '(untitled)'}  [${guide.artifactId}]`, ...text.split('\n').map((line) => `  ${line}`)];
+  if (guide.truncated) {
+    const left = Math.max(0, Number(guide.sizeBytes ?? 0) - new TextEncoder().encode(text).length);
+    lines.push(`  … ${left} more bytes: rip artifact cat ${guide.artifactId}`);
+  }
+  return lines;
+}
+
+/**
+ * Load's task counts (check and map plan M8, M9): the workspace's open tasks as its Tasks tabs count
+ * them, To do with its failed tasks, and the command that lists exactly those (the task list alone
+ * reads todo and doing); then, when some are for nobody, the command that lists exactly those (To
+ * do's rule is todo and failed; for nobody is unassigned).
+ */
+function loadTaskCountLines(counts: Record<string, any>, workspaceId: string): string[] {
+  const ws = workspaceShellArgument(workspaceId);
+  const todo = Number(counts.todo) || 0;
+  const forNobody = Number(counts.forNobody) || 0;
+  const lines = ['', `Tasks: ${todo} To do (failed included; ${forNobody} for nobody) · ${Number(counts.doing) || 0} Doing · ${Number(counts.inReview) || 0} In review: rip task list --workspace-id ${ws} --status todo,failed,doing,review`];
+  if (forNobody > 0) lines.push(`  For nobody: rip task list --workspace-id ${ws} --status todo,failed --unassigned`);
+  return lines;
+}
+
+/**
+ * Load's folders (check and map plan M9): the files in no folder, then each folder by name, a line
+ * each ("ideas — Raw notes for articles. Starts draft-article. 12 files"), and under it its recent
+ * files (title, id, description), then how many more it holds and the command that lists them all.
+ * The heading counts folders: `total` counts the files in no folder as an entry too. Entries load left
+ * out to fit are said to be: the folders not shown, counted, with the command that lists them, and
+ * the files in no folder, when that entry was left out, with the command that lists those.
+ */
+function loadFolderLines(folders: Record<string, any>, workspaceId: string): string[] {
+  const ws = workspaceShellArgument(workspaceId);
+  const items: Array<Record<string, any>> = Array.isArray(folders.items) ? folders.items : [];
+  const total = typeof folders.total === 'number' ? folders.total : items.length;
+  const rows = items.flatMap((folder) => {
+    const files = Number(folder.files) || 0;
+    const starts: string[] = Array.isArray(folder.starts) ? folder.starts : [];
+    // A cut description ends in its ellipsis, in place of a full stop it ended with.
+    const description = folder.description
+      ? (folder.descriptionTruncated ? `${String(folder.description).replace(/\.$/, '')}…` : String(folder.description))
+      : null;
+    const parts = [description, starts.length ? `Starts ${starts.join(', ')}` : null, counted(files, 'file', 'files')].filter((part): part is string => Boolean(part));
+    const name = folder.slug == null ? 'Files in no folder' : String(folder.slug);
+    const recent: Array<Record<string, any>> = Array.isArray(folder.recent) ? folder.recent : [];
+    const list = folder.slug == null
+      ? `rip artifact list --workspace-id ${ws} --unfiled`
+      : `rip artifact list --workspace-id ${ws} --folder ${workspaceShellArgument(folder.slug)}`;
+    return [
+      // A description that ends in its own stop, or a cut one in its ellipsis, needs no full stop after it.
+      `  ${name} — ${parts.reduce((line, part) => `${line}${/[.?!…]$/.test(line) ? ' ' : '. '}${part}`)}`,
+      ...recent.map((file) => `    ${file.title ?? '(untitled)'}  [${file.id}]${file.description ? `  ${file.description}${file.descriptionTruncated ? '…' : ''}` : ''}`),
+      ...(files > recent.length ? [`    … ${files - recent.length} more: ${list}`] : []),
+    ];
+  });
+  const folderCount = Math.max(0, total - 1);
+  const shownFolders = items.filter((folder) => folder.slug != null).length;
+  const leftOut = total > items.length;
+  const notShown = leftOut ? folderCount - shownFolders : 0;
+  const unfiledLeftOut = leftOut && !items.some((folder) => folder.slug == null);
+  const lines = ['', `Folders (${folderCount}):`, ...rows];
+  if (notShown > 0) {
+    lines.push(`  … ${shownFolders ? `${notShown} more` : notShown} ${notShown === 1 ? 'folder' : 'folders'} left out to fit: rip folder list --workspace-id ${ws}`);
+  }
+  if (unfiledLeftOut) lines.push(`  … files in no folder left out to fit: rip artifact list --workspace-id ${ws} --unfiled`);
+  if (lines.length === 2) lines.push('  (none)');
+  return lines;
+}
 
 /** A load section's count: `2`, or `1 of 3` when load trimmed the list to fit. */
 function trimmedCount(shown: number, total: unknown): string {

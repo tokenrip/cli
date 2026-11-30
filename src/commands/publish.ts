@@ -30,14 +30,23 @@ export function addWorkspaceFields(body: Record<string, unknown>, options: { wor
   if (options.workspaceId) body.workspaceId = options.workspaceId;
 }
 
+/** A create receipt's description as the server sent it (its first line, `descriptionCut`), when it sent one. */
+export function describedFields(data: { description?: string | null; descriptionCut?: boolean }): Record<string, unknown> {
+  return data.description === undefined ? {} : { description: data.description, descriptionCut: data.descriptionCut ?? false };
+}
+
 /**
  * Standard create-response payload: the artifact's one `id` (agent call friction design G0: the CLI
  * reads and prints `id`) and the `alias` the caller set, so scripts don't print `None` looking for a
  * field publish never returned (Moa debrief §3.6). `aliasFallback` is the `--alias` we sent, used
- * when the backend response doesn't echo it.
+ * when the backend response doesn't echo it. The server's write hints (`add-description` on a
+ * workspace file created with no description) ride along, so `outputSuccess` prints them.
  */
 export function artifactCreatedPayload(
-  data: { id: string; url?: string; title?: string; type?: string; currentVersionId?: string; alias?: string; rawUrl?: string | null; publicUrl?: string; workspaceId?: string; workspaceRevision?: number },
+  data: {
+    id: string; url?: string; title?: string; type?: string; currentVersionId?: string; alias?: string; rawUrl?: string | null; publicUrl?: string;
+    workspaceId?: string; workspaceRevision?: number; description?: string | null; descriptionCut?: boolean; hints?: unknown[];
+  },
   url: string,
   aliasFallback: string | undefined,
 ): Record<string, unknown> {
@@ -48,10 +57,12 @@ export function artifactCreatedPayload(
     url,
     rawUrl: data.rawUrl ?? null,
     title: data.title,
+    ...describedFields(data),
     type: data.type,
     currentVersionId: data.currentVersionId,
     publicUrl: data.publicUrl ?? null,
     ...(data.workspaceId ? { workspaceId: data.workspaceId, workspaceRevision: data.workspaceRevision } : {}),
+    ...(data.hints ? { hints: data.hints } : {}),
   };
 }
 
@@ -60,6 +71,7 @@ export async function publish(
   options: {
     type: string;
     title?: string;
+    description?: string;
     content?: string;
     parent?: string;
     context?: string;
@@ -133,6 +145,8 @@ export async function publish(
       content: options.content,
     };
     if (options.title) body.title = options.title;
+    // An empty description is not sent: it would store nothing.
+    if (options.description) body.description = options.description;
     if (options.alias) body.alias = options.alias;
     if (options.parent) body.parentArtifactId = options.parent;
     if (options.context) body.creatorContext = options.context;
@@ -156,10 +170,10 @@ export async function publish(
   // with --from-csv, else the schema file (unless --schema names the columns inline).
   if (options.type === 'table') {
     const { tableCreate } = await import('./table.js');
-    const { alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun } = options;
+    const { description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun } = options;
     const schema = options.schema || undefined;
     await tableCreate(options.title, {
-      alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun,
+      description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun,
       ...(options.fromCsv ? { fromCsv: filePath!, schema } : schema ? { schema } : { schemaFile: filePath! }),
     });
     return;
@@ -186,6 +200,7 @@ export async function publish(
     content,
     title,
   };
+  if (options.description) body.description = options.description;
   if (options.alias) body.alias = options.alias;
   if (options.parent) body.parentArtifactId = options.parent;
   if (options.context) body.creatorContext = options.context;

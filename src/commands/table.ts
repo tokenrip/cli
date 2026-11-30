@@ -87,7 +87,7 @@ export async function tableCreate(
     body.title = schemaTitle;
     body.schema = schema;
   }
-  // An empty description is not sent: the server would store the empty string.
+  // An empty description is not sent: the server stores a blank one as none anyway.
   if (options.description) body.description = options.description;
   if (options.alias) body.alias = options.alias;
   if (options.parent) body.parentArtifactId = options.parent;

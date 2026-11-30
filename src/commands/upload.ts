@@ -8,9 +8,9 @@ import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatArtifactCreated } from '../formatters.js';
 import { getFrontendUrl } from '../config.js';
-import { addHomeFields } from './publish.js';
+import { addHomeFields, describedFields } from './publish.js';
 
-export async function upload(filePath: string, options: { title?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
+export async function upload(filePath: string, options: { title?: string; description?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
   assertWorkspaceCreationScope(options);
   const absPath = path.resolve(filePath);
   if (!fs.existsSync(absPath)) {
@@ -31,6 +31,8 @@ export async function upload(filePath: string, options: { title?: string; parent
   const form = new FormData();
   form.append('file', fs.createReadStream(absPath));
   form.append('title', title);
+  // An empty description is not sent: it would store nothing.
+  if (options.description) form.append('description', options.description);
 
   if (options.parent) form.append('parentArtifactId', options.parent);
   if (options.context) form.append('creatorContext', options.context);
@@ -64,10 +66,12 @@ export async function upload(filePath: string, options: { title?: string; parent
     url,
     rawUrl: data.data.rawUrl ?? null,
     title: data.data.title,
+    ...describedFields(data.data),
     type: data.data.type,
     mimeType: data.data.mimeType,
     currentVersionId: data.data.currentVersionId,
     ...(data.data.workspaceId ? { workspaceId: data.data.workspaceId, workspaceRevision: data.data.workspaceRevision } : {}),
     ...(data.data.publicUrl ? { publicUrl: data.data.publicUrl } : {}),
+    ...(data.data.hints ? { hints: data.data.hints } : {}),
   }, formatArtifactCreated);
 }

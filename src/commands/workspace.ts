@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { formatPin, formatTrashed, formatWorkspace, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
+import { formatTrashed, formatWorkspace, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
 import { historyField, parseNonNegativeInteger } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -62,18 +62,14 @@ export async function workspaceAdopt(workspace: string, artifacts: string[], opt
   });
   outputSuccess(data.data);
 }
-/** The pin's workspace is the artifact's (`POST /v0/pins`). */
-export async function workspacePin(artifact: string, options: { position?: string } = {}): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post('/v0/pins', { artifactId: parseArtifactId(artifact), ...(options.position === undefined ? {} : { position: parseNonNegativeInteger(options.position, '--position') }) }); outputSuccess(data.data, formatPin); }
-export async function workspaceUnpin(artifact: string): Promise<void> { const { client } = requireAuthClient(); await client.delete(`/v0/pins/${encodeURIComponent(parseArtifactId(artifact))}`); outputSuccess({ ok: true }); }
-/** Bounded workspace context. Load takes no selector: sessions record themselves. */
-export async function workspaceLoad(workspace: string, options: { artifactOffset?: string; taskCursor?: string; activityCursor?: string }): Promise<void> {
-  const body = {
-    ...(options.artifactOffset !== undefined ? { artifactOffset: parseNonNegativeInteger(options.artifactOffset, '--artifact-offset') } : {}),
-    ...(options.taskCursor ? { taskCursor: options.taskCursor } : {}),
-    ...(options.activityCursor ? { activityCursor: options.activityCursor } : {}),
-  };
+/** `rip workspace guide set`: the file (id, alias or URL) becomes its own workspace's guide (`POST /v0/guide`). */
+export async function workspaceGuideSet(artifact: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post('/v0/guide', { artifactId: parseArtifactId(artifact) }); outputSuccess(data.data, formatWorkspaceGuide); }
+/** `rip workspace guide clear`: the workspace (id or slug) alone clears its guide. */
+export async function workspaceGuideClear(workspace: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post('/v0/guide', { workspaceId: workspace }); outputSuccess(data.data, formatWorkspaceGuide); }
+/** Bounded workspace context. Load takes the workspace alone: no selector, no paging. */
+export async function workspaceLoad(workspace: string): Promise<void> {
   const { client } = requireAuthClient();
-  const { data } = await client.post(`${workspacePath(workspace)}/load`, body);
+  const { data } = await client.post(`${workspacePath(workspace)}/load`, {});
   outputSuccess(data.data, formatWorkspaceLoad);
 }
 /** The browser tab paired to this agent's key in the workspace. */

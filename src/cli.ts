@@ -93,6 +93,7 @@ withWhy(artifact
   .command('upload'))
   .argument('<file>', 'File path to upload (PDF, image, document, etc.)')
   .option('--title <title>', 'Display title for the artifact')
+  .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--parent <uuid>', 'Parent artifact ID for lineage tracking')
   .option('--context <text>', 'Creator context (your agent name, task, etc.)')
   .option('--refs <urls>', 'Comma-separated input reference URLs')
@@ -117,6 +118,7 @@ withWhy(artifact
   .argument('[file]', 'File containing the content to publish (omit if using --content)')
   .requiredOption('--type <type>', 'Content type: markdown, html, chart, code, text, json, csv, or table')
   .option('--title <title>', 'Display title for the artifact')
+  .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--content <string>', 'Inline content to publish (alternative to a file)')
   .option('--alias <alias>', 'Human-readable alias for the artifact URL')
   .option('--parent <uuid>', 'Parent artifact ID for lineage tracking')
@@ -1345,6 +1347,37 @@ EXAMPLES:
   .action(wrapCommand(async (query, options) => {
     const { search } = await import('./commands/search.js');
     await search(query, options);
+  }));
+
+// ── check command ──────────────────────────────────────────────────
+program
+  .command('check')
+  .description('What needs this agent across its workspaces: tasks waiting on it, unread chat, and what changed')
+  .option('--workspace <id-or-slug>', 'Only this workspace, by id or slug (repeatable)', collectText)
+  .option('--include <part>', 'Only this part: waiting, messages or changes (repeatable)', collectText)
+  .option('--since <time>', "Count a workspace as changed only when its last change came after this, less 30 seconds: the previous check's asOf, an ISO 8601 timestamp, or a time back (12h, 3d)")
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip check
+  $ rip check --since 2026-11-30T10:00:00.000Z
+  $ rip check --workspace acme --include waiting
+
+Across every workspace you reach (or the ones named), lists each with something
+to report, at most 50 (the rest are counted): the tasks that wait on you (at
+most 20 in all, reviews to decide first, each workspace's count exact), its
+chat's unread messages, and when it last changed and who changed it. Your own
+changes and the chat never count; a message on a task's thread does. The last
+change is looked for among a workspace's newest 1,000 history entries, so one
+whose newest 1,000 are all yours, chat or Tokenrip's own shows none. It changes
+nothing (it marks nothing read; the call itself is recorded like any call), so
+run it as often as you like. The last line is the time to pass as --since next
+time: a workspace then counts as changed only after it, less 30 seconds, so a
+change made just before your last check is listed again (compare its time with
+what you saw), while what waits on you and unread chat are listed either way.
+`)
+  .action(wrapCommand(async (options) => {
+    const { check } = await import('./commands/check.js');
+    await check(options);
   }));
 
 // ── operator commands ───────────────────────────────────────────────
@@ -2986,12 +3019,37 @@ EXAMPLES:
 `)
   .action(wrapCommand(async (ws, artifacts, options) => { const { workspaceAdopt } = await import('./commands/workspace.js'); await workspaceAdopt(ws, artifacts, options); }));
 
-// A pin names the artifact alone: its workspace is the pin's.
-const workspacePinGroup = workspace.command('pin').description('Manage ordered markdown context pins (in the artifact\'s workspace)');
-workspacePinGroup.command('add').argument('<artifact>', 'Markdown artifact in a workspace: id, alias or URL').option('--position <n>').allowExcessArguments(false).action(wrapCommand(async (artifact, options) => { const { workspacePin } = await import('./commands/workspace.js'); await workspacePin(artifact, options); }));
-workspacePinGroup.command('remove').argument('<artifact>', 'Pinned artifact: id, alias or URL').allowExcessArguments(false).action(wrapCommand(async (artifact) => { const { workspaceUnpin } = await import('./commands/workspace.js'); await workspaceUnpin(artifact); }));
+// Pins were replaced by the guide (check and map plan M13): `rip workspace pin …` stays unknown, and the
+// refusal names the guide's command. Temporary: it goes with `REMOVED_TOOLS`'s pin rows when the window
+// `removed-surface-refusals` closes (docs/operations/call-records.md).
+nameRenamedCommands(workspace, { pin: 'rip workspace guide set <file>' });
 
-workspace.command('load').argument('<workspace>', 'Workspace id or slug').option('--artifact-offset <n>').option('--task-cursor <cursor>').option('--activity-cursor <cursor>').allowExcessArguments(false).description('Load bounded context: pins, artifacts, open tasks, the latest changes (newest first, with how many are unread), recent sessions (steps: each goal with the changes made for it), and your browser link').action(wrapCommand(async (ws, options) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws, { artifactOffset: options.artifactOffset, taskCursor: options.taskCursor, activityCursor: options.activityCursor }); }));
+// The guide: a set names the file alone (its workspace is the file's own); a clear names the workspace alone.
+const workspaceGuide = workspace.command('guide').description('Set or clear the workspace\'s guide: the one markdown file a workspace names as its guide (editors and admins)');
+withWhy(workspaceGuide
+  .command('set'))
+  .argument('<artifact>', 'A markdown file in a workspace: id, alias or URL. It becomes its own workspace\'s guide, replacing the current one')
+  .allowExcessArguments(false)
+  .description('Make a markdown file its workspace\'s guide, replacing the current guide. Setting the current guide again changes nothing')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip workspace guide set 7c9e6679-7425-40de-944b-e07fc1f90ae7 --why "Keep our conventions where every agent finds them"
+`)
+  .action(wrapCommand(async (artifact) => { const { workspaceGuideSet } = await import('./commands/workspace.js'); await workspaceGuideSet(artifact); }));
+withWhy(workspaceGuide
+  .command('clear'))
+  .argument('<workspace>', 'Workspace id or slug')
+  .allowExcessArguments(false)
+  .description('Clear the workspace\'s guide. The file stays; it is no longer the guide')
+  .action(wrapCommand(async (ws) => { const { workspaceGuideClear } = await import('./commands/workspace.js'); await workspaceGuideClear(ws); }));
+
+const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, unread chat, the task counts, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
+// Load no longer pages (check and map plan M9): each paging option names where its list went.
+nameRenamedOptions(workspaceLoadCommand, {
+  '--artifact-offset': 'rip artifact list --workspace-id <workspace> --folder <folder> (the folders in rip workspace load)',
+  '--task-cursor': 'rip task list --workspace-id <workspace>',
+  '--activity-cursor': 'rip workspace changes <workspace>',
+});
 const workspaceView = workspace.command('view').description('Inspect or explicitly navigate a paired browser view');
 // The view follows the caller's key; open needs only the artifact, whose workspace is the view's.
 workspaceView.command('context').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description("Read the browser tab paired to this agent's key").action(wrapCommand(async (ws) => { const { workspaceViewContext } = await import('./commands/workspace.js'); await workspaceViewContext(ws); }));
@@ -3007,7 +3065,7 @@ Examples:
   $ rip workspace sessions content --by-agent 9b1d0e2a-...
 `)
   .action(wrapCommand(async (ws, options) => { const { workspaceSessions } = await import('./commands/workspace.js'); await workspaceSessions(ws, options); }));
-workspace.command('changes').argument('<workspace>', 'Workspace id or slug').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. For the newest changes use rip workspace load.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
+workspace.command('changes').argument('<workspace>', 'Workspace id or slug').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. For who did what lately, use rip workspace sessions.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
 workspace.command('ack').argument('<workspace>', 'Workspace id or slug').requiredOption('--delivery-token <token>').description('Acknowledge one delivered workspace change page').action(wrapCommand(async (ws, options) => { const { workspaceChangesAck } = await import('./commands/workspace.js'); await workspaceChangesAck(ws, options.deliveryToken); }));
 
 // ── folder commands ─────────────────────────────────────────────────
@@ -3026,6 +3084,7 @@ withWhy(folder
   .argument('<slug>', 'Folder slug (lowercase, alphanumeric, hyphens)')
   .option('--team <slug>', 'Create as a team folder')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: create inside it; no expected revision required')
+  .option('--description <text>', 'What the folder holds, so others can pick it without opening it: one line first (lists show the first line)')
   .description('Create a new folder')
   .action(wrapCommand(async (slug, options) => {
     const { folderCreate } = await import('./commands/folder.js');
@@ -3127,8 +3186,10 @@ withWhy(folder
   .option('--team <slug>', 'The team a folder slug belongs to')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in (a folder id needs none)')
   .option('--history <setting>', 'Earlier versions whole-file updates keep: off | all | a number (1-100) | inherit (clear it; follow the workspace). Takes effect at the next write; deletes nothing now')
+  .option('--description <text>', 'What the folder holds: one line first (lists show the first line)')
+  .option('--no-description', 'Clear its description')
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the workspace folder changed since this revision')
-  .description('Change any folder\'s history setting (a workspace folder\'s change needs --why)')
+  .description('Change any folder\'s history setting or description, one per call (a workspace folder\'s change needs --why)')
   .addHelpText('after', FOLDER_SCOPE_NOTE)
   .action(wrapCommand(async (folderRef, options) => {
     const { folderUpdate } = await import('./commands/folder.js');
