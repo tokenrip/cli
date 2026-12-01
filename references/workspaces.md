@@ -132,7 +132,8 @@ rip folder delete <folder-id>          # the folder and its files to the trash (
 # tasks
 rip task list --workspace-id <ws>
 rip task update <task-id> --expected-revision <n> [--title ...] [--body ...] [--assignee ...] [--reviewer ...] [--type ...] [--then-start ...] [--link ...]
-rip artifact get <id>                  # which tasks made, use or have it as a result (`made` and `result` mean what they mean in `rip task show`)
+rip artifact get <id>                  # which tasks made, use or have it as a result (`made` and `result` mean what they mean in `rip task show`); Tokenrip's assessment (Importance, Reason, Summary) and a keep, when it has them
+rip artifact list --workspace-id <ws> --importance low,none   # only the files Tokenrip assessed at those levels (an importance column shows when any file on the page is assessed)
 
 # search: ranks by keywords and meaning, prints each result's best passages
 rip search "<plain-language question>" --workspace-id <ws>

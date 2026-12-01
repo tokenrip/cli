@@ -15,7 +15,9 @@ import { parseRevision } from '../input.js';
  *
  * A definition is named by its id, or by its type with `--workspace-id`. `show` prints its corrections
  * in force and a fold that waits, and with `--numbers` its last eight weeks; `update --includes <id>` folds
- * corrections into new instructions (corrections and outcomes plan M12).
+ * corrections into new instructions (corrections and outcomes plan M12). `update --max-importance`,
+ * `--unread-days` and `--unchanged-days` change a cleanup definition's limits (file assessments and
+ * cleanup plan M15b), sent as `cleanup` with only the flags given.
  */
 
 interface DefinitionFields {
@@ -37,6 +39,11 @@ export interface DefinitionUpdateOptions extends DefinitionFields {
   restore?: boolean;
   /** `--includes <id>`, repeatable: the corrections in force the new instructions work in, retired into the new version (corrections and outcomes plan M12); sent as `includesCorrections`. */
   includes?: string[];
+  /** A cleanup definition's limits (plan M15b): the highest importance considered, sent as given (the server refuses a level outside the four). */
+  maxImportance?: string;
+  /** Whole days a file must have gone unread, and unchanged: each a whole number, sent as one (the server holds the bounds). */
+  unreadDays?: string;
+  unchangedDays?: string;
 }
 
 function invalid(message: string): CliError {
@@ -63,6 +70,21 @@ function instructionsFrom(file: string): string {
 function reviewFlag(value: string): string {
   if (value !== 'required' && value !== 'none') throw invalid(`--review takes required or none, got "${value}".`);
   return value;
+}
+
+/** A day limit flag as the API takes it: a whole number of days (0 or more), else `INVALID_ARGUMENT` before any request. */
+function dayCount(flag: string, value: string): number {
+  if (!/^[0-9]+$/.test(value)) throw invalid(`${flag} takes a whole number of days, 0 or more (0: no limit on it), got "${value}".`);
+  return Number(value);
+}
+
+/** `cleanup`, the limits a cleanup definition's update sends: only the flags given, or none at all. */
+function cleanupOf(options: DefinitionUpdateOptions): Record<string, unknown> | undefined {
+  const cleanup: Record<string, unknown> = {};
+  if (options.maxImportance !== undefined) cleanup.maxImportance = options.maxImportance;
+  if (options.unreadDays !== undefined) cleanup.unreadDays = dayCount('--unread-days', options.unreadDays);
+  if (options.unchangedDays !== undefined) cleanup.unchangedDays = dayCount('--unchanged-days', options.unchangedDays);
+  return Object.keys(cleanup).length ? cleanup : undefined;
 }
 
 /** The fields both writes send, each only when given; `false` (`--no-<flag>`) sends null. */
@@ -102,6 +124,8 @@ export async function definitionUpdate(definition: string, options: DefinitionUp
   if (options.archive) body.archived = true;
   if (options.restore) body.archived = false;
   if (options.includes?.length) body.includesCorrections = options.includes;
+  const cleanup = cleanupOf(options);
+  if (cleanup) body.cleanup = cleanup;
   const { client } = requireAuthClient();
   const { data } = await client.patch(definitionPath(definition), body);
   outputSuccess(data.data, formatDefinition);

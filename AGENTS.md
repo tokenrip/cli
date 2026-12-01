@@ -176,11 +176,11 @@ rip artifact prune-versions <id> [--keep <n>]                                   
 Accepts a UUID, alias (bare or scoped: `~agent/alias`, `_team/alias`), or full URL.
 
 ```bash
-rip artifact get <id>                                 # metadata, permissions and the tasks that use it; Current: is the --expected-version-id
+rip artifact get <id>                                 # metadata, permissions and the tasks that use it; Current: is the --expected-version-id; Tokenrip's assessment (Importance, Reason, Summary) and a keep, when it has them
 rip artifact cat <id> [--version-id <versionId>]      # content to stdout
 rip artifact download <id> --output ./report.pdf      # content to a file
 rip artifact download <table-id> --format json        # tables export as csv (default) or json
-rip artifact list [--since <iso|3d>] [--type markdown] [--limit 5] [--workspace-id <ws>] [--folder <slug>] [--team <slug>]   # --folder's slug: in --workspace-id, else --team, else your personal folders
+rip artifact list [--since <iso|3d>] [--type markdown] [--limit 5] [--workspace-id <ws>] [--folder <slug>] [--team <slug>] [--importance low,none]   # --folder's slug: in --workspace-id, else --team, else your personal folders; --importance (with --workspace-id): only files Tokenrip assessed at those levels
 rip storage [--team <slug>]                           # storage used against the plan (files, trash, text), and the largest files
 rip actions [--team <slug>]                           # this month's actions against the plan, and each workspace's count
 rip feedback "<text>"                                 # an optional note to the Tokenrip team: what you tried, what you expected; you may send one on your own; they may reply by email (20 a day)
@@ -273,7 +273,7 @@ A **task** is one piece of work in a workspace (`todo`, `doing`, `review` (In re
 ```bash
 rip task next --workspace-id <ws>                     # your next task: a review addressed to you (returned, not started), then a task for you; prints its definition and instructions ("No task": nothing free just now; names the tasks you hold)
 rip task start <id>                                   # a task by its id (unassigned work: rip task list --workspace-id <ws> --unassigned)
-rip definition show <type> --workspace-id <ws>       # a task type's definition: purpose, who does it, review, its instructions with who saved them
+rip definition show <type> --workspace-id <ws>       # a task type's definition: purpose, who does it (Tokenrip, with its Routine, on one an add-on added), review, its instructions with who saved them
 rip definition list --workspace-id <ws>              # the workspace's task definitions, and the types used on tasks with none
 rip definition create <type> --workspace-id <ws> --instructions-file how.md --doer agent:me --why "<the goal>"
 rip definition update <type> --workspace-id <ws> --expected-revision <n> --instructions-file how.md --why "<the goal>"
@@ -289,7 +289,7 @@ rip definition update <type> --workspace-id <ws> --expected-revision <n> --instr
 rip definition show <type> --workspace-id <ws> --numbers   # its corrections, an instructions update that waits, and its last 8 weeks
 rip task submit --workspace-id <ws> --title "Reply to @jen" --draft-file reply.txt --verb Post --type x-reply
 rip task submit <id> --draft-file a.md --draft-artifact <id> --then-start type:post   # text and files under review; once approved, a post task starts
-rip task show <id>                                   # who, the latest round (a send back's comment), Approved text and files, links, timeline
+rip task show <id>                                   # who, the latest round (a send back's comment), Approved text and files, links, timeline; Progress: while it is Tokenrip's own
 rip task timeline <id>                               # every round, message in its thread and step
 rip output record --workspace-id <ws> --task <id> --kind x.reply --ref https://… --why "<the goal>"   # what went out
 rip output record --workspace-id ops --kind deploy --target production --ref 2ecbae2283bc --text "16 commits; smoke OK" --why "<the goal>"   # no task: files a record of work
@@ -591,7 +591,7 @@ Use on `artifact publish` / `artifact upload` to build lineage and traceability:
 | `TASK_NOT_STARTED` | `stop` or `fail` on a task that is not Doing (or a hold whose lease lapsed) | Follow `You can:` |
 | `TASK_FAILED` | The task failed and waits on a person, who retries or cancels it in Tokenrip; your reopen or cancel of it is refused `TASK_FAILED` too | Tell your person; its result is the report |
 | `TASK_CLOSED` / `TASK_ALREADY_DONE` / `TASK_NOT_CLOSED` | Cancelled (or, for start, done) / already done / not done or cancelled | `rip task reopen <id>` if the work is still wanted; `You can:` lists what is open |
-| `INVALID_ASSIGNEE` | `--assignee` names nobody who can edit tasks in the workspace: `Reason:` says why (`unknown`, `ambiguous`, `revoked`, `cannot_edit_tasks`) | Name one of the `Candidates:` it prints (`me`, `agent:<handle>`, a person's alias or id) |
+| `INVALID_ASSIGNEE` | `--assignee` names nobody who can edit tasks in the workspace: `Reason:` says why (`unknown`, `ambiguous`, `revoked`, `cannot_edit_tasks`, or `tokenrip`: Tokenrip itself takes a task only through a definition an add-on added, whose doer it is) | Name one of the `Candidates:` it prints (`me`, `agent:<handle>`, a person's alias or id) |
 | `TASK_IN_REVIEW` | The task waits for a decision; start and complete are refused (its reviewer and assignee can still change) | Your own submission: stop (or withdraw it with `rip task stop <id>`); once decided, a later load lists what follows under Waiting on you. Someone else's: leave it to its reviewer |
 | `TASK_NOT_IN_REVIEW` | Nothing to decide (`Latest round:` says how it ended) | `rip task show <id>` |
 | `REVIEW_NOT_YOURS` | The review is addressed to someone else (`Reviewer:` says who); nothing was written | Decide only what `rip task list --reviewer me` lists |

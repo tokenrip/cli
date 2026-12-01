@@ -146,8 +146,12 @@ export type PrincipalCandidateDetails =
   | { handle: string; name?: string }
   | { me: true; name: string }
   | { id: string; alias: string | null };
-/** The server's `PRINCIPAL_REFUSAL_REASONS` (apps/backend/src/api/service/task-principal.ts). */
-const PRINCIPAL_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['unknown', 'ambiguous', 'revoked', 'cannot_edit_tasks']);
+/**
+ * The server's `PRINCIPAL_REFUSAL_REASONS` (apps/backend/src/api/service/task-principal.ts). `tokenrip`:
+ * the input named Tokenrip itself, which stands only as the doer of a definition whose routine is set
+ * (file assessments and cleanup plan M2); its message says what to name instead.
+ */
+const PRINCIPAL_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['unknown', 'ambiguous', 'revoked', 'cannot_edit_tasks', 'tokenrip']);
 /** The server's `REVIEW_REFUSAL_REASONS` (apps/backend/src/db/models/task-vocabulary.ts): a task definition's review rule. */
 const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_type', 'person_only']);
 
@@ -157,6 +161,8 @@ export interface TaskPrincipalDetails {
   agent: { id: string | null; name: string | null; harness: string | null } | null;
   mine: boolean;
   isCaller: boolean;
+  /** Only as the server sends it, true: Tokenrip itself (file assessments and cleanup plan M2). */
+  tokenrip?: true;
 }
 /** The server's `TASK_MOVES` (apps/backend/src/db/models/task-vocabulary.ts), in its order. */
 export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'decide', 'report'] as const;
@@ -225,6 +231,8 @@ export interface TaskHolderDetails {
   leaseExpiresAt: string | null;
   mine: boolean;
   heldByCaller: boolean;
+  /** Only as the server sends it, true: Tokenrip itself holds it (file assessments and cleanup plan M4). */
+  tokenrip?: true;
 }
 /** Observations made by the local client, never copied from an API response. */
 export interface TransportErrorDetails {
@@ -310,8 +318,12 @@ function namedFieldDetails(body: Record<string, unknown>): Pick<DomainErrorDetai
   return below ? { field, path } : { field };
 }
 
-/** An input refusal's details, field by field: each copied when valid, dropped when malformed. */
-function inputRefusalDetails(body: Record<string, unknown>): DomainErrorDetails {
+/**
+ * An input refusal's details, field by field: each copied when valid, dropped when malformed. `reason`
+ * crosses from a closed set: the CSV and review reasons, and on `INVALID_FIELD` the add of a member that
+ * names Tokenrip itself (`tokenrip`, the server's `assertNotTokenrip`, file assessments and cleanup plan M2).
+ */
+function inputRefusalDetails(code: string, body: Record<string, unknown>): DomainErrorDetails {
   const details: DomainErrorDetails = {};
   const { available } = body;
   if (Array.isArray(available) && available.length <= AVAILABLE_MAX
@@ -322,6 +334,7 @@ function inputRefusalDetails(body: Record<string, unknown>): DomainErrorDetails 
   if (typeof body.column === 'number' && Number.isSafeInteger(body.column) && body.column > 0) details.column = body.column;
   if (typeof body.rule === 'string' && CSV_COLUMN_RULES.has(body.rule)) details.rule = body.rule;
   if (typeof body.reason === 'string' && (CSV_REASONS.has(body.reason) || REVIEW_REFUSAL_REASONS.has(body.reason))) details.reason = body.reason;
+  if (code === 'INVALID_FIELD' && body.reason === 'tokenrip') details.reason = 'tokenrip';
   return details;
 }
 
@@ -353,7 +366,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     const fields = [...new Set(body.fields.filter((field): field is string => typeof field === 'string' && allowed.includes(field)))].slice(0, 8);
     if (fields.length) details.fields = fields;
   } else if (code === 'INVALID_SKILL' && typeof body.reason === 'string' && SKILL_INVALID_REASONS.has(body.reason)) details.reason = body.reason;
-  else if (INPUT_REFUSAL_CODES.has(code)) Object.assign(details, inputRefusalDetails(body));
+  else if (INPUT_REFUSAL_CODES.has(code)) Object.assign(details, inputRefusalDetails(code, body));
   else if (code === 'NOT_FOUND' && typeof body.resource === 'string' && NOT_FOUND_RESOURCES.has(body.resource)) details.resource = body.resource;
   else if (code === 'DELETED' || code === 'WORKSPACE_DELETED') Object.assign(details, trashedDetails(body));
   else if (code === 'TASK_TAKEN') {
@@ -546,6 +559,7 @@ function taskPrincipalDetails(value: unknown): TaskPrincipalDetails | undefined 
     account: accountDetails(account.id, account),
     agent: agent ? { id: agent.id as string | null, name: agent.name as string | null, harness: agent.harness as string | null } : null,
     mine: p.mine, isCaller: p.isCaller,
+    ...(p.tokenrip === true ? { tokenrip: true as const } : {}),
   };
 }
 
@@ -622,6 +636,7 @@ function taskHolderDetails(value: unknown): TaskHolderDetails | undefined {
     surface: h.surface as string | null,
     inBrowser: h.inBrowser, since: h.since, leaseExpiresAt: h.leaseExpiresAt as string | null,
     mine: h.mine, heldByCaller: h.heldByCaller,
+    ...(h.tokenrip === true ? { tokenrip: true as const } : {}),
   };
 }
 

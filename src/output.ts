@@ -22,11 +22,12 @@ function isJsonMode(): boolean {
 
 /**
  * A success on stdout: the envelope `{ ok: true, data }` in JSON mode, else the command's formatter,
- * else `formatReadable`. Human mode never prints the envelope.
+ * else `formatReadable`. Human mode never prints the envelope. `beside` is what the server's reply
+ * carries beside `data` (a list's `note`), kept there in JSON mode; the formatter prints it in human mode.
  */
-export function outputSuccess(data: Record<string, unknown>, formatter?: Formatter): void {
+export function outputSuccess(data: Record<string, unknown>, formatter?: Formatter, beside?: Record<string, unknown>): void {
   if (isJsonMode()) {
-    console.log(JSON.stringify({ ok: true, data }));
+    console.log(JSON.stringify({ ok: true, data, ...beside }));
   } else {
     console.log((formatter ?? formatReadable)(data));
   }

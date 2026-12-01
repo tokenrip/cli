@@ -170,6 +170,7 @@ artifact
   .option('--unfiled', 'Show only unfiled artifacts')
   .option('--team <slug>', 'Filter to team artifacts')
   .option('--workspace-id <id>', 'Workspace id or slug: list only its artifacts')
+  .option('--importance <levels>', "Only files Tokenrip assessed at these levels: a comma list of high, medium, low, none (needs --workspace-id)")
   .description('List your published artifacts and their metadata')
   .addHelpText('after', `
 EXAMPLES:
@@ -180,6 +181,12 @@ EXAMPLES:
   $ rip artifact list --unfiled
   $ rip artifact list --team acme
   $ rip artifact list --team acme --folder reports
+  $ rip artifact list --workspace-id acme-ops --importance low,none
+
+NOTE:
+  In a workspace, a file Tokenrip has assessed shows its importance (high, medium,
+  low or none) after its type, and Tokenrip's one-line summary when it has no
+  description. Assessments come from the Clean up files add-on.
 `)
   .action(wrapCommand(status));
 
@@ -2425,7 +2432,7 @@ withWhy(definition
   .requiredOption('--workspace-id <id>', 'Workspace id or slug: the workspace the definition belongs to')
   .option('--purpose <text>', 'One line on what the type is for, at most 280 characters')
   .option('--instructions-file <path>', 'How a task of this type is done: a markdown file of at most 64000 characters, saved whole as version 1')
-  .option('--doer <who>', 'Who does tasks of this type: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>)')
+  .option('--doer <who>', 'Who does tasks of this type: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a definition an add-on added')
   .option('--reviewer <who>', 'The person who reviews its work (me, an account id, alias or @alias), never an agent. Without it, your own person reviews')
   .option('--no-reviewer', 'Review stays required, by any person who can edit tasks rather than one named')
   .option('--review <required|none>', 'required (the default) or none; none is only a workspace admin\'s, in their own browser')
@@ -2450,7 +2457,7 @@ withWhy(definition
   .option('--purpose <text>', 'Replace the purpose, one line of at most 280 characters')
   .option('--no-purpose', 'Clear the purpose')
   .option('--instructions-file <path>', 'Replace the instructions with this file\'s text: a different text is saved as the next version, the earlier ones kept')
-  .option('--doer <who>', 'Who does tasks of this type: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>)')
+  .option('--doer <who>', 'Who does tasks of this type: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a definition an add-on added back to Tokenrip')
   .option('--no-doer', 'Nobody does them by default')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent; naming one turns review on')
   .option('--no-reviewer', 'Any person who can edit tasks reviews it')
@@ -2458,14 +2465,18 @@ withWhy(definition
   .option('--archive', 'Archive it: it keeps its type and applies to no task. A reviewed definition is archived only by a workspace admin, in their own browser')
   .option('--restore', 'Restore an archived definition')
   .option('--includes <id>', 'With --instructions-file: a correction in force that the new text works in (repeatable, at most 20). The save retires each into the new version; dropping a correction without changing the text is rip correction retire', collectLink)
+  .option('--max-importance <level>', 'A cleanup definition (routine suggest_cleanup) only: the highest importance of the files it considers, none, low (Low or None), medium (Medium or lower) or high (any)')
+  .option('--unread-days <n>', 'A cleanup definition only: consider only files nobody has read for at least this many whole days, 0 to 3650 (0: no limit)')
+  .option('--unchanged-days <n>', 'A cleanup definition only: consider only files that have not changed for at least this many whole days, 0 to 3650 (0: no limit)')
   .allowExcessArguments(false)
-  .description('Change a task definition at the revision you read: its purpose, instructions, doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes)')
+  .description('Change a task definition at the revision you read: its purpose, instructions, doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes); change the files a cleanup definition considers (--max-importance, --unread-days, --unchanged-days: a narrower rule belongs there, not in its instructions)')
   .addHelpText('after', `
 EXAMPLES:
   $ rip definition update draft-article --workspace-id content --expected-revision 2 --instructions-file draft-article.md
   $ rip definition update 0195f0a2-... --expected-revision 3 --doer agent:me --no-reviewer
   $ rip definition update draft-article --workspace-id content --expected-revision 4 --instructions-file draft-article.md \\
       --includes 0195f0a2-... --includes 0195f0a3-...    # the new text works these corrections in
+  $ rip definition update file-cleanup --workspace-id content --expected-revision 5 --max-importance none --unread-days 90
 `)
   .action(wrapCommand(async (ref, options) => {
     const { definitionUpdate } = await import('./commands/definition.js');
@@ -2479,7 +2490,7 @@ definition
   .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip definition versions lists them). Not --version, which prints the CLI\'s own')
   .option('--numbers', 'Add its last 8 weeks (UTC, each from Monday): tasks done, reviews decided and sent back, corrections added, the median review wait')
   .allowExcessArguments(false)
-  .description('Show one task definition whole: its purpose, who does it, its review, revision, page, its current instructions (or --instructions-version <n>) with who saved them, its corrections in force and an instructions update in progress')
+  .description('Show one task definition whole: its purpose, who does it, the files a cleanup definition considers, its review, revision, page, its current instructions (or --instructions-version <n>) with who saved them, its corrections in force and an instructions update in progress')
   .addHelpText('after', `
 EXAMPLES:
   $ rip definition show draft-article --workspace-id content

@@ -172,24 +172,40 @@ export const formatArtifactPatched: Formatter = (data) => {
   return lines.join('\n');
 };
 
-export const formatArtifactList: Formatter = (data) => {
-  const artifacts = data as unknown as Record<string, unknown>[];
+/**
+ * `rip artifact list` — one row per file: its type, its importance when the page holds an assessed file
+ * (file assessments and cleanup plan M12: Tokenrip's level, `-` for a file with none, the count line
+ * naming the column), title, id and alias, then its URL and its description's first line, or Tokenrip's
+ * summary for a file with no description. `note` is what the reply says beside its rows (an empty
+ * importance-filtered page in a workspace with no assessment), printed last.
+ */
+export function formatArtifactList(data: unknown, note?: unknown): string {
+  const artifacts = data as Record<string, unknown>[];
+  const noteLine = note && typeof note === 'object' && typeof (note as { message?: unknown }).message === 'string'
+    ? [(note as { message: string }).message] : [];
   if (!Array.isArray(artifacts) || artifacts.length === 0) {
-    return 'No artifacts found.';
+    return ['No artifacts found.', ...noteLine].join('\n');
   }
-  const lines = [`${artifacts.length} artifact(s):\n`];
+  const assessed = artifacts.some((a) => typeof a.importance === 'string');
+  const lines = [assessed
+    ? `${artifacts.length} artifact(s); the column after the type is Tokenrip's importance (- not assessed):\n`
+    : `${artifacts.length} artifact(s):\n`];
   for (const a of artifacts) {
     const title = a.title || '(untitled)';
     const type = a.type || '';
     const id = a.id || '';
     const aliasLabel = a.alias ? `  alias: ${a.alias}` : '';
-    lines.push(`  ${type.toString().padEnd(10)} ${title}  (${id})${aliasLabel}`);
+    const importance = assessed ? `${String(typeof a.importance === 'string' ? a.importance : '-').padEnd(6)} ` : '';
+    const stale = a.outOfDate === true ? '  (assessment out of date)' : '';
+    lines.push(`  ${type.toString().padEnd(10)} ${importance}${title}  (${id})${aliasLabel}${stale}`);
     if (a.url) lines.push(`             ${a.url}`);
-    // Its description's first line as the server cut it, with `…` when part was left out.
+    // Its description's first line as the server cut it, with `…` when part was left out; with none, Tokenrip's summary.
     if (a.description) lines.push(`             ${a.description}${a.descriptionCut ? ' …' : ''}`);
+    else if (typeof a.summary === 'string') lines.push(`             Tokenrip's summary: ${a.summary}`);
   }
+  lines.push(...noteLine);
   return lines.join('\n');
-};
+}
 
 const PLAN_LABEL: Record<string, string> = { free: 'Free', pro: 'Pro', power: 'Power', enterprise: 'Enterprise' };
 
@@ -435,6 +451,65 @@ function artifactTaskLines(tasks: ArtifactTaskView[] | undefined, total: number 
   return lines;
 }
 
+/**
+ * Tokenrip's assessment of a workspace file, as a member's read carries it (file assessments and cleanup
+ * plan M8): `readBytes` and `fileBytes` only when it read part of the file.
+ */
+interface FileAssessmentView {
+  importance: string;
+  reason: string;
+  summary: string;
+  assessedAt: string;
+  usedGuide: boolean;
+  outOfDate: boolean;
+  readBytes?: number;
+  fileBytes?: number;
+}
+
+/** A person kept the file from an approved cleanup list: who and when. */
+interface FileKeptView {
+  by: { id: string; alias: string | null };
+  at: string;
+}
+
+/**
+ * A file size as the server's cleanup list says it (`sizeWords`, apps/backend/src/api/service/cleanup-list.ts):
+ * bytes under 1 KB, then binary KB, MB, GB, TB with one decimal under 10 and whole numbers from 10
+ * (`1 byte`, `1.5 KB`, `24 KB`, `1.4 MB`).
+ */
+function fileSizeWords(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)} ${units[unit]}`;
+}
+
+/**
+ * The assessment and the keep (file assessments and cleanup design § 5.10, § 5.11): the level with when
+ * Tokenrip made it and what limits it (made without a guide; out of date, the file changed since; made
+ * from the first part of a long file), the reason and the summary under it; then who kept the file from
+ * a cleanup list. None when the read carries neither (no assessment, an outsider, an older server).
+ */
+function assessmentLines(assessment: FileAssessmentView | null | undefined, kept: FileKeptView | null | undefined): string[] {
+  const lines: string[] = [];
+  if (assessment && typeof assessment === 'object') {
+    const notes = [`Tokenrip's assessment, ${assessment.assessedAt}`];
+    if (assessment.usedGuide === false) notes.push('without a guide');
+    if (assessment.outOfDate) notes.push('out of date, the file changed since');
+    if (typeof assessment.readBytes === 'number' && typeof assessment.fileBytes === 'number') {
+      notes.push(`from the first ${fileSizeWords(assessment.readBytes)} of ${fileSizeWords(assessment.fileBytes)}`);
+    }
+    lines.push(`  Importance:  ${assessment.importance} (${notes.join('; ')})`, `    Reason:    ${assessment.reason}`, `    Summary:   ${assessment.summary}`);
+  }
+  if (kept && typeof kept === 'object') lines.push(`  Kept:        by ${accountName(kept.by ?? {})} at ${kept.at}, from a cleanup list: never suggested again`);
+  return lines;
+}
+
 export const formatArtifactMetadata: Formatter = (data) => {
   const lines = [data.title || '(untitled)'];
   if (data.id) lines.push(`  ID:          ${data.id}`);
@@ -463,6 +538,7 @@ export const formatArtifactMetadata: Formatter = (data) => {
     lines.push(`  Folder:      ${folderLabel}`);
   }
   lines.push(...artifactTaskLines(data.tasks as ArtifactTaskView[] | undefined, data.tasksTotal as number | undefined));
+  lines.push(...assessmentLines(data.assessment as FileAssessmentView | null | undefined, data.kept as FileKeptView | null | undefined));
 
   const teams = data.teams as string[] | undefined;
   if (Array.isArray(teams) && teams.length > 0) lines.push(`  Teams:       ${teams.join(', ')}`);
@@ -1358,13 +1434,15 @@ export interface TaskHolderView {
   leaseExpiresAt: string | null;
   mine: boolean;
   heldByCaller: boolean;
+  /** Sent only when true: Tokenrip itself holds it, doing a routine (file assessments and cleanup plan M4); no key, no lease. */
+  tokenrip?: true;
 }
 
-/** The holder in History's who-words. */
+/** The holder in History's who-words: "Tokenrip" for Tokenrip itself. */
 function holderWho(holder: TaskHolderView): string {
   return whoWords({
     mine: holder.mine, alias: holder.account.alias, accountId: holder.account.id, former: holder.account.former,
-    agentName: holder.agent?.name, surface: holder.surface, inBrowser: holder.inBrowser,
+    agentName: holder.agent?.name, surface: holder.surface, inBrowser: holder.inBrowser, tokenrip: holder.tokenrip === true,
   });
 }
 
@@ -1383,13 +1461,20 @@ export interface TaskPrincipalView {
   agent: { id: string | null; name: string | null; harness: string | null } | null;
   mine: boolean;
   isCaller: boolean;
+  /**
+   * Sent only when true: Tokenrip itself, the platform account, doing a definition's routine (file
+   * assessments and cleanup plan M2). A member of no workspace: it reads "Tokenrip", never its alias.
+   */
+  tokenrip?: true;
 }
 
 /**
  * A principal in Activity's words, as holders read: `You` (your person), `You · Grok (Claude Code)`
- * (one of your agents; `· this agent` when it is the caller), `~alek`, `~alek's agent · Codex`.
+ * (one of your agents; `· this agent` when it is the caller), `~alek`, `~alek's agent · Codex`, and
+ * `Tokenrip` for Tokenrip itself.
  */
 export function principalWho(p: TaskPrincipalView): string {
+  if (p.tokenrip) return 'Tokenrip';
   const harness = p.agent?.harness ? harnessName(p.agent.harness) : null;
   if (p.mine) {
     if (!p.agent) return 'You';
@@ -1669,7 +1754,8 @@ function eventLine(at: string, step: Record<string, any>): string {
   if (!actor) who = step.verb === 'task.created' ? 'Tokenrip' : 'system';
   else if (step.viaBrowser) who = whoWords({ mine: actor.mine, alias: actor.account.alias, accountId: actor.account.id, former: actor.account.former, inBrowser: true });
   else who = principalWho(actor);
-  const why = step.why ?? (step.viaBrowser || !actor ? null : 'no stated goal');
+  // A browser step states no goal by design, and neither does Tokenrip's own step (a system write).
+  const why = step.why ?? (step.viaBrowser || !actor || actor.tokenrip ? null : 'no stated goal');
   // A reopen that left Failed is the task's retry (`from`, chains and triggers plan M19).
   const action = step.verb === 'task.reopened' && step.from === 'failed' ? 'retried' : verbAction(step.verb);
   return `  ${at}  ${action}  ${who}${why ? `: ${why}` : ''}`;
@@ -1793,7 +1879,7 @@ function taskFileLine(file: TaskFileView): string {
 
 /**
  * A task's definition (task definitions plan M4), on `rip task show` and the start printers: its type
- * and id, its purpose, its review, and the instructions: on a pickup (`text` sent) their version, who
+ * and id, its purpose, a cleanup definition's limits, its review, and the instructions: on a pickup (`text` sent) their version, who
  * saved them and the text whole; on a whole read the version alone. A typed task with no live
  * definition says why.
  */
@@ -1811,6 +1897,8 @@ function taskDefinitionLines(t: Record<string, any>): string[] {
     lines.push(`Corrections: ${d.correctionsInForce} in force (rip definition show ${d.id} prints them)`);
   }
   if (d.purpose) lines.push(`Purpose:    ${d.purpose}`);
+  // A cleanup definition's limits (plan M15b): the rule whoever does the work keeps to, as `rip definition show` prints it.
+  if (d.cleanup) lines.push(`Files it considers: ${limitsWords(d.cleanup)}.`);
   lines.push(`Review:     ${definitionReviewWords(d.review)}`);
   if (instructions && typeof instructions.text === 'string') {
     lines.push('', `Instructions (v${instructions.version}, saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}):`, ...indented(instructions.text));
@@ -2059,6 +2147,44 @@ interface TaskFailedView {
   how: 'reported' | 'lapsed';
 }
 
+/**
+ * Where Tokenrip's own work on a whole task stands (file assessments and cleanup plan M4, the server's
+ * `TokenripWorkView`): sent only while the task is To do for Tokenrip or Doing in its hold.
+ */
+interface TokenripWorkView {
+  state: string;
+  pausedFor: string | null;
+  resumesAt: string | null;
+  filesRead: number | null;
+  filesToRead: number | null;
+}
+
+/**
+ * Tokenrip's work as one line, under who holds the task (design § 5.4 "A pause is not a failure",
+ * § 5.10): waiting to start, reading files (how many of how many), working (with how far its reading got
+ * once every file is read), or paused with its cause and
+ * when it carries on, and how far its reading got. Null when the read carries none (not Tokenrip's
+ * task, or a server before it).
+ */
+function tokenripWorkLine(work: TokenripWorkView | null | undefined): string | null {
+  if (!work || typeof work !== 'object') return null;
+  const files = typeof work.filesRead === 'number' && typeof work.filesToRead === 'number' ? `${work.filesRead} of ${work.filesToRead}` : null;
+  const read = files ? ` Files read: ${files}.` : '';
+  // A waiting task whose reading began was stopped while under way: Tokenrip carries on where it was.
+  if (work.state === 'waiting') return files ? `Waiting for Tokenrip to carry on.${read}` : 'Waiting for Tokenrip to start it';
+  // Every file read while it still works (writing its list): working on it, with how far its reading got.
+  if (work.state === 'working') return files && work.filesRead! < work.filesToRead! ? `Tokenrip is reading files: ${files}` : `Tokenrip is working on it${files && work.filesToRead! > 0 ? `.${read}` : ''}`;
+  if (work.state !== 'paused') return `Tokenrip: ${work.state}`;
+  if (work.pausedFor === 'daily_limit') {
+    return `Paused: today's limit for Tokenrip's work is reached. ${work.resumesAt ? `It carries on at ${work.resumesAt}.` : 'It carries on by itself.'}${read}`;
+  }
+  if (work.pausedFor === 'model_unavailable') {
+    return `Paused: Tokenrip's model is unavailable. It resumes by itself${work.resumesAt ? `; next try at ${work.resumesAt}` : ''}.${read}`;
+  }
+  // The hold (`held`), and a cause this CLI does not know: the operators' stop, with no time of its own.
+  return `Paused: Tokenrip's work is paused until the operators resume it.${read}`;
+}
+
 /** "<who> at <when>, reported" or "<who> stopped responding (Tokenrip failed it) at <when>". */
 function failedWords(failed: TaskFailedView): string {
   const who = failed.by ? principalWho(failed.by) : 'an agent';
@@ -2068,7 +2194,8 @@ function failedWords(failed: TaskFailedView): string {
 }
 
 /**
- * `rip task show` — one task: who it is for and who reviews it, who it waits on and what the reader
+ * `rip task show` — one task: who it is for and who reviews it, where Tokenrip's work on it stands
+ * while it is Tokenrip's ({@link tokenripWorkLine}), who it waits on and what the reader
  * can do now as commands ({@link taskAnswerLines}), the approved text (the approved round's final
  * text, the task's result), its latest round (and `--round`'s), the result, its Files (the detail's
  * derived `files`, each with its relationship) and Links (its URL links, results marked), children
@@ -2089,6 +2216,9 @@ export const formatTask: Formatter = (data) => {
   if (t.assignee) lines.push(`For:        ${principalLine(t.assignee as TaskPrincipalView)}`);
   if ('reviewer' in t) lines.push(`Reviewer:   ${t.reviewer ? principalLine(t.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`);
   if (t.holder && t.status === 'doing') lines.push(`Doing:      ${taskHolderLine(t.holder as TaskHolderView)}`);
+  // File assessments and cleanup plan M12: where Tokenrip's work on it stands, while it is Tokenrip's turn or hold.
+  const work = tokenripWorkLine(t.tokenrip as TokenripWorkView | null | undefined);
+  if (work) lines.push(`Progress:   ${work}`);
   lines.push(...taskAnswerLines(t));
   if (t.parentId) lines.push(`Parent:     ${t.parentId}`);
   if (t.completedAt) lines.push(`Completed:  ${t.completedBy ? principalWho(t.completedBy as TaskPrincipalView) : (t.completedById ?? '-')} at ${t.completedAt}`);
@@ -2246,7 +2376,8 @@ export const formatTrashList: Formatter = (data) => {
   if (items.length === 0) return 'The trash is empty.';
   const lines = [`Trash (${items.length} item${items.length === 1 ? '' : 's'}, newest first):`];
   for (const item of items) {
-    const by = item.deletedBy ? (item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
+    // Tokenrip itself (`tokenrip: true`) moved it, carrying out a cleanup list a person approved.
+    const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
     lines.push(`  ${item.type}  ${item.id}  ${item.title ?? '(untitled)'}`);
     lines.push(`    deleted ${item.deletedAt} by ${by}; purges ${item.purgeAt}`);
     if (item.workspaceId) lines.push(`    workspace ${item.workspaceId}, revision ${item.workspaceRevision}`);
@@ -2496,14 +2627,16 @@ function verbAction(type: unknown): string {
  * Who worked, in words (session-log design §5.5). The reader's own work is "You"; another
  * person's leads with their alias, or their full account id when they have none, and a deleted
  * person's reads `Former member`. Another person's agent name is never sent, so their agent reads
- * by harness. Your browser that an agent's sign-in link signed in names that agent.
+ * by harness. Your browser that an agent's sign-in link signed in names that agent. Tokenrip itself
+ * (a hold the server marks `tokenrip`) reads `Tokenrip`, never its alias or its surface.
  */
-function whoWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; agentId?: string | null }): string {
+function whoWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; agentId?: string | null; tokenrip?: boolean }): string {
   // The handle names the agent for `--by-agent` and `agent:<handle>` (a server from before it sends none).
   return who.agentId ? `${personWords(who)}  [agent:${who.agentId}]` : personWords(who);
 }
 
-function personWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean }): string {
+function personWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; tokenrip?: boolean }): string {
+  if (who.tokenrip) return 'Tokenrip';
   if (who.mine) {
     if (who.inBrowser) return who.agentName ? `You · ${who.agentName} · in the browser` : 'You · in the browser';
     if (who.agentName) return `You · ${who.agentName}${who.surface ? ` (${harnessName(who.surface)})` : ''}`;
@@ -2752,24 +2885,79 @@ function definitionReviewWords(review: Record<string, any> | undefined): string 
   return review.offBy ? `none (turned off by ${principalWho(review.offBy as TaskPrincipalView)} at ${review.offAt ?? '-'})` : 'none';
 }
 
+/** What a routine's kind means (the server's `ROUTINE_KIND_NAMES`, file assessments and cleanup design § 5.3); a kind this CLI does not know prints as itself. */
+const ROUTINE_KIND_WORDS: Record<string, string> = {
+  proposes: 'Tokenrip hands its result in for a person to decide',
+  carries_out: 'Tokenrip carries out what a person approved, by fixed steps; the instructions are for a person or an agent given the work',
+};
+
+/**
+ * A definition's routine in words (file assessments and cleanup plan M12): its name, then what its kind
+ * does, or that it is idle while someone other than Tokenrip is the doer (design § 5.3: the doer decides
+ * who does the work). Null for a definition with none, or from a server before routines.
+ */
+function routineWords(d: Record<string, any>): string | null {
+  const routine = d.routine as { name?: unknown; kind?: unknown } | null | undefined;
+  if (!routine || typeof routine.name !== 'string') return null;
+  if (!d.doer?.tokenrip) return `${routine.name}, idle: Tokenrip runs it only while it is the doer; name @tokenrip as the doer to give it back`;
+  const kind = String(routine.kind ?? '');
+  return `${routine.name}: ${ROUTINE_KIND_WORDS[kind] ?? kind}`;
+}
+
+/** Each highest importance as the levels it considers (the server's `LEVEL_WORDS`, cleanup limits design § 5.2); `high` says nothing about a file. */
+const CLEANUP_LEVEL_WORDS: Record<string, string> = {
+  none: 'rated None',
+  low: 'rated Low or None',
+  medium: 'rated Medium or lower',
+};
+
+/**
+ * A cleanup definition's limits in words, exactly as the server's `limitsWords` says them
+ * (apps/backend/src/api/service/cleanup-list.ts, which the list's head and the dashboard use;
+ * `definition-commands.test.ts` holds the two equal): the levels it considers, then each day limit
+ * that is not 0. "rated Low or None, unread for 30 days or more and unchanged for 30 days or more".
+ */
+function limitsWords(limits: { maxImportance: string; unreadDays: number; unchangedDays: number }): string {
+  const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+  const dayParts = [
+    ...(limits.unreadDays > 0 ? [`unread for ${days(limits.unreadDays)} or more`] : []),
+    ...(limits.unchangedDays > 0 ? [`unchanged for ${days(limits.unchangedDays)} or more`] : []),
+  ];
+  return [CLEANUP_LEVEL_WORDS[limits.maxImportance] ?? 'of any importance', ...(dayParts.length ? [dayParts.join(' and ')] : [])].join(', ');
+}
+
+/** The add-on and version a definition was made from, as the read names them; null for one made by hand. */
+function madeFromWords(d: Record<string, any>, short: boolean): string | null {
+  const made = d.madeFrom as { addOn?: unknown; version?: unknown } | null | undefined;
+  if (!made || typeof made.addOn !== 'string') return null;
+  return short ? `made from ${made.addOn} v${made.version}` : `the add-on ${made.addOn}, version ${made.version}`;
+}
+
 /**
  * `rip definition show|create|update` (task definitions plan M2) — one task definition: its type,
- * id, workspace, purpose, who does it (`agent:<handle>`, as `--doer` takes it), its review, revision
- * (for `--expected-revision`), whether it is archived, its page in the dashboard, and its
- * instructions whole with their version, who saved them, when and the stated why.
+ * id, workspace, purpose, who does it (`agent:<handle>`, as `--doer` takes it; `Tokenrip` for Tokenrip
+ * itself), the routine Tokenrip runs for it and, for a cleanup definition, the files it considers (its
+ * limits, plan M15b), its review, revision (for `--expected-revision`), whether it is archived, the
+ * add-on it was made from, its page in the dashboard, and its instructions whole with their version, who
+ * saved them, when and the stated why.
  */
 export const formatDefinition: Formatter = (data) => {
   const d = data as Record<string, any>;
   const instructions = d.instructions as Record<string, any> | null | undefined;
+  const routine = routineWords(d);
+  const madeFrom = madeFromWords(d, false);
   const lines = [
     `${d.type}`,
     `ID:         ${d.id}`,
     `Workspace:  ${d.workspaceId}`,
     `Purpose:    ${d.purpose ?? '(none)'}`,
     `Done by:    ${d.doer ? principalLine(d.doer as TaskPrincipalView) : 'nobody'}`,
+    ...(routine ? [`Routine:    ${routine}`] : []),
+    ...(d.cleanup ? [`Files it considers: ${limitsWords(d.cleanup)}.`] : []),
     `Review:     ${definitionReviewWords(d.review)}`,
     `Revision:   ${d.revision ?? '-'}`,
     `Archived:   ${d.archived ? `yes, since ${d.archivedAt ?? '-'} (rip definition update ${d.id} --restore --expected-revision ${d.revision})` : 'no'}`,
+    ...(madeFrom ? [`Made from:  ${madeFrom}`] : []),
   ];
   if (d.page) lines.push(`Page:       ${d.page}`);
   if (instructions) {
@@ -2899,8 +3087,9 @@ export function formatCorrectionList(data: Record<string, unknown>, request: Cor
 
 /**
  * `rip definition list` — one row per definition (its type, id, revision, review, who does it, its
- * open tasks and current instructions version), its purpose under it; then the types used on tasks
- * here with no definition, and the cursor of the next page.
+ * open tasks and current instructions version, and its routine and the add-on it was made from when it
+ * has them), its purpose under it; then the types used on tasks here with no definition, and the
+ * cursor of the next page.
  */
 export const formatDefinitionList: Formatter = (data) => {
   const definitions = ((data as any).definitions ?? []) as Array<Record<string, any>>;
@@ -2911,7 +3100,9 @@ export const formatDefinitionList: Formatter = (data) => {
     const review = d.review?.required ? 'review required' : 'no review';
     const doer = d.doer ? `by ${principalWho(d.doer as TaskPrincipalView)}` : 'nobody';
     const instructions = d.instructionsVersion ? `instructions v${d.instructionsVersion}` : 'no instructions';
-    const row = `${String(d.type).padEnd(24)}  [${d.id}]  revision ${d.revision ?? '-'}  ${review}  ${doer}  ${d.openTasks ?? 0} open  ${instructions}${d.archived ? '  archived' : ''}`;
+    const routine = typeof d.routine?.name === 'string' ? `  routine ${d.routine.name}${d.doer?.tokenrip ? '' : ' (idle: Tokenrip is not the doer)'}` : '';
+    const madeFrom = madeFromWords(d, true);
+    const row = `${String(d.type).padEnd(24)}  [${d.id}]  revision ${d.revision ?? '-'}  ${review}  ${doer}  ${d.openTasks ?? 0} open  ${instructions}${routine}${madeFrom ? `  ${madeFrom}` : ''}${d.archived ? '  archived' : ''}`;
     return d.purpose ? [row, `  ${d.purpose}`] : [row];
   }) : ['No task definitions.'];
   if (undefinedTypes.length) {
@@ -3083,7 +3274,8 @@ function changeInBrowser(item: Record<string, any>): boolean {
  */
 function changeHeading(item: Record<string, any>): string {
   const actor = item.actor ?? {};
-  if (actor.type === 'system') return `${actor.id ?? 'system'}: ${changeGoal(item)}`;
+  // Tokenrip's own work (its system actor `tokenrip`) reads as Tokenrip, stating no goal, as a browser edit's heading is who alone.
+  if (actor.type === 'system') return actor.id === 'tokenrip' ? 'Tokenrip' : `${actor.id ?? 'system'}: ${changeGoal(item)}`;
   const inBrowser = changeInBrowser(item);
   const who = whoWords({
     mine: Boolean(item.mine), alias: actor.alias, accountId: actor.id, former: actor.former,
