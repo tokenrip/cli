@@ -10,7 +10,7 @@ const FEEDBACK_OPERATOR_REFUSALS = new Set(['NO_OPERATOR', 'OPERATOR_AMBIGUOUS']
  * A note refused for want of one verified person: signing in again is not the answer (the general
  * hints point at sign-in); the person can send it themselves.
  */
-export const FEEDBACK_OPERATOR_HINT = "Nothing was sent. Your person can send it from Send feedback in the dashboard's account menu.";
+export const FEEDBACK_OPERATOR_HINT = "Nothing was sent. A person signed in to this account's dashboard sends it from Send feedback in the account menu; NO_OPERATOR means no person is linked to this account: rip operator-link links one, and an email sign-in (rip auth login --email) gives this agent a key on the person's own account instead.";
 
 /** Send one note to the Tokenrip team (`POST /v0/feedback`). Not a workspace write: a why is accepted, not recorded. */
 export async function feedback(text: string): Promise<void> {

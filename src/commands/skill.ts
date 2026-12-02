@@ -121,8 +121,8 @@ function findEntry(entries: SkillCatalogEntry[], name: string, slug: string | un
     throw new CliError(
       'OPERATOR_AMBIGUOUS',
       purpose === 'publish'
-        ? `This agent is linked to more than one operator (${matches.length} of them have a personal skill named "${name}": ${ids}), so a personal skill has no single owner. Publish to a team with --team <slug>, or from an agent linked to one operator.`
-        : `More than one of this agent's operators has a personal skill named "${name}": ${ids}. Read it by id: rip skill get <id>.`,
+        ? `This agent's account has more than one operator (${matches.length} of them have a personal skill named "${name}": ${ids}), so a personal skill has no single owner. Publish to a team with --team <slug>, or from an agent whose account has one operator.`
+        : `More than one of the account's operators has a personal skill named "${name}": ${ids}. Read it by id: rip skill get <id>.`,
     );
   }
   return matches[0] ?? null;
@@ -134,7 +134,7 @@ function notFound(entries: SkillCatalogEntry[], name: string, slug?: string): Cl
   const teamHint = teams.length ? ` Team skills by that name: ${teams.map((t) => `rip skill get ${name} --team ${t}`).join(', ')}.` : '';
   return new CliError(
     'SKILL_NOT_FOUND',
-    `No skill named "${name}"${where} is in reach of ${identityLabel()}.${teamHint} If the skill belongs to another agent's operator or team, run the command as that agent (--agent <name>; see rip account list), or list what this agent can reach with rip skill list.`,
+    `No skill named "${name}"${where} is in reach of ${identityLabel()}.${teamHint} If the skill belongs to another account's operator or team, run the command as that agent (--agent <name>; see rip account list), or list what this agent can reach with rip skill list.`,
   );
 }
 

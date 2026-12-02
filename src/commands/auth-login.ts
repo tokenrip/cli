@@ -146,7 +146,7 @@ export async function authLogin(options: {
   // Only the key of the sign-in replaced, which was stored before this login began.
   const oldKey = committed.replaced?.apiKey;
   const retired = oldKey && oldKey !== signedIn.api_key && !oldKey.startsWith(RUN_KEY_PREFIX) ? oldKey : undefined;
-  const previousKey = !run && retired ? await retireKey(apiUrl, retired) : undefined;
+  const previousKey = !run && retired ? await retireKey(apiUrl, retired, signedIn.api_key) : undefined;
   const overriddenBy = envOverride(committed.key);
   const targetName = committed.name;
   const siblings = committed.siblings;
@@ -241,15 +241,40 @@ function envOverride(targetKey: string): 'TOKENRIP_API_KEY' | 'TOKENRIP_AGENT' |
   return undefined;
 }
 
-/** Revoke the key this machine held before, using that key: find it (`current`) and delete it. */
-export async function retireKey(apiUrl: string, oldKey: string): Promise<PreviousKey> {
+/**
+ * A replacement minted while the key it replaces was still live took the next free number of that
+ * key's name (`laptop 2`, the server's rule): once the old key is revoked, it takes the name back
+ * (`laptop`, in the case it was given), so signing in again keeps an agent's name. Only a name of that
+ * numbered form is changed. Best-effort: a failure leaves the numbered name.
+ */
+async function keepName(apiUrl: string, apiKey: string, oldName: string): Promise<void> {
+  try {
+    const client = createHttpClient({ baseUrl: apiUrl, apiKey });
+    const { data } = await client.get('/v0/auth/keys');
+    const own = (data.data.keys as Array<{ id: string; name?: string; current: boolean }>).find((k) => k.current);
+    const numbered = own && typeof own.name === 'string' ? own.name.match(/^(.*) \d+$/) : null;
+    if (!own || !numbered || numbered[1]!.toLowerCase() !== oldName.toLowerCase()) return;
+    await client.patch(`/v0/auth/keys/${encodeURIComponent(own.id)}`, { name: numbered[1] });
+  } catch {
+    // The numbered name stays; the key works either way.
+  }
+}
+
+/**
+ * Revoke the key this machine held before, using that key: find it (`current`) and delete it. With
+ * `replacement`, the key a sign-in just received in its place then takes its name back
+ * ({@link keepName}).
+ */
+export async function retireKey(apiUrl: string, oldKey: string, replacement?: string): Promise<PreviousKey> {
   const client = createHttpClient({ baseUrl: apiUrl, apiKey: oldKey });
   let id: string | undefined;
   try {
     const { data } = await client.get('/v0/auth/keys');
-    id = (data.data.keys as Array<{ id: string; current: boolean }>).find((k) => k.current)?.id;
+    const old = (data.data.keys as Array<{ id: string; name?: string; current: boolean }>).find((k) => k.current);
+    id = old?.id;
     if (!id) return { status: 'not_revoked' };
     await client.delete(`/v0/auth/keys/${id}`);
+    if (replacement && typeof old?.name === 'string') await keepName(apiUrl, replacement, old.name);
     return { status: 'revoked' };
   } catch (error) {
     if (error instanceof CliError && error.code === 'UNAUTHORIZED') return { status: 'already_invalid' };

@@ -1,47 +1,52 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
 import { formatMessage, formatMessagePage } from '../formatters.js';
+import { textFrom } from '../text-input.js';
 
 /**
  * `rip message post|read|update|delete` (workspace threads plan M8) over `/v0/messages`: a message
  * in a workspace's chat (`--workspace-id`, read by every member, guests included) or in a task's thread
- * (`--task-id`). A message records no why (it is its own reason); a why given with `--why` or
- * `TOKENRIP_WHY` rides on the request (`client.ts`), accepted and not recorded.
+ * (`--task`; `--task-id` is its hidden older spelling). A message records no why (it is its own reason);
+ * a why given with `--why` or `TOKENRIP_WHY` rides on the request (`client.ts`), accepted and not recorded.
  */
 
 export interface MessageThreadOptions {
   /** `--workspace-id`: the workspace whose chat this is, by id or slug. */
   workspaceId?: string;
-  /** `--task-id`: the task whose thread this is. */
+  /** `--task`: the task whose thread this is. */
+  task?: string;
+  /** `--task-id`: `--task`'s older spelling, accepted and out of help (call friction sweep plan P7). */
   taskId?: string;
 }
 
 export interface MessageTextOptions {
-  /** Read the text verbatim from this file instead of the argument. */
+  /** Read the text verbatim from this file (`-`: stdin) instead of the argument. */
   file?: string;
 }
 
-/** The thread, named once: `--workspace-id` or `--task-id`, exactly one, checked before any request. */
-function threadOf(options: MessageThreadOptions): { workspaceId: string } | { taskId: string } {
-  if ((options.workspaceId === undefined) === (options.taskId === undefined)) {
-    throw new CliError('INVALID_ARGS', 'Name one thread: --workspace-id <id|slug> for the workspace chat, or --task-id <id> for a task\'s thread.');
+/** The task a thread names: `--task`, or its older spelling `--task-id`; the two at once must agree. */
+function taskOf(options: MessageThreadOptions): string | undefined {
+  if (options.task !== undefined && options.taskId !== undefined && options.task !== options.taskId) {
+    throw new CliError('INVALID_ARGS', 'Give --task once: --task-id is its older spelling, and the two name different tasks.');
   }
-  return options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : { taskId: options.taskId! };
+  return options.task ?? options.taskId;
 }
 
-/** The text: the argument or `--file`, exactly one, checked before any request. A file is read verbatim. */
-function textOf(inline: string | undefined, options: MessageTextOptions): string {
-  if (inline !== undefined && options.file !== undefined) throw new CliError('INVALID_ARGS', 'Give the text or --file, not both.');
-  if (options.file === undefined) {
-    if (inline === undefined) throw new CliError('INVALID_ARGS', 'Give the message text, or --file with it.');
-    return inline;
+/** The thread, named once: `--workspace-id` or `--task`, exactly one, checked before any request. */
+function threadOf(options: MessageThreadOptions): { workspaceId: string } | { taskId: string } {
+  const task = taskOf(options);
+  if ((options.workspaceId === undefined) === (task === undefined)) {
+    throw new CliError('INVALID_ARGS', 'Name one thread: --workspace-id <id|slug> for the workspace chat, or --task <id> for a task\'s thread.');
   }
-  const absPath = path.resolve(options.file);
-  if (!fs.existsSync(absPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-  return fs.readFileSync(absPath, 'utf-8');
+  return options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : { taskId: task! };
+}
+
+/** The text: the argument or `--file` (a path, or `-` for stdin), exactly one, checked before any request. */
+function textOf(inline: string | undefined, options: MessageTextOptions): string {
+  const text = textFrom(inline, options.file, { inline: 'the text', file: '--file' });
+  if (text === undefined) throw new CliError('INVALID_ARGS', 'Give the message text, or --file with it.');
+  return text;
 }
 
 const messagePath = (id?: string) => (id ? `/v0/messages/${encodeURIComponent(id)}` : '/v0/messages');

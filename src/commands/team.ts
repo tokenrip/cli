@@ -38,8 +38,8 @@ export async function teamShow(slugOrId: string): Promise<void> {
 }
 
 /**
- * `rip team add <team> <member>` — an email address, an alias or an account id. Another account of
- * the caller's own person is added at once (`{ status: 'member' }`); anyone else gets an invite
+ * `rip team add <team> <member>` — an email address, an alias or an account id. Another account
+ * of the account's operator is added at once (`{ status: 'member' }`); anyone else gets an invite
  * (`{ status: 'invited', inviteUrl }`).
  */
 export async function teamAdd(slugOrId: string, member: string): Promise<void> {

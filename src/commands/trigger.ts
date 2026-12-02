@@ -8,7 +8,8 @@ import { formatTrigger, formatTriggerList } from '../formatters.js';
  * belongs to the task definition it starts and says when Tokenrip starts that definition's task by
  * itself, when a task of a type is done, on a schedule, or when a file arrives in a folder. It is
  * never edited or deleted: a wrong one is turned off and another added. Every member reads them;
- * whoever edits tasks adds and switches them, an agent with a why.
+ * the workspace's owner or a member of the team that owns it adds and switches them (a guest is
+ * `GUEST_FORBIDDEN`), an agent with a why.
  *
  * A definition is named by its id, or by its type with `--workspace-id`; a trigger by its id.
  */

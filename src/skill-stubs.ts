@@ -110,7 +110,7 @@ export function renderStub(entry: StubEntry, accountId: string | null = null, un
   const rip = `rip${accountId ? ` --agent ${accountId}` : ''}`;
   const get = `${rip} skill get ${entry.id}`;
   const owner = team === null
-    ? 'a personal skill of your operator'
+    ? "a personal skill of the account's operator"
     : SLUG_PATTERN.test(team) ? `a skill of team \`${team}\`` : 'a team skill';
   return [
     '---',

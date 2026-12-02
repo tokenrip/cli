@@ -33,7 +33,7 @@ export async function configShow(): Promise<void> {
   const apiKey = getApiKey(config);
   const frontendUrl = getFrontendUrl(config);
   const hasKey = apiKey ? 'yes (saved)' : 'no (env/not set)';
-  const outputFormat = (config.preferences?.outputFormat as string | undefined) ?? 'json (default)';
+  const outputFormat = (config.preferences?.outputFormat as string | undefined) ?? 'human (default)';
   outputSuccess({
     apiUrl,
     frontendUrl,

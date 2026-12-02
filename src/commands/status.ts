@@ -1,6 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { formatArtifactList } from '../formatters.js';
+import { resolveTeam } from '../teams.js';
 
 /**
  * `rip artifact list` over `GET /v0/artifacts/status`. `--importance` is sent as written: the server's
@@ -17,7 +18,7 @@ export async function status(options: { since?: string; limit?: string; type?: s
   if (options.type) params.type = options.type;
   if (options.folder) params.folder = options.folder;
   if (options.unfiled) params.unfiled = 'true';
-  if (options.team) params.team = options.team;
+  if (options.team) params.team = resolveTeam(options.team);
   if (options.workspaceId) params.workspaceId = options.workspaceId;
   if (options.importance !== undefined) params.importance = options.importance;
 

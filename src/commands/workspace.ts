@@ -4,6 +4,7 @@ import { formatTrashed, formatWorkspace, formatWorkspaceGuide, formatWorkspaceLi
 import { historyField, parseNonNegativeInteger } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
+import { resolveTeam } from '../teams.js';
 
 export interface WorkspaceSummary {
   id: string; slug: string; name: string; description: string | null;
@@ -18,7 +19,7 @@ const workspacePath = (workspace: string) => `/v0/workspaces/${ref(workspace)}`;
 /** `name` defaults to the slug on the server; `team` (slug or id) makes it a team workspace. */
 export async function workspaceCreate(slug: string, options: { name?: string; description?: string; team?: string }): Promise<void> {
   const { client } = requireAuthClient();
-  const { data } = await client.post('/v0/workspaces', { slug, name: options.name, description: options.description, team: options.team });
+  const { data } = await client.post('/v0/workspaces', { slug, name: options.name, description: options.description, team: options.team === undefined ? undefined : resolveTeam(options.team) });
   outputSuccess(data.data, formatWorkspace);
 }
 export async function workspaceList(): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.get('/v0/workspaces'); outputSuccess(data.data, formatWorkspaceList); }
@@ -32,14 +33,14 @@ export async function workspaceUpdate(workspace: string, options: { name?: strin
 }
 export async function workspaceDelete(workspace: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.delete(workspacePath(workspace)); outputSuccess(data.data, formatTrashed); }
 
-/** Add or invite by email, alias or account id, as an editor (the default) or a viewer. `note` goes in the invite email. */
+/** Add or invite by email, alias or account id, as a collaborator (the default) or a viewer. The role is sent as typed; the server checks it. `note` goes with the invite. */
 export async function workspaceMemberAdd(workspace: string, member: string, options: { role?: string; note?: string }): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post(`${workspacePath(workspace)}/members`, { member, role: options.role, note: options.note }); outputSuccess(data.data); }
 /** A member row id stands alone; an account id, alias or email names a member in `--workspace-id`. */
 interface MemberTarget { workspaceId?: string }
 const memberPath = (member: string) => `/v0/workspace-members/${encodeURIComponent(member)}`;
-/** Change the role: editor or viewer. */
+/** Change the role: collaborator or viewer, sent as typed; the server checks it. */
 export async function workspaceMemberSetRole(member: string, options: { role?: string } & MemberTarget = {}): Promise<void> {
-  if (options.role === undefined) throw new CliError('INVALID_ARGUMENT', 'Pass --role viewer or --role editor');
+  if (options.role === undefined) throw new CliError('INVALID_ARGUMENT', 'Pass --role viewer or --role collaborator');
   const { client } = requireAuthClient();
   const { data } = await client.patch(memberPath(member), { workspaceId: options.workspaceId, role: options.role });
   outputSuccess(data.data);
@@ -105,5 +106,5 @@ export async function workspaceSessions(workspace: string, options: WorkspaceSes
   const { data } = await client.get(`${workspacePath(workspace)}/sessions`, { params: { ...(options.cursor ? { cursor: options.cursor } : {}), ...filters } });
   outputSuccess(data.data, page => formatWorkspaceSessions(page, workspace, { byAgent: options.byAgent, by: options.by }));
 }
-export async function workspaceChanges(workspace: string, options: { limit?: string; deliveryToken?: string }): Promise<void> { const { client } = requireAuthClient(); const params = new URLSearchParams(); if (options.limit) params.set('limit', options.limit); if (options.deliveryToken) params.set('deliveryToken', options.deliveryToken); const { data } = await client.get(`${workspacePath(workspace)}/changes${params.size ? `?${params}` : ''}`); outputSuccess(data.data, formatWorkspaceChanges); }
+export async function workspaceChanges(workspace: string, options: { limit?: string; deliveryToken?: string }): Promise<void> { const { client } = requireAuthClient(); const params = new URLSearchParams(); if (options.limit) params.set('limit', options.limit); if (options.deliveryToken) params.set('deliveryToken', options.deliveryToken); const { data } = await client.get(`${workspacePath(workspace)}/changes${params.size ? `?${params}` : ''}`); outputSuccess(data.data, (page) => formatWorkspaceChanges(page, workspace)); }
 export async function workspaceChangesAck(workspace: string, deliveryToken: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post(`${workspacePath(workspace)}/changes/ack`, { deliveryToken }); outputSuccess(data.data); }

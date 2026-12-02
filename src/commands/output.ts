@@ -15,7 +15,8 @@ import { labelFlags } from './task.js';
  */
 
 export interface OutputRecordOptions {
-  workspaceId: string;
+  /** The workspace; without it the server's: the workspace of `task` or `file`, else the only one the caller adds tasks in. */
+  workspaceId?: string;
   kind: string;
   target?: string;
   ref?: string;
@@ -35,7 +36,8 @@ export interface OutputUpdateOptions {
 }
 
 export interface OutputListOptions {
-  workspaceId: string;
+  /** The workspace; without it the server's: the workspace of `task`, else the only one the caller reads. */
+  workspaceId?: string;
   /** `--by-agent`: the handle (`--agent` is the CLI's global identity switch). */
   byAgent?: string;
   kind?: string;
@@ -70,8 +72,8 @@ export function fileFlag(raw: string): { artifact: string; version?: number | st
 const outputPath = (id?: string) => (id ? `/v0/outputs/${encodeURIComponent(id)}` : '/v0/outputs');
 
 export async function outputRecord(options: OutputRecordOptions): Promise<void> {
-  const body: Record<string, unknown> = { workspaceId: options.workspaceId, kind: options.kind };
-  for (const field of ['target', 'ref', 'text', 'task', 'status', 'key'] as const) {
+  const body: Record<string, unknown> = { kind: options.kind };
+  for (const field of ['workspaceId', 'target', 'ref', 'text', 'task', 'status', 'key'] as const) {
     if (options[field] !== undefined) body[field] = options[field];
   }
   if (options.file !== undefined) body.file = fileFlag(options.file);
@@ -127,8 +129,8 @@ export async function outputMeasure(id: string, pairs: string[], options: Output
 }
 
 export async function outputList(options: OutputListOptions): Promise<void> {
-  const q = new URLSearchParams({ workspaceId: options.workspaceId });
-  for (const field of ['kind', 'task', 'status', 'since', 'until', 'limit', 'cursor'] as const) {
+  const q = new URLSearchParams();
+  for (const field of ['workspaceId', 'kind', 'task', 'status', 'since', 'until', 'limit', 'cursor'] as const) {
     if (options[field] !== undefined) q.set(field, options[field]!);
   }
   if (options.byAgent !== undefined) q.set('agent', options.byAgent);

@@ -3,6 +3,7 @@ import { outputSuccess } from '../output.js';
 import { formatArtifactCreated } from '../formatters.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
 import { CliError } from '../errors.js';
+import { resolveTeam } from '../teams.js';
 
 /**
  * `POST /v0/forks`: an independent copy of the artifact's current version, or (`--version-id`
@@ -29,7 +30,7 @@ export async function forkArtifact(
     : { id: parseArtifactId(identifier!) };
   if (options.title) body.title = options.title;
   if (options.folder) body.folder = options.folder;
-  if (options.team) body.team = options.team;
+  if (options.team) body.team = resolveTeam(options.team);
 
   const res = await client.post('/v0/forks', body);
   outputSuccess(res.data.data, formatArtifactCreated);

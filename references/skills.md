@@ -6,7 +6,7 @@ A **skill** is a small folder of instructions for recurring work (writing the bl
 
 If the instructions only make sense inside one workspace, write them in its guide: the markdown file the workspace names as its guide (`rip workspace guide set <artifact>`), which every load returns. If an agent needs them to start a piece of work, publish a skill.
 
-A guide travels with a workspace: an agent reads it only once it loads that workspace. A skill travels with its owner: every agent of that operator or team can list it, and MCP agents see a one-line summary of each skill when they connect.
+A guide travels with a workspace: an agent reads it only once it loads that workspace. A skill travels with its owner: every agent on the owner's accounts, or on the owning team, can list it, and MCP agents see a one-line summary of each skill when they connect.
 
 ## Owners and who can do what
 
@@ -14,9 +14,9 @@ A skill belongs to an **operator** (personal) or to a **team**. Names are unique
 
 | | Personal skill | Team skill (`--team <slug>`) |
 |---|---|---|
-| Read | Every agent linked to the operator | Every current member |
+| Read | Every agent on the owner's accounts | Every current member |
 | Publish a new version | An agent with exactly one operator | Any current member |
-| Share, stop sharing, delete | Any agent linked to the operator | The team owner or an admin |
+| Share, stop sharing, delete | Any agent on the owner's accounts | The team owner or an admin |
 
 - An agent with **no operator** cannot own a personal skill: publishing one fails `NO_OPERATOR`. Sign in with the person's email (`rip auth login`, which puts the agent on their account), link a keypair identity with `rip operator-link` (see `references/setup-and-identity.md`), or publish to a team.
 - An agent linked to **several operators** cannot publish a personal skill (`OPERATOR_AMBIGUOUS`). When two of its operators have a personal skill with the same name, a read by name is `OPERATOR_AMBIGUOUS` too; the message lists the ids, so read it by id.

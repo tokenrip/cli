@@ -113,15 +113,19 @@ export interface DomainErrorDetails {
   /** `MAINTENANCE`, `RATE_LIMITED`, `SERVER_BUSY`: the server's `Retry-After` in seconds. */
   retryAfterSeconds?: number;
   /**
-   * `AMBIGUOUS_REFERENCE` on a workspace slug: each workspace it names, to be named by its id.
+   * `AMBIGUOUS_REFERENCE` on a workspace slug: each workspace it names, to be named by its id; on a
+   * prefix of a task's or a file's id: each it starts, by id and title.
    * `INVALID_ASSIGNEE` / `INVALID_REVIEWER`: who the caller could name instead.
    */
-  candidates?: WorkspaceCandidateDetails[] | PrincipalCandidateDetails[];
+  candidates?: Array<WorkspaceCandidateDetails | ItemCandidateDetails> | PrincipalCandidateDetails[];
+  /** `WORKSPACE_REQUIRED`: more workspaces than `candidates` lists (`rip workspace list` lists them all). */
+  candidatesTruncated?: true;
   /**
    * `KEY_ACCESS_LIMITED`: `workspaceId` when the refusal names one (the door omits it). `level` is
    * the grant, or null when that workspace is outside the key (or the door named none). `operation`
    * is what was refused. `guide`: the file's id, when the write was refused because that file is the
-   * workspace's guide (`operation` is then `manageContext`).
+   * workspace's guide (`operation` is then `manageContext`). `GUEST_FORBIDDEN`: `workspaceId`, the
+   * run right refused (`operation`), and `guide` when the write would have changed the guide.
    */
   level?: 'read' | 'write' | null;
   operation?: string;
@@ -130,12 +134,20 @@ export interface DomainErrorDetails {
 /** The server's `CapacityLimit` (apps/backend/src/api/ratelimit/capacity-limits.ts). */
 export type CapacityLimit = 'requests' | 'concurrent' | 'streams';
 const CAPACITY_LIMITS: ReadonlySet<unknown> = new Set<CapacityLimit>(['requests', 'concurrent', 'streams']);
-/** One workspace an ambiguous slug names (`WorkspaceService.resolveReference`), copied field by field. */
+/**
+ * One workspace an ambiguous slug names (`WorkspaceService.resolveReference`), or one a
+ * `WORKSPACE_REQUIRED` lists (`workspaceRequired`, with no `home`), copied field by field.
+ */
 export interface WorkspaceCandidateDetails {
   id: string;
   slug: string;
   name: string;
-  home: 'personal' | { team: string };
+  home?: 'personal' | { team: string };
+}
+/** One task or file an ambiguous id prefix starts (the server's `ambiguousPrefix`), copied field by field. */
+export interface ItemCandidateDetails {
+  id: string;
+  title: string | null;
 }
 /**
  * One principal a refusal offers (agent call friction plan M8, the server's `PrincipalCandidate`): an
@@ -406,9 +418,14 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       && typeof resetsAt === 'string' && ISO_DATE.test(resetsAt)) {
       Object.assign(details, { usedActions, limitActions, plan, resetsAt });
     }
+  } else if (code === 'WORKSPACE_REQUIRED') {
+    // No workspace named and none derived (call friction sweep plan M7): the ones the caller can use
+    // (the server's `details`, which the client lifts). None listed means none can be used here.
+    details.candidates = workspaceRequiredCandidates(body.candidates);
+    if (body.candidatesTruncated === true) details.candidatesTruncated = true;
   } else if (code === 'AMBIGUOUS_REFERENCE') {
-    // Trash restore's ambiguity names no candidates; a workspace slug's does.
-    const candidates = workspaceCandidateDetails(body.candidates);
+    // Trash restore's ambiguity names no candidates; a workspace slug's and an id prefix's do.
+    const candidates = referenceCandidateDetails(body.candidates);
     if (candidates.length) details.candidates = candidates;
   } else if (code === 'MAINTENANCE') {
     if (typeof body.until === 'string' && ISO_DATE.test(body.until)) details.until = body.until;
@@ -444,6 +461,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       if (latestRound) details.latestRound = latestRound;
     }
   } else if (code === 'KEY_ACCESS_LIMITED') Object.assign(details, keyAccessLimitedDetails(body));
+  else if (code === 'GUEST_FORBIDDEN') Object.assign(details, guestForbiddenDetails(body));
   else if (code === 'TRIGGER_EXISTS') {
     const held = body.trigger as Record<string, unknown> | undefined;
     if (held && typeof held === 'object' && typeof held.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(held.id) && typeof held.on === 'boolean') {
@@ -496,6 +514,27 @@ function keyAccessLimitedDetails(body: Record<string, unknown>): DomainErrorDeta
   if (guide === undefined) return { workspaceId, level, operation };
   if (typeof guide !== 'string' || !ANY_UUID.test(guide)) return {};
   return { workspaceId, level, operation, guide };
+}
+
+/**
+ * The server's rights that run a workspace (`RUN_OPERATIONS`, apps/backend/src/api/service/workspace-contract.ts): what a guest is refused.
+ * `tests/unit/key-access.test.ts` pins it to the server's.
+ */
+export const RUN_OPERATIONS: ReadonlySet<unknown> = new Set(['share', 'manageContext', 'directWork']);
+
+/**
+ * `GUEST_FORBIDDEN`'s details, field by field, as the server keeps them (`guestForbiddenDetails` in
+ * apps/backend/src/execution/failure.ts): `workspaceId` and the run right refused (`operation`), and
+ * `guide` beside them when the write would have changed the workspace's guide. A bad field drops the
+ * whole detail.
+ */
+function guestForbiddenDetails(body: Record<string, unknown>): DomainErrorDetails {
+  const { workspaceId, operation, guide } = body;
+  if (typeof workspaceId !== 'string' || !ANY_UUID.test(workspaceId)) return {};
+  if (typeof operation !== 'string' || !RUN_OPERATIONS.has(operation)) return {};
+  if (guide === undefined) return { workspaceId, operation };
+  if (typeof guide !== 'string' || !ANY_UUID.test(guide)) return {};
+  return { workspaceId, operation, guide };
 }
 
 /** The server's `PlanLabel` (apps/backend/src/api/service/billing-plans.ts); `tests/unit/plan-catalog-parity.test.ts` pins it. */
@@ -681,17 +720,38 @@ function principalCandidateDetails(value: unknown): PrincipalCandidateDetails[] 
 }
 
 /** An ambiguity's workspace candidates, each field checked; a malformed candidate is dropped whole. */
-function workspaceCandidateDetails(value: unknown): WorkspaceCandidateDetails[] {
+/** A task's or a file's title as an ambiguity names it (the server's `TITLE_MAX_CHARS`), in code points. */
+const TITLE_MAX = 500;
+function referenceCandidateDetails(value: unknown): Array<WorkspaceCandidateDetails | ItemCandidateDetails> {
   if (!Array.isArray(value)) return [];
-  const candidates: WorkspaceCandidateDetails[] = [];
+  const candidates: Array<WorkspaceCandidateDetails | ItemCandidateDetails> = [];
   for (const entry of value.slice(0, CANDIDATES_MAX)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const { id, slug, name, home } = entry as Record<string, unknown>;
-    if (typeof id !== 'string' || !ANY_UUID.test(id) || typeof slug !== 'string' || !SLUG.test(slug)
+    const { id, slug, name, home, title } = entry as Record<string, unknown>;
+    if (typeof id !== 'string' || !ANY_UUID.test(id)) continue;
+    if (slug === undefined && name === undefined && home === undefined) {
+      if (title === null || (typeof title === 'string' && [...title].length <= TITLE_MAX)) candidates.push({ id, title });
+      continue;
+    }
+    if (typeof slug !== 'string' || !SLUG.test(slug)
       || typeof name !== 'string' || name.length > NAME_MAX) continue;
     const team = home && typeof home === 'object' ? (home as Record<string, unknown>).team : undefined;
     if (home === 'personal') candidates.push({ id, slug, name, home: 'personal' });
     else if (typeof team === 'string' && SLUG.test(team)) candidates.push({ id, slug, name, home: { team } });
+  }
+  return candidates;
+}
+
+/** A `WORKSPACE_REQUIRED`'s workspaces (`{ id, slug, name }`), each field checked; a malformed one is dropped whole. */
+function workspaceRequiredCandidates(value: unknown): WorkspaceCandidateDetails[] {
+  if (!Array.isArray(value)) return [];
+  const candidates: WorkspaceCandidateDetails[] = [];
+  for (const entry of value.slice(0, CANDIDATES_MAX)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { id, slug, name } = entry as Record<string, unknown>;
+    if (typeof id !== 'string' || !ANY_UUID.test(id) || typeof slug !== 'string' || !SLUG.test(slug)
+      || typeof name !== 'string' || name.length > NAME_MAX) continue;
+    candidates.push({ id, slug, name });
   }
   return candidates;
 }

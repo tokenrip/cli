@@ -2,7 +2,7 @@ import type { AxiosInstance } from 'axios';
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
-import { formatKeyCreated, formatKeyList, formatKeyRevoked, formatSignInCode, formatSignInLink } from '../formatters.js';
+import { formatKeyCreated, formatKeyList, formatKeyRenamed, formatKeyRevoked, formatSignInCode, formatSignInLink } from '../formatters.js';
 
 /**
  * `rip auth code` — issue a six-digit code tied to the person's email so their next agent can sign
@@ -38,7 +38,7 @@ export async function authLink(options: { to?: string }): Promise<void> {
 const LINK_REFUSALS = new Set(['NO_OPERATOR', 'OPERATOR_AMBIGUOUS', 'NOT_PRIMARY_ACCOUNT', 'RUN_KEY_FORBIDDEN']);
 
 /** A refused `rip auth link`: the plain address is the way. */
-export const LINK_REFUSED_HINT = 'Give the person the plain page address instead; they can sign in with their email.';
+export const LINK_REFUSED_HINT = 'No link was made. The plain page address opens the page once the person signs in with their email.';
 
 /** `rip auth keys` — every key on the account: agents, keys made for hosts, connector grants. */
 export async function authKeysList(): Promise<void> {
@@ -76,6 +76,16 @@ export async function authKeysCreate(options: { name?: string; workspace?: strin
   Object.assign(body, access);
   const { data } = await client.post('/v0/auth/keys', body);
   outputSuccess(data.data, formatKeyCreated);
+}
+
+/**
+ * `rip auth keys rename <id> <name>` — give a key on the account another name. The server trims it
+ * and refuses a name another live key holds, compared without case (`KEY_NAME_TAKEN`). No MCP twin.
+ */
+export async function authKeysRename(id: string, name: string): Promise<void> {
+  const { client } = requireAuthClient();
+  const { data } = await client.patch(`/v0/auth/keys/${encodeURIComponent(id)}`, { name });
+  outputSuccess(data.data, formatKeyRenamed);
 }
 
 /**

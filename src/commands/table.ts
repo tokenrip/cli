@@ -178,9 +178,10 @@ export async function tableRows(
   if (options.filter) {
     for (const f of options.filter) {
       // Split on the first '=' so an operator suffix in the key survives:
-      // `revenue[gte]=75` → `filters.revenue[gte]=75`.
+      // `revenue[gte]=75` → `filters.revenue[gte]=75`. Without a column before it the filter says nothing.
       const eq = f.indexOf('=');
-      if (eq > 0) params[`filters.${f.slice(0, eq)}`] = f.slice(eq + 1);
+      if (eq <= 0) throw new CliError('INVALID_ARGS', `--filter takes column=value (or column[op]=value, e.g. revenue[gte]=75); got "${f}".`);
+      params[`filters.${f.slice(0, eq)}`] = f.slice(eq + 1);
     }
   }
 

@@ -165,4 +165,4 @@ function parseOnOff(value: string): boolean {
 }
 
 /** A mailbox code refused for want of exactly one verified person: the person can set the mailbox instead. */
-export const MAILBOX_OPERATOR_HINT = "Ask your person to set this agent's mailbox from the dashboard's Agents page.";
+export const MAILBOX_OPERATOR_HINT = "A person signed in to this account's dashboard sets this agent's mailbox on the Agents page; NO_OPERATOR means no person is linked to this account: rip operator-link links one, and an email sign-in (rip auth login --email) gives this agent a key on the person's own account instead.";

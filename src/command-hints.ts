@@ -10,8 +10,9 @@ type ErrorOptions = Parameters<Command['error']>[1];
  * `commander.unknownCommand` code, which commander raises on the group the user reached. A group with
  * a default subcommand (`auth keys`, `notify`) never raises it: commander hands the unknown word to the
  * default as an argument, so that subcommand's `commander.excessArguments` gains the group's line too.
- * Only the message changes, so commander still writes and exits as before. Per-group `configureOutput`
- * cannot do this: commander shares one output configuration object across the whole tree.
+ * Only the message changes; the root's exit handler (`exitThroughEnvelope` in `cli.ts`) prints it through
+ * `outputError` and exits 1. Per-group `configureOutput` cannot do this: commander shares one output
+ * configuration object across the whole tree.
  */
 export function listCommandsOnUnknown(program: Command): void {
   for (const group of groups(program)) {
@@ -28,7 +29,9 @@ export function listCommandsOnUnknown(program: Command): void {
 /**
  * A renamed option stays unknown (no alias window: it is refused at once), and its refusal names the
  * replacement: commander's `error: unknown option '--skip'` gains `--skip is now rip task cancel <id> [--reason <text>].` on its
- * own line. Only the message changes, so commander still writes and exits as before.
+ * own line. Only the message changes; it prints through `outputError` like every option error. Two
+ * renames keep their old spelling as a hidden option instead (`--result-text`, `--task-id`: call
+ * friction sweep plan P7).
  */
 export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string, string>>): void {
   onUnknownOption(cmd, (option, message) => {
@@ -40,8 +43,8 @@ export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string
 /**
  * A renamed command stays unknown (no alias window), and its refusal names the replacement: commander's
  * `error: unknown command 'propose'` gains `propose is now submit.` on the line under it (above the group's
- * command list from `listCommandsOnUnknown`). Only the message changes, so commander still writes and
- * exits as before.
+ * command list from `listCommandsOnUnknown`). Only the message changes; it prints through `outputError`
+ * like every option error.
  */
 export function nameRenamedCommands(group: Command, renamed: Readonly<Record<string, string>>): void {
   const previous = group.error;

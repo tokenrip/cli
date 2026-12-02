@@ -1,4 +1,4 @@
-import { CliError, toCliError, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { CliError, toCliError, type ItemCandidateDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
 import { formatReadable, principalWho, taskAnswerLines, taskHolderLine, verdictWords, type Formatter } from './formatters.js';
 
 let forceJson = false;
@@ -86,8 +86,8 @@ export function outputError(err: CliError): never {
         console.error(`Limit: ${details.limit} ${err.code === 'TOO_MANY_ROWS' ? 'rows' : 'bytes of row values'} per call (sent ${details.actual})`);
       }
       if (err.code === 'CONFLICT') console.error('Read the current resource and reconcile your changes before another write.');
-      // The server's message names the read that supplies the token; the line adds only the field.
-      if (err.code === 'PRECONDITION_REQUIRED' && details.field) console.error(`Required field: ${details.field}.`);
+      // The server's message names the read that supplies the token; the line adds the field and its flag.
+      if (err.code === 'PRECONDITION_REQUIRED' && details.field) console.error(`Required field: ${details.field} (${flagOf(details.field)}).`);
       // Any refusal naming its input (self-describing responses M2); a precondition and a scope keep their own line.
       if (details.field && !requiredField(err.code, details.field)) console.error(`Field: ${details.field}${details.path ? ` (${details.path})` : ''}`);
       if (details.available) console.error(`${availableLabel(err.code, details.field)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? (details.field === 'thenStart' ? ' (more: rip definition list --workspace-id <ws>)' : " (more in the table's schema)") : ''}`);
@@ -125,10 +125,20 @@ export function outputError(err: CliError): never {
         const named = (details.candidates ?? []) as PrincipalCandidateDetails[];
         if (named.length) console.error(`Candidates: ${named.map(principalCandidateWords).join(', ')}`);
       } else {
-        for (const candidate of (details.candidates ?? []) as WorkspaceCandidateDetails[]) {
+        for (const candidate of (details.candidates ?? []) as Array<WorkspaceCandidateDetails | ItemCandidateDetails>) {
+          if (!('slug' in candidate)) {
+            console.error(`Candidate: ${candidate.id}  ${candidate.title ?? '(untitled)'}`);
+            continue;
+          }
+          // An ambiguous slug's workspaces say whose each is; a WORKSPACE_REQUIRED's give the slug to send.
+          if (!candidate.home) {
+            console.error(`Candidate: ${candidate.id}  ${candidate.slug}  ${candidate.name}`);
+            continue;
+          }
           const home = candidate.home === 'personal' ? 'personal' : `team ${candidate.home.team}`;
           console.error(`Candidate: ${candidate.id}  ${home}  ${candidate.name}`);
         }
+        if (details.candidatesTruncated) console.error('More workspaces than listed: rip workspace list');
       }
     }
   }
@@ -139,6 +149,11 @@ export function outputError(err: CliError): never {
   if (hint) console.error(`Hint: ${hint}`);
 
   process.exit(1);
+}
+
+/** The flag that sends a contract field: its name in kebab case (`expectedRevision` → `--expected-revision`), as every command spells it. */
+function flagOf(field: string): string {
+  return `--${field.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`;
 }
 
 /** One principal a refusal offers, as the value to send: `agent:<handle> (name)`, `me (name)`, `@alias` or the account id. */
@@ -152,7 +167,7 @@ function principalCandidateWords(candidate: PrincipalCandidateDetails): string {
  * A guest's `ACTIONS_LIMIT_REACHED` carries no numbers, so it is told apart by their absence. It names
  * no command: `rip actions` reads the caller's own account, not the owner's whose month ran out.
  */
-export const ACTIONS_GUEST_HINT = 'Nothing was changed. Reading still works. Tell your person.';
+export const ACTIONS_GUEST_HINT = 'Nothing was changed. Reading still works.';
 
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
@@ -179,6 +194,7 @@ export const ERROR_HINTS: Record<string, string> = {
   IDENTITY_NOT_FOUND: 'Run `rip account list` to see available agents.',
   AMBIGUOUS_IDENTITY: 'Run as `rip --agent <your name> …` (`rip account list` shows the names), or make one the default for plain `rip`: `rip account use <name>`. Old skill stubs that pin `--agent <account id>`: run `rip --agent <your name> skill install --target claude|agents` for each folder that has them (`~/.claude/skills`, `~/.agents/skills`).',
   NAME_TAKEN: 'Each agent on this computer needs its own name: pick another (`rip account list` shows the names in use).',
+  KEY_NAME_TAKEN: "A key's name is unique among the account's live keys, compared without case; `rip auth keys` lists the names in use.",
   ENV_KEY_ADD: 'Unset TOKENRIP_API_KEY to add a sign-in beside a stored one; a key for a host\'s vault is `rip auth keys create --name <name>`.',
   LAST_IDENTITY: 'Sign in to another account first with `rip auth login --email <your email>`.',
   NETWORK_ERROR: 'Check your connection. Run `rip config show` to verify the API URL.',
@@ -189,54 +205,57 @@ export const ERROR_HINTS: Record<string, string> = {
   INVALID_DURATION: 'Use formats like 30m, 1h, or 7d.',
   INVALID_REF: 'Use a full URL or an artifact UUID.',
   AUTH_FAILED: 'Could not create API key. Is the server running?',
-  INVALID_CODE: 'Codes last 10 minutes and work once. Request a new one: `rip auth login --email <your email>`, or ask a connected agent to run `rip auth code`.',
+  INVALID_CODE: 'Codes last 10 minutes and work once. A new one comes from `rip auth login --email <your email>`, or from a connected agent\'s `rip auth code`.',
   CODE_RECENTLY_SENT: 'A code was sent less than a minute ago. Check the inbox (and the spam folder) before asking again.',
   SIGN_IN_LOCKED: 'Too many wrong codes for this email. Wait until the time in the message, then request a new code.',
   NO_LOCAL_KEYPAIR: 'Email sign-in needs no keypair. To use this account elsewhere, sign in there or connect it with `rip auth code`.',
   RUN_KEY_EXPIRED: 'Get a new code from your key sign-in page and sign in again.',
-  RUN_KEY_FORBIDDEN: 'Run keys cannot manage keys; ask the person to use the Agents page.',
-  KEY_ACCESS_LIMITED: "Ask your person to change this agent's access on the Agents page; retrying will not help.",
-  NO_OPERATOR: 'This account is not linked to a verified person. Sign in by email instead (`rip auth login --email <your email>`), or link this agent with `rip operator-link`.',
+  RUN_KEY_FORBIDDEN: 'A run key cannot manage keys; a lasting key with full access can, and so can the Agents page.',
+  KEY_ACCESS_LIMITED: "The account's operator changes this agent's access on the Agents page; until then the same command is refused the same way.",
+  GUEST_FORBIDDEN: "You are a guest in this workspace: only its owner, or a member of the team that owns it, can do this, so the same command is refused the same way.",
+  NO_OPERATOR: 'This account is not linked to a verified person. `rip operator-link` links one to it; an email sign-in (`rip auth login --email <address>`) gives this agent a key on that person\'s own account instead.',
   INVALID_AGENT_ID: 'Agent IDs start with rip1. Example: rip1x9a2f...',
   INVALID_OUTPUT_FORMAT: 'Valid values are "json" and "human".',
   DELETED: 'The item is in the trash. If you deleted it (or may delete it), bring it back with `rip trash restore <id>`; `rip trash list` shows the entry.',
   WORKSPACE_DELETED: 'The workspace is in the trash. A workspace admin can bring it back, with everything in it, using `rip trash restore <workspace-id>`.',
-  WHY_REQUIRED: 'Add --why "<what the person is trying to accomplish>" or set TOKENRIP_WHY. If your rip has no --why flag, run `rip self-update`.',
-  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). If it is your submission, stop here: an approved round finishes the task (`rip task show <id>` says how it was decided); a sent-back one comes back to you, and `rip workspace load` lists it under Waiting on you: change it as the comment says and submit again; a cancelled one is over. To withdraw your own submission, `rip task stop <id>` (back to To do) or `rip task cancel <id>`. If it is someone else\'s, leave it to its reviewer.',
+  WHY_REQUIRED: 'Add --why "<the goal this change serves>" or set TOKENRIP_WHY. If your rip has no --why flag, run `rip self-update`.',
+  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). On your own submission, an approved round finishes the task (`rip task show <id>` says how it was decided); a sent-back one comes back to you with its comment, and `rip workspace load` lists it under Waiting on you; a cancelled one is over. `rip task stop <id>` withdraws your own submission (back to To do), and `rip task cancel <id>` cancels the task. Someone else\'s is decided by its reviewer.',
   TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. `rip task show <id>` shows where it stands.',
-  REVIEW_NOT_YOURS: 'Decide only reviews addressed to you: `rip task list --workspace-id <ws> --reviewer me`. A person decides theirs in the dashboard; never decide your own submission.',
+  REVIEW_NOT_YOURS: 'An agent decides only a review addressed to it, never its own submission: `rip task list --workspace-id <ws> --reviewer me` lists the reviews addressed to this agent. A person decides reviews in the dashboard.',
   INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`). Reason says why this one was refused; Candidates lists whom you can name.',
-  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. When submitting, omit --reviewer to ask your own person, or name the reviewer the task already has.',
-  TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace. Wait for decisions, or withdraw some with `rip task stop <id>`, before submitting more.',
-  TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds. Finish it as it stands, or create a new task for the rest.',
-  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result-text "…"`; a failed task waits on a person, who retries or cancels it.',
-  TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong; tell your person if they have not seen it.',
-  OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, so do not send again. If its claim is stuck, settle it with `rip output update <id> --status sent|failed`.',
+  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its type\'s task definition names, else to the account\'s operator.',
+  TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
+  TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
+  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it.',
+  TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong.',
+  OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, and the key stays held while it is. A stuck claim is settled with `rip output update <id> --status sent|failed`; another key records a new output.',
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
   OUTPUT_NOT_SENT: 'Nothing was recorded: only a sent output takes outcomes. A claim (sending) is settled first, `rip output update <id> --status sent` once it went out; a failed one did not go out.',
-  OUTCOMES_FULL: 'Nothing was recorded: an output holds at most 50 outcomes. Record points worth comparing (likes.7d, likes.28d), not a daily series; keep a series in a table.',
-  CORRECTIONS_FULL: 'Nothing was recorded. Make room on the definition first: accept the updated instructions that may wait on its page, include some in new instructions (`rip definition update <definition> --instructions-file <file> --includes <id> --expected-revision <n> --why "…"`), or retire one (`rip correction retire <id> --why "…"`); `rip correction list <definition>` lists those in force. Then add this again. On a decision (`rip task decide --correction`) nothing was decided: send the decision again without --correction.',
+  OUTCOMES_FULL: 'Nothing was recorded: an output holds at most 50 outcomes. An outcome is one point, its window in its metric\'s name (likes.7d, likes.28d); a table holds a series.',
+  CORRECTIONS_FULL: 'Nothing was recorded. Room comes from updated instructions that may wait on the definition\'s page, which a person accepts there, from including some in new instructions (`rip definition update <definition> --instructions-file <file> --includes <id> --expected-revision <n> --why "…"`), or from retiring one (`rip correction retire <id> --why "…"`); `rip correction list <definition>` lists those in force; then this can be added again. On a decision (`rip task decide --correction`) nothing was decided: send the decision again without --correction.',
   CORRECTION_NOT_FOUND: 'No correction you can read has that id: `rip correction list <definition>` lists them by id (`--retired` the retired ones).',
   CORRECTION_NOT_IN_FORCE: 'Nothing was saved. `rip definition show <definition>` lists the corrections in force: name with --includes only those the new text works in.',
   NO_LIVE_DEFINITION: 'Nothing was decided. Send the decision again without --correction. To keep the point for every task of a type, define the type first (`rip definition create <type> --workspace-id <ws>`), then `rip correction add`.',
-  DEFINITION_ARCHIVED: 'Nothing was recorded. Restore the definition first (`rip definition update <definition> --restore --expected-revision <n> --why "…"`), or record it on a live one; on a decision, send it again without --correction.',
-  DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws> --expected-revision <n>` (`--restore` brings back an archived one; `rip definition list --workspace-id <ws> --archived` lists them).',
+  DEFINITION_ARCHIVED: 'Nothing was recorded. Restore the definition first (`rip definition update <definition> --restore --why "…"`; no revision needed), or record it on a live one; on a decision, send it again without --correction.',
+  DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws>` (`--expected-revision <n>` to replace its purpose or instructions; `--restore` brings back an archived one, no revision needed; `rip definition list --workspace-id <ws> --archived` lists them).',
   TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger is never edited; turn it on or off with `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
   TRIGGER_NOT_FOUND: 'No trigger you can read has that id: `rip trigger list --workspace-id <ws>` lists them.',
   DEFINITION_NOT_FOUND: 'No task definition you can read matches: name it by its id, or by its type with --workspace-id. `rip definition list --workspace-id <ws>` lists them.',
-  REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed definition. Give your person the page in the message.',
-  REVIEW_REQUIRED: 'This task\'s type is reviewed (its task definition requires it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who: your own person; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report of this type is refused too: submit it, or report it without --type.',
+  REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed definition; the message names the page where they do it.',
+  REVIEW_REQUIRED: 'This task\'s type is reviewed (its task definition requires it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report of this type is refused too: submit it, or report it without --type.',
   VERSION_IN_USE: "A task's review round uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round.",
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',
   AMBIGUOUS_REFERENCE: 'Name it by its id.',
+  PRECONDITION_REQUIRED: 'Required field names the input and, in brackets, the flag that sends it; the read the message names returns its current value.',
+  WORKSPACE_REQUIRED: 'No workspace was named, and none could be taken as the only one: --workspace-id takes the id or slug of a Candidate line (rip workspace list lists every workspace), or name a task whose workspace is meant (--parent-id on the task commands, --task on the output commands). No Candidate line: no workspace lets this key do this.',
   MAINTENANCE: 'Tokenrip is paused for maintenance. Nothing was changed. Run the command again after the time in the message.',
-  RATE_LIMITED: 'That request changed nothing. Wait (see Retry after, when shown), then run the command again. If this comes from a loop, slow it down.',
-  SERVER_BUSY: 'Tokenrip is busy. That request changed nothing. Wait a few seconds, then run the command again. If this comes from a loop, slow it down.',
-  WORKSPACE_LIMIT_REACHED: 'A team-owned workspace needs a paid plan: tell your person. Otherwise the owner is at its maximum: delete a workspace to make room.',
-  TEAM_HAS_PLAN: "Cancel the team's plan in Billing first.",
-  STORAGE_LIMIT_REACHED: 'Nothing was stored. Tell your person, and do not delete anything on your own. Whoever pays (your account, your team, or the workspace\'s owner) can free space (`rip storage` shows what your account or team holds; deleted files count until their trash is emptied, `rip trash purge --all`, with `--team <slug>` for a team\'s or `--workspace-id <id>` for files deleted inside a workspace; `rip artifact prune-versions <id>` clears old versions) or move growing records into a table.',
-  ACTIONS_LIMIT_REACHED: 'Nothing was changed. Reading still works. Tell your person: `rip actions` shows your account\'s count and reset, with `--team <slug>` for a team\'s.',
+  RATE_LIMITED: 'That request changed nothing. Wait (see Retry after, when shown), then run the command again.',
+  SERVER_BUSY: 'Tokenrip is busy. That request changed nothing. Wait a few seconds, then run the command again.',
+  WORKSPACE_LIMIT_REACHED: 'A team-owned workspace needs the team on a paid plan. Otherwise the owner is at its maximum, and deleting a workspace makes room.',
+  TEAM_HAS_PLAN: "The team's owner or an admin cancels its plan in Billing, in the dashboard; a cancelled plan counts until its period ends.",
+  STORAGE_LIMIT_REACHED: 'Nothing was stored. Tokenrip deletes nothing to make room. Space comes back to whoever pays (your account, your team, or the workspace\'s owner) when files are deleted and the trash emptied, or history pruned: `rip storage` shows what your account or team holds; deleted files count until their trash is emptied (`rip trash purge --all`, with `--team <slug>` for a team\'s or `--workspace-id <id>` for files deleted inside a workspace); `rip artifact prune-versions <id>` clears old versions. A file whose history keeps versions stores each one whole.',
+  ACTIONS_LIMIT_REACHED: 'Nothing was changed. Reading still works. `rip actions` shows your account\'s count and reset, with `--team <slug>` for a team\'s.',
   MAILBOX_CODE_INVALID: 'Use the six-digit code from the latest confirmation email: `rip notify mailbox --code <code>`. Five wrong codes end it; then set the address again.',
   MAILBOX_CODE_EXPIRED: 'The code lasted 30 minutes or five tries. Set the address again for a new one: `rip notify mailbox <address>`.',
   MAILBOX_NOT_PENDING: 'No code is waiting. Set the address first (`rip notify mailbox <address>`), then confirm with the emailed code; `rip notify` shows the mailbox.',

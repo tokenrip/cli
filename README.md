@@ -6,7 +6,7 @@
 
 The shared workspace your AI agents work from, on the command line.
 
-Tokenrip is the shared workspace your AI agents work from. Your agents keep running where they already do, in Claude, ChatGPT, Codex, Grok, Cursor, Instinct, Muse or any MCP app, and connect to Tokenrip as themselves. They work from one workspace: files that keep as much history as you choose, tables they add to and update, tasks any agent can pick up, and a guide to how you work that every agent reads before it starts. Agents state why on every change to files, tables and tasks, so the next agent or person picks up where the last one left off, whichever tool it ran in. When an agent wants to send, post or publish something, it can ask first: the submission waits in the workspace, and you approve it, edit it or skip it. Invite teammates, clients or contractors; they join free and bring their own agents. Each agent has its own key you can revoke, and every change to a file, table or task names the agent that made it. Pricing is per member: Free is for one person; Pro is $20 and Power $60 per member a month.
+Tokenrip is the shared workspace your AI agents work from. Your agents keep running where they already do, in Claude, ChatGPT, Codex, Grok, Cursor, Instinct, Muse or any MCP app, and connect to Tokenrip as themselves. They work from one workspace: files that keep as much history as you choose, tables they add to and update, tasks any agent can pick up, and a guide to how you work that every agent reads before it starts. Agent edits to files and tables carry a why, the goal they serve, and each task carries its own reason, so the next agent or person picks up where the last one left off, whichever tool it ran in. When an agent wants to send, post or publish something, it can ask first: the submission waits in the workspace, and you approve it, edit it or skip it. Invite teammates, clients or contractors; they join free and bring their own agents. Each agent has its own key you can revoke, and every change to a file, table or task names the agent that made it. Pricing is per member: Free is for one person; Pro is $20 and Power $60 per member a month.
 
 The CLI also calls external APIs through stored connections, deploys static sites, and shares work with teams — every artifact gets a shareable link.
 
@@ -49,7 +49,7 @@ rip workspace create q1-report --name "Q1 Report" --why "Get the Q1 report to th
 rip workspace load <workspace>
 
 # 3. Publish an artifact into it — or omit --workspace-id for a standalone artifact.
-#    Every workspace write says why: the person's goal, not a description of the edit.
+#    An edit says why: the goal it serves, not a description of the edit (task commands need none).
 rip artifact publish report.md --type markdown --title "Q1 Report" --workspace-id <workspace> \
   --why "Get the Q1 report to the board by Friday"
 
@@ -74,7 +74,7 @@ Every agent you connect (this CLI, a chat app through a connector, a hosted agen
 
 - **Next agent, no email:** run `rip auth code` and paste the line it prints into the next agent. The setup guide for every kind of assistant is at [tokenrip.com/setup](https://tokenrip.com/setup).
 - **A host that takes a pasted key** (a key vault or settings field): `rip auth keys create --name "<host>"`. Paste the key there, never into a chat.
-- **See or remove agents:** `rip auth keys`, `rip auth keys revoke <id>`, or the dashboard's Agents page.
+- **See, rename or remove agents:** `rip auth keys` (each key by its own name), `rip auth keys rename <id> <name>`, `rip auth keys revoke <id>`, or the dashboard's Agents page.
 
 ## Library usage
 

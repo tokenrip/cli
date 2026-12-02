@@ -10,8 +10,9 @@ import { parseRevision } from '../input.js';
  * `rip definition create|update|show|versions|list` over `/v0/definitions` (task definitions plan
  * M2): a task definition says, for one task type in a workspace, what it is for, how it is done
  * (instructions saved whole as numbered versions), who does it and whether a person reviews it.
- * Every member reads them; whoever edits tasks writes them; turning review off is a workspace
- * admin's, in their own browser (`REVIEW_OFF_FORBIDDEN` names the page).
+ * Every member reads them; the workspace's owner or a member of the team that owns it writes them (a
+ * guest is `GUEST_FORBIDDEN`); turning review off is a workspace admin's, in their own browser
+ * (`REVIEW_OFF_FORBIDDEN` names the page).
  *
  * A definition is named by its id, or by its type with `--workspace-id`. `show` prints its corrections
  * in force and a fold that waits, and with `--numbers` its last eight weeks; `update --includes <id>` folds
@@ -34,7 +35,8 @@ export interface DefinitionCreateOptions extends DefinitionFields {
 
 export interface DefinitionUpdateOptions extends DefinitionFields {
   workspaceId?: string;
-  expectedRevision: string;
+  /** Needed to replace the purpose or the instructions; the server says so when it is missing. */
+  expectedRevision?: string;
   archive?: boolean;
   restore?: boolean;
   /** `--includes <id>`, repeatable: the corrections in force the new instructions work in, retired into the new version (corrections and outcomes plan M12); sent as `includesCorrections`. */
@@ -118,7 +120,7 @@ export async function definitionUpdate(definition: string, options: DefinitionUp
   if (options.archive && options.restore) throw invalid('Give --archive or --restore, not both.');
   const body: Record<string, unknown> = {
     ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
-    expectedRevision: parseRevision(options.expectedRevision, 'rip definition show <definition>'),
+    ...(options.expectedRevision !== undefined ? { expectedRevision: parseRevision(options.expectedRevision, 'rip definition show <definition>') } : {}),
     ...fieldsOf(options),
   };
   if (options.archive) body.archived = true;

@@ -477,7 +477,7 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
         throw new CliError(errorCode, message, safeDetails);
       }
       if (error.response?.status === 413) {
-        throw new CliError('PAYLOAD_TOO_LARGE', `Payload too large — the server rejected the request body. Use \`rip artifact upload\` for large files, or ask your server admin to increase \`client_max_body_size\`.`);
+        throw new CliError('PAYLOAD_TOO_LARGE', `Payload too large — the server rejected the request body. Use \`rip artifact upload\` for large files, or the server's admin can raise \`client_max_body_size\`.`);
       }
       throw transportError(error, error.config ? observations.get(error.config) : undefined);
     },
