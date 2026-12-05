@@ -11,7 +11,6 @@ import { append } from './commands/append.js';
 import { deleteVersion } from './commands/delete-version.js';
 import { pruneVersions } from './commands/prune-versions.js';
 import { artifactGet } from './commands/artifact-get.js';
-import { bundleDeploy, bundleList, bundleGet, bundleVersions, bundleRollback, bundleOpen, bundleDelete } from './commands/bundle.js';
 import { artifactDownload } from './commands/artifact-download.js';
 import { artifactCat } from './commands/artifact-cat.js';
 import { artifactVersions } from './commands/artifact-versions.js';
@@ -24,7 +23,7 @@ import { runMigrations } from './migrations.js';
 import { checkForUpdate } from './update-check.js';
 import { CLI_VERSION } from './version.js';
 import { setRequestWhy } from './client.js';
-import { listCommandsOnUnknown, nameRemovedOptions, nameRenamedCommands, nameRenamedOptions } from './command-hints.js';
+import { listCommandsOnUnknown, nameRemovedCommands, nameRemovedOptions, nameRenamedCommands, nameRenamedOptions } from './command-hints.js';
 
 const WHY_SENTENCE = 'One sentence: the goal this change serves — not a description of this edit.';
 
@@ -727,89 +726,10 @@ EXAMPLES:
     await tableDelete(rowIds, options);
   }));
 
-// ── bundle commands (multi-file static-site deployment) ──────────────
-//
-// A bundle is a versioned tree of files. `rip deploy <dir>` zips a directory
-// and uploads it as one bundle; the live site is served at
-// `https://bundles.tokenrip.com/<id>/`. `rip bundle …` manages the lifecycle.
-const deployOptions = (cmd: import('commander').Command) =>
-  cmd
-    .option('--title <title>', 'Display title of a new bundle (default: directory name)')
-    .option('--slug <slug>', 'Human-readable slug of a new bundle')
-    .option('--description <text>', 'Optional description')
-    .option('--bundle <bundle>', 'Deploy a new version of an existing bundle (takes --description, --entrypoint and --spa, not --title, --slug or --visibility)')
-    .option('--visibility <v>', 'private | link | public, for a new bundle (default: link)')
-    .option('--entrypoint <file>', 'Default file to serve (default: index.html)')
-    .option('--spa', 'SPA fallback — serve the entrypoint for unknown paths')
-    .option('--dry-run', 'Zip and inspect locally without uploading')
-    .allowExcessArguments(false);
-
-const runDeploy = (dir: string, options: Record<string, unknown>) => bundleDeploy(dir, options);
-
-// Top-level convenience: `rip deploy <dir>`
-deployOptions(
-  program
-    .command('deploy')
-    .argument('<dir>', 'Directory to deploy as a static-site bundle')
-    .description('Deploy a directory as a multi-file static site bundle')
-    .addHelpText('after', `
-EXAMPLES:
-  $ rip deploy ./site --title "Intro to Agents" --slug intro-course
-  $ rip deploy ./dist --spa
-  $ rip deploy ./site --bundle intro-course   # publish a new version
-`),
-).action(wrapCommand(runDeploy));
-
-const bundle = program
-  .command('bundle')
-  .description('Deploy and manage multi-file static site bundles');
-
-deployOptions(bundle.command('deploy').argument('<dir>', 'Directory to deploy').description('Deploy a directory as a bundle')).action(
-  wrapCommand(runDeploy),
-);
-
-bundle
-  .command('list')
-  .description('List your bundles')
-  .allowExcessArguments(false)
-  .action(wrapCommand(bundleList));
-
-bundle
-  .command('get')
-  .argument('<bundle>', 'The bundle: its id or your slug for it')
-  .description('Show a bundle: metadata, live URL, and file manifest')
-  .allowExcessArguments(false)
-  .action(wrapCommand(bundleGet));
-
-bundle
-  .command('versions')
-  .argument('<bundle>', 'The bundle: its id or your slug for it')
-  .description('List a bundle\'s versions, newest first')
-  .allowExcessArguments(false)
-  .action(wrapCommand(bundleVersions));
-
-bundle
-  .command('rollback')
-  .argument('<bundle>', 'The bundle: its id or your slug for it')
-  .argument('<version>', 'Version number to roll back to')
-  .description('Flip the live site back to an earlier version')
-  .allowExcessArguments(false)
-  .action(wrapCommand(bundleRollback));
-
-bundle
-  .command('open')
-  .argument('<bundle>', 'The bundle: its id or your slug for it')
-  .option('--browser', 'Launch the live URL in the OS default browser (best-effort)')
-  .description('Print (or open) the bundle\'s live URL')
-  .allowExcessArguments(false)
-  .action(wrapCommand(bundleOpen));
-
-bundle
-  .command('delete')
-  .argument('<bundle>', 'The bundle: its id or your slug for it')
-  .description('Move a bundle to the trash for 30 days (restore with rip trash restore <id>)')
-  .allowExcessArguments(false)
-  .action(wrapCommand((bundleRef: string) => bundleDelete(bundleRef)));
+// Bundles were retired (retire bundles plan M3): `rip deploy` and `rip bundle …` are unknown commands whose
+// refusal adds the server's `BUNDLE_RETIRED_MESSAGE` word for word. Temporary: it goes with the backend's bundle
+// refusals when the window `removed-surface-refusals` closes (tests/one-off/removed-surface-window.test.ts).
+nameRemovedCommands(program, ['deploy', 'bundle'], 'Bundles were retired on 2026-12-05. Put a single HTML page in an artifact instead.');
 
 // ── auth commands ───────────────────────────────────────────────────
 const auth = program.command('auth').description('Sign in, connect another agent, and manage keys');
@@ -2127,7 +2047,7 @@ function withThenStart(cmd: Command, withDefault = false): Command {
   cmd.on('option:no-then-start', () => {
     if (Array.isArray(cmd.getOptionValue('thenStart'))) cmd.error(`error: ${THEN_START_BOTH}`, { code: 'tokenrip.thenStartConflict', exitCode: 1 });
   });
-  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), type:<type> (a type with a task definition here: its doer does it), or JSON {"type":"…","assignee":"…","title":"…"}. Replaces the whole list',
+  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), type:<type> (a type with a task definition here: its doer does it), or JSON {"type":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list',
     (value: string, previous: string[] | false | undefined) => {
       if (previous === false) throw new InvalidArgumentError(THEN_START_BOTH);
       return (Array.isArray(previous) ? previous : []).concat(value);
@@ -2139,6 +2059,13 @@ function withThenStart(cmd: Command, withDefault = false): Command {
   return cmd;
 }
 
+// Task scheduling plan M8: a task's time, as the task contract takes it (`scheduledFor`, `delay`).
+const SCHEDULED_FOR_HELP_ADD = 'File it Scheduled for this time, after now: an ISO 8601 date and time with an offset (2026-12-07T07:00:00-05:00, or ending in Z), or a clock time with none (2026-12-07T07:00), read in your account\'s time zone. Nobody is handed it before then; then it becomes To do and its doer is told';
+const DELAY_HELP_ADD = 'File it Scheduled for this long from now: a whole number and m, h, d or w (30m, 12h, 3d, 2w; 1d is 24 hours). With --scheduled-for too, the server refuses both';
+const SCHEDULED_FOR_HELP_UPDATE = 'Set or move its time (the forms --scheduled-for takes on task add): a To do or Scheduled task becomes Scheduled for it; a task in another status is refused with its status\'s code';
+const DELAY_HELP_UPDATE = 'Set or move its time to this long from now (30m, 12h, 3d, 2w), on the tasks --scheduled-for takes';
+const TRIGGER_DELAY_HELP = 'With --when-done or --when-file-added: each task it starts waits this long, Scheduled, before it is To do (30m, 12h, 3d, 2w: a whole number and m, h, d or w). A schedule takes none';
+
 const task = program
   .command('task')
   .description('Work in a workspace: submit before acting outside it, report what you did, decide reviews addressed to you, and start and complete tasks');
@@ -2147,7 +2074,7 @@ task
   .command('list')
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace whose tasks to list. Without it (and without --parent-id), the only workspace you can read')
   .option('--parent-id <id>', "Only this task's children; its workspace is the list's")
-  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed or 'all' (default todo,doing)")
+  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled or 'all' (default todo,doing, which leaves scheduled tasks out; scheduled alone lists them soonest first)")
   .option('--type <type>', 'Only tasks of this type (a free tag: what kind of work it is)')
   .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink)
   .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent')
@@ -2211,14 +2138,19 @@ withThenStart(withOptionalWhy(task
   .option('--position <top|bottom>', 'Move it to the front (top) or the back (bottom) of the queue')
   .option('--before <id>', 'Move it just before this task in the queue')
   .option('--after <id>', 'Move it just after this task in the queue')
+  .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_UPDATE)
+  .option('--no-scheduled-for', 'Clear its time: a Scheduled task becomes To do now')
+  .option('--delay <length>', DELAY_HELP_UPDATE)
   .allowExcessArguments(false)
-  .description('Update task metadata, tags and the files and links it uses, or move it in the queue (one of --position, --before, --after). A move alone changes no revision')
+  .description('Update task metadata, tags and the files and links it uses, move it in the queue (one of --position, --before, --after), or set, move or clear its time. A move alone changes no revision; a time needs no --expected-revision')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task update 7a1c2d1e-... --expected-revision 3 --title "Draft the launch post"
   $ rip task update 7a1c2d1e-... --position top                 # first in the queue
   $ rip task update 7a1c2d1e-... --after 9b1d0e2a-...
   $ rip task update 7a1c2d1e-... --expected-revision 3 --then-start type:publish   # when it is done, a publish task starts
+  $ rip task update 7a1c2d1e-... --delay 2d                     # Scheduled: To do in 2 days
+  $ rip task update 7a1c2d1e-... --no-scheduled-for             # To do now
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskUpdate } = await import('./commands/task.js');
@@ -2236,16 +2168,19 @@ withThenStart(withOptionalWhy(task
   .option('--label <label>', 'A label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and ., e.g. client:acme; repeatable; at most 20)', collectLink)
   .option('--body <markdown>', 'Details')
   .option('--body-file <path>', 'The details from this file, verbatim, or - for stdin (or --body)')
-  .option('--due <iso>', 'Due date (informational)')
   .option('--payload <json>', 'Producer-defined JSON payload')
   .option('--link <type:id>', 'A file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
+  .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_ADD)
+  .option('--delay <length>', DELAY_HELP_ADD)
   .allowExcessArguments(false)
-  .description('File a task')
+  .description('File a task: To do, or Scheduled for a time (--scheduled-for or --delay)')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task add "Review pricing page copy" --workspace-id 4f2c1b90-... --assignee alek
   $ rip task add "Draft the launch post" --workspace-id 4f2c1b90-... --type blog-post --label client:acme --assignee agent:9b1d0e2a-... --reviewer alek --link artifact:3c9e7f10-...
   $ rip task add "Book the venue" --parent-id 7a1c2d1e-...     # a step of the launch task, in its workspace
+  $ rip task add "Follow-up post" --workspace-id content --delay 3d                    # To do in 3 days
+  $ rip task add "Weekly numbers" --workspace-id ops --scheduled-for 2026-12-07T07:00  # 07:00 in your account's zone
 `)
   .action(wrapCommand(async (title, options) => {
     const { taskAdd } = await import('./commands/task.js');
@@ -2491,6 +2426,8 @@ const START_BY_TAGS_REMOVED = 'Start by tags was removed: rip task next --worksp
 for (const [name, options, line] of [
   ['list', ['--step', '--no-step'], STEPS_REMOVED], ['add', ['--step', '--no-step'], STEPS_REMOVED], ['update', ['--step', '--no-step'], STEPS_REMOVED],
   ['start', ['--workspace-id', '--type', '--step'], START_BY_TAGS_REMOVED],
+  // The due option is gone (task scheduling plan M7): it was informational, as the server's retired `due` says.
+  ['add', ['--due'], '--due is removed: --scheduled-for <time> or --delay <length> sets when the task becomes To do'],
 ] as const) {
   const command = task.commands.find((cmd) => cmd.name() === name);
   if (command) nameRemovedOptions(command, options, line);
@@ -2604,7 +2541,7 @@ definition
 // ── trigger commands ─────────────────────────────────────────────────
 const trigger = program
   .command('trigger')
-  .description('Triggers: what starts a task definition\'s work by itself, when a task of a type is done, on a schedule, or when a file arrives in a folder. Never edited or deleted: turn a wrong one off and add another. Only the workspace\'s owner or a member of the team that owns it adds or switches one (a guest is refused GUEST_FORBIDDEN)');
+  .description('Triggers: what starts a task definition\'s work by itself, when a task of a type is done, on a schedule, or when a file arrives in a folder, at once or after a delay. Its when and definition never change and it is never deleted: turn a wrong one off and add another. Only the workspace\'s owner or a member of the team that owns it adds, switches or updates one (a guest is refused GUEST_FORBIDDEN)');
 
 withWhy(trigger
   .command('add'))
@@ -2614,6 +2551,7 @@ withWhy(trigger
   .option('--schedule <cron>', 'Start it at each due time of a five-field cron expression, at least 5 minutes apart (e.g. "0 9 * * 1", Mondays at 09:00); after a pause, the latest due time only')
   .option('--time-zone <zone>', 'With --schedule: the IANA time zone it is read in (Europe/Berlin, UTC). Without it, your account\'s own zone')
   .option('--when-file-added <folder>', 'Start it each time a file is created in or moved into this folder of the workspace (its id or slug), with that file at the version that arrived')
+  .option('--delay <length>', TRIGGER_DELAY_HELP)
   .allowExcessArguments(false)
   .description('Add a trigger to a task definition: one of --when-done, --schedule or --when-file-added. It is on once added; a second one for the same when is refused TRIGGER_EXISTS, naming the first')
   .addHelpText('after', `
@@ -2621,6 +2559,7 @@ EXAMPLES:
   $ rip trigger add send-email --workspace-id content --when-done draft-email
   $ rip trigger add weekly-numbers --workspace-id ops --schedule "0 9 * * 1" --time-zone Europe/Berlin
   $ rip trigger add intake --workspace-id content --when-file-added inbox
+  $ rip trigger add follow-up --workspace-id content --when-done post --delay 3d   # each follow-up is To do 3 days after its post
 `)
   .action(wrapCommand(async (ref, options) => {
     const { triggerAdd } = await import('./commands/trigger.js');
@@ -2650,6 +2589,23 @@ trigger
   .action(wrapCommand(async (id, options) => {
     const { triggerShow } = await import('./commands/trigger.js');
     await triggerShow(id, options);
+  }));
+
+withWhy(trigger
+  .command('update'))
+  .argument('<id>', 'Trigger id')
+  .option('--delay <length>', 'Set or change its delay: each task it starts later waits this long, Scheduled, before it is To do (30m, 12h, 3d, 2w: a whole number and m, h, d or w). Tasks it already started keep their times. A schedule\'s trigger takes none')
+  .option('--no-delay', 'Remove its delay: each task it starts later is To do at once')
+  .allowExcessArguments(false)
+  .description('Change a trigger\'s delay (rip trigger on and off switch it). Its when and definition never change')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip trigger update 0195f0a2-... --delay 2d
+  $ rip trigger update 0195f0a2-... --no-delay
+`)
+  .action(wrapCommand(async (id, options) => {
+    const { triggerUpdate } = await import('./commands/trigger.js');
+    await triggerUpdate(id, options);
   }));
 
 withWhy(trigger
@@ -3296,7 +3252,7 @@ trash
   .option('--workspace-id <workspace-id>', "Workspace id or slug: its trash, the artifacts and folders deleted in it")
   .option('--team <slug-or-id>', "A team's trash: its folders and workspaces")
   .option('--account <id-or-alias>', "Another account's own trash (platform admins only)")
-  .option('--type <type>', 'One type only: artifact | bundle | folder | workspace (one that trash holds)')
+  .option('--type <type>', 'One type only: artifact | folder | workspace (one that trash holds)')
   .option('--limit <n>', 'Page size (max 100, default 50)')
   .option('--offset <n>', 'Skip this many entries (the nextOffset of the previous page)')
   .description('List the trash, newest first (default: your own)')
@@ -3309,8 +3265,8 @@ EXAMPLES:
   $ rip trash list --account sam
 
 NOTES:
-  Your own trash holds your standalone artifacts, bundles, personal folders and
-  personal workspaces. A deleted folder or workspace is one entry: restoring it
+  Your own trash holds your standalone artifacts, personal folders and personal
+  workspaces. A deleted folder or workspace is one entry: restoring it
   brings back everything that went with it. Each entry says when it purges.
   Pass at most one of --workspace-id, --team and --account. A platform admin reads
   any team's or workspace's trash, and another account's with --account.
@@ -3322,7 +3278,7 @@ NOTES:
 
 withWhy(trash
   .command('restore'))
-  .argument('<id>', 'The entry id from `rip trash list` (an artifact alias or your bundle slug works too)')
+  .argument('<id>', 'The entry id from `rip trash list` (an artifact alias works too)')
   .option('--expected-workspace-revision <n>', "Optional: refuse if the item changed since this revision (the entry's workspace revision)")
   .description('Bring an item back from the trash')
   .addHelpText('after', `
@@ -3332,7 +3288,7 @@ EXAMPLES:
 
 NOTES:
   The id alone names the item: the server finds whether it is an artifact,
-  bundle, folder or workspace. Restoring needs the same authority as deleting.
+  folder or workspace. Restoring needs the same authority as deleting.
   The item returns to its folder, workspace and name. A file whose folder is
   still in the trash comes back unfiled; one whose workspace is in the trash is
   refused until the workspace is restored. Restoring a live item does nothing.
@@ -3345,12 +3301,12 @@ NOTES:
 
 withWhy(trash
   .command('purge'))
-  .argument('[id]', 'The entry id from `rip trash list` (an artifact alias or your bundle slug works too)')
+  .argument('[id]', 'The entry id from `rip trash list` (an artifact alias works too)')
   .option('--all', 'Empty a whole trash instead of one entry (default: your own)')
   .option('--team <slug-or-id>', "With --all: a team's trash")
   .option('--workspace-id <workspace-id>', "Workspace id or slug: with --all, that workspace's trash")
   .option('--account <id-or-alias>', "With --all: another account's own trash (platform admins only)")
-  .option('--type <type>', 'With --all: one type only (artifact | bundle | folder | workspace)')
+  .option('--type <type>', 'With --all: one type only (artifact | folder | workspace)')
   .option('--deleted-before <iso-time>', 'With --all: only what was deleted at or before this instant (ISO 8601)')
   .description('Delete for good from the trash: one entry, or everything with --all (frees storage)')
   .addHelpText('after', `
@@ -3390,12 +3346,12 @@ EXAMPLES:
 
 NOTES:
   A workspace's files count toward its owner (your account, or the team that owns
-  it); your standalone files and every version of your bundles count toward your
-  account. Every kept version and table row counts, and so does the trash until it
-  is emptied (rip trash purge --all, with --team <slug> for a team's, and
-  --workspace-id <id> for files deleted inside a workspace). Sizes are decimal
-  (1 GB = 1,000,000,000 bytes), as the plans count them. The largest files list
-  current and history bytes: deleting old versions frees history.
+  it); your standalone files count toward your account. Every kept version and
+  table row counts, and so does the trash until it is emptied (rip trash purge
+  --all, with --team <slug> for a team's, and --workspace-id <id> for files
+  deleted inside a workspace). Sizes are decimal (1 GB = 1,000,000,000 bytes), as
+  the plans count them. The largest files list current and history bytes:
+  deleting old versions frees history.
 `)
   .action(wrapCommand(async (options) => {
     const { storage } = await import('./commands/storage.js');

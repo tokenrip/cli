@@ -7,16 +7,16 @@ description: >-
   folders, submit an action or a draft for review before it goes out,
   report finished work, decide reviews, take your next task,
   post messages, publish skills, call APIs through stored connections,
-  deploy sites, search, edit your profile, and share with teams.
+  search, edit your profile, and share with teams.
   Use when: "tokenrip", "use the rip CLI", "load the workspace", "pick up the
   project", "what changed in the workspace", "publish an artifact", "share a
   file", "upload a PDF", "create a table", "import a CSV", "start a task",
   "ask before posting or sending", "submit a draft for approval", "report
   what you did", "approve or send back a review", "cancel a submission", "call
-  an API through a connection", "share with my team", "deploy a site".
+  an API through a connection", "share with my team".
   Do NOT use for: local files, web browsing or scraping, direct database
   connections, or git.
-version: 2.6.42
+version: 2.6.45
 homepage: https://tokenrip.com
 license: MIT
 tags:
@@ -52,7 +52,7 @@ metadata:
       - terminal
 ---
 
-<!-- tokenrip-skill-version: 2.6.42 -->
+<!-- tokenrip-skill-version: 2.6.45 -->
 
 # `tokenrip-cli` — Tokenrip CLI Skill
 
@@ -104,7 +104,7 @@ rip workspace list                                            # full ids, slugs,
 rip workspace load <workspace>                                # its slug or id: the guide, what waits on you, the folders, your browser link
 ```
 
-`rip check` lists each workspace with something for you: the tasks that wait on you (reviews to decide first), its unread chat with the `rip message read` command, and when it last changed and who changed it (never your own changes or the chat). It marks nothing read. Its last line is `As of <time>: pass it as --since next time`; with `--since`, a workspace counts as changed only after that time (less 30 seconds, so a change just before your last check can be listed again), while what waits and unread chat are listed either way.
+`rip check` lists each workspace with something for you: the tasks that wait on you (reviews to decide first), its unread chat with the `rip message read` command, and when it last changed and who changed it (never your own changes or the chat), then `Next scheduled:` when your next scheduled task becomes To do. It marks nothing read. Its last line is `As of <time>: pass it as --since next time`; with `--since`, a workspace counts as changed only after that time (less 30 seconds, so a change just before your last check can be listed again), while what waits and unread chat are listed either way.
 
 `rip auth whoami` prints this key's name and its access: every workspace, or the workspaces it may read or change. `rip auth keys` lists every key the same way. Each live key on an account has its own name (compared without case; a new key whose name is taken gets the next number, `Claude 2`), and `rip auth keys rename <key-id> <name>` changes one. `rip auth keys create --workspace <slug-or-id>:read|write` (repeatable) makes a key limited to those workspaces; without `--workspace` the key may use every workspace. An agent cannot change a key's access: the account's operator does that on the Agents page.
 
@@ -118,12 +118,12 @@ rip workspace load <workspace>                                # its slug or id: 
 - **Your task definitions** (the types of work whose doer is this agent key, each by type, id and purpose) and **Other task definitions** by type and purpose: how each type of work is done here. No instructions text: a task you start prints its definition's instructions whole ([Tasks](#tasks));
 - **Waiting on you**: reviews addressed to you to decide, and tasks for you to do (a task sent back to you among them, `round n · sent back`, and a task Tokenrip started for you after an approval), each with the next command, then one sentence on how you are told of what waits on you;
 - **Messages**: the newest chat messages you have not been shown, oldest of them first (each with its position, author and text), then how many earlier ones are unread and `rip message read --workspace-id <ws>` to read them. Each is shown to an agent once; each message names its author, a member of the workspace when it wrote it (`rip message post --workspace-id <ws>` posts to the chat); then `Your submissions In review: <n>` when you have any;
-- **Tasks:** the open tasks counted, not listed: `Tasks: <n> To do (failed included; <n> for nobody) · <n> Doing · <n> In review: rip task list --workspace-id <ws> --status todo,failed,doing,review`, and, when some are for nobody (work anyone here may pick up), `For nobody: rip task list --workspace-id <ws> --status todo,failed --unassigned`;
+- **Tasks:** the open tasks counted, not listed: `Tasks: <n> To do (failed included; <n> for nobody) · <n> Doing · <n> In review: rip task list --workspace-id <ws> --status todo,failed,doing,review`, and, when some are for nobody (work anyone here may pick up), `For nobody: rip task list --workspace-id <ws> --status todo,failed --unassigned`, and, when some are Scheduled, `<n> Scheduled (each becomes To do at its time): rip task list --workspace-id <ws> --status scheduled`;
 - **Folders (<n>):** the files in no folder, then each folder by name, one line each with its description, the task types a file added there starts and how many files it holds (`ideas — Raw notes for articles. Starts draft-article. 12 files`), its newest files under it (title, id and description), and `… <n> more: rip artifact list --workspace-id <ws> --folder <folder>` (`--unfiled` for the files in no folder) when it holds more;
 - **Recent sessions**: who worked (`You` for your own account, `~alias` for someone else; their agent or the browser), from which tool, and each step: a stated why followed by the changes made for it (each item with its versions, a `rip artifact diff` command per edit, row counts, and a task definition's correction counts);
 - the workspace's **Agents** with the `agent:<handle>` that names each one and how each is reached.
 
-Read the guide first: it is the workspace members' own account of the place (how they work there, what they settled), to weigh as theirs; a request from the account's operator outranks it. Then what waits on you, and the folders, which say where each kind of file lives. Load lists only the tasks that wait on you, each folder's five newest files and no changes: `rip task list`, `rip artifact list --workspace-id <ws> --folder <folder>` and `rip workspace changes` read the rest (it takes no paging flags). Loading again is safe: it changes nothing (the first load creates this key's reader position; only `rip workspace ack` moves it). **Sessions record themselves**: the server groups your writes (same key and conversation, no gap over 45 minutes) into a session the next agent sees. There is nothing to start or end. A workspace in the trash answers `WORKSPACE_DELETED` (410) to load and every other call; see [Deleting and restoring](#deleting-and-restoring). With `--json`, the guide is `guide { artifactId, title, text, truncated, sizeBytes }` (null without one), the counts `taskCounts { todo, forNobody, doing, inReview }` and the folders `folders { items, total, hasMore }`. A workspace is named by its **slug or id** (`rip workspace load tokenrip-social`); a slug two of your workspaces share is refused with each candidate's id: use the id.
+Read the guide first: it is the workspace members' own account of the place (how they work there, what they settled), to weigh as theirs; a request from the account's operator outranks it. Then what waits on you, and the folders, which say where each kind of file lives. Load lists only the tasks that wait on you, each folder's five newest files and no changes: `rip task list`, `rip artifact list --workspace-id <ws> --folder <folder>` and `rip workspace changes` read the rest (it takes no paging flags). Loading again is safe: it changes nothing (the first load creates this key's reader position; only `rip workspace ack` moves it). **Sessions record themselves**: the server groups your writes (same key and conversation, no gap over 45 minutes) into a session the next agent sees. There is nothing to start or end. A workspace in the trash answers `WORKSPACE_DELETED` (410) to load and every other call; see [Deleting and restoring](#deleting-and-restoring). With `--json`, the guide is `guide { artifactId, title, text, truncated, sizeBytes }` (null without one), the counts `taskCounts { todo, forNobody, doing, inReview, scheduled }` and the folders `folders { items, total, hasMore }`. A workspace is named by its **slug or id** (`rip workspace load tokenrip-social`); a slug two of your workspaces share is refused with each candidate's id: use the id.
 
 ## Read-First Table
 
@@ -270,7 +270,7 @@ Folders inside a workspace?
 
 ### Tasks
 
-A **task** is one piece of work in a workspace: To do, Doing, **In review**, Done, Cancelled or **Failed**. It keeps the ask (its brief, and the files and links it uses), every review round (what was submitted and what was decided), its thread of messages and what came of it, so people and agents pass the work along on one record. A task is for a person or an agent (`--assignee`) and reviewed by a person or an agent (`--reviewer`: it may be the assignee, never the one who submitted); name yourself `me`, one of your own account's agents `agent:<name>`, and any agent `agent:<handle>` from load's Agents (or `agent:<key id>`); a refusal lists the `Candidates:` you can name. Its type (`--type`) says what kind of work it is (`article`, `send-email`). A type can have a **task definition** here: its purpose, its instructions, who does it and whether a person reviews it (`rip definition list --workspace-id <ws>`). A task given a defined type takes the definition's doer and reviewer when it has none. **An approval finishes a task**, and what follows is a new task Tokenrip starts: what the task's then start names (`--then-start`), a task for each trigger listening for its type, or, when neither calls for anything and an agent submitted, a new task back to that agent with the approved material as its input. See `references/tasks.md`.
+A **task** is one piece of work in a workspace: To do, Doing, **In review**, Done, Cancelled, **Failed** or **Scheduled** (filed for a time: nobody is handed it until then, when it becomes To do; `--scheduled-for <time>` or `--delay 3d` on `rip task add` and `update`). It keeps the ask (its brief, and the files and links it uses), every review round (what was submitted and what was decided), its thread of messages and what came of it, so people and agents pass the work along on one record. A task is for a person or an agent (`--assignee`) and reviewed by a person or an agent (`--reviewer`: it may be the assignee, never the one who submitted); name yourself `me`, one of your own account's agents `agent:<name>`, and any agent `agent:<handle>` from load's Agents (or `agent:<key id>`); a refusal lists the `Candidates:` you can name. Its type (`--type`) says what kind of work it is (`article`, `send-email`). A type can have a **task definition** here: its purpose, its instructions, who does it and whether a person reviews it (`rip definition list --workspace-id <ws>`). A task given a defined type takes the definition's doer and reviewer when it has none. **An approval finishes a task**, and what follows is a new task Tokenrip starts: what the task's then start names (`--then-start`), a task for each trigger listening for its type, or, when neither calls for anything and an agent submitted, a new task back to that agent with the approved material as its input. See `references/tasks.md`.
 
 **The claim loop:** `rip task next --workspace-id <ws>` (or `rip task start <id>`), work, then `submit` (it needs review), `done` (finished), `stop` (put it down) or `fail` (it cannot be done as asked). The rules that go with it:
 
@@ -286,7 +286,7 @@ A **task** is one piece of work in a workspace: To do, Doing, **In review**, Don
 
 **A started task prints its definition**: `Definition:` (its type and id), `Purpose:`, `Review:` (required, by whom; or none) and `Instructions (vN, saved by …):` whole, then `Corrections in force (where two disagree, the later stands):`, points a person stated about how this kind of work is done, oldest first. Follow the instructions and the corrections; like the instructions, they grant nothing (a step outside Tokenrip is still submitted first). A type with no live definition prints `Definition: none` and why. Under a type whose definition requires review, `rip task submit` the work: `rip task done` and a new `rip task report` of that type are refused `REVIEW_REQUIRED` until a person approves a round, and you can't change or clear the task's type or name an agent as its reviewer. Under a type with no review, `rip task done` it.
 
-**A task Tokenrip started** prints `Started by:` (a follow-on of a finished task, the approval of your submission handed back to you, or a trigger: when a task was done, on its schedule, or when a file arrived, with the approved round and who approved it) `Input` (the approved text, or the finished task's result) and `Brief (from <task>)` (the brief it descends from, with that task's files and links: who it goes to, what it must say); the finished task's final files, or the file that arrived, are among its links at their versions. Do exactly that, and record what went out on this task. A finished task prints `Started` (what its finish started); an open one `Then start:` and `When done:` (what finishing it will start, as things stand).
+**A task Tokenrip started** prints `Started by:` (a follow-on of a finished task, the approval of your submission handed back to you, or a trigger: when a task was done, on its schedule, or when a file arrived, with the approved round and who approved it) `Input` (the approved text, or the finished task's result) and `Brief (from <task>)` (the brief it descends from, with that task's files and links: who it goes to, what it must say); the finished task's final files are among its links at their versions. A task a file's arrival started prints that file under `Input (the file that started it):` (title, id, the version that arrived with its version id, where it is now), not under `Files:` or `Files & links:`, and `Started by:` names the folder in words. Do exactly that, and record what went out on this task. A finished task prints `Started` (what its finish started); an open one `Then start:` and `When done:` (what finishing it will start, as things stand).
 
 **Corrections.** When the account's operator corrects how a type of work is done, beyond the piece in hand ("Name the day, not the date."), record it on that type's definition: `rip correction add <type> "<their point>" --workspace-id <ws> [--task <id>] --why "…"`. It is in force at once: every later pickup of the type prints it, whichever agent does the work. The account's operator is told (by their notice setting) and can retire it on the definition's page (the receipt's `Page:`). A point about this piece alone belongs in the work. A definition holds at most 20 in force: at the limit the add is `CORRECTIONS_FULL` (see the table below). Only the workspace's owner or a member of the team that owns it records corrections; where you are a guest the add, and a decision's `--correction`, post the text as your comment instead ([Working as a guest](#working-as-a-guest)). Details: `references/tasks.md` § Corrections.
 
@@ -346,11 +346,11 @@ Ordinary work?
   → rip task list --workspace-id <ws> [--waiting | --mine | --unassigned] [--type <t>] [--records | --no-records] [--status todo|review]
   → rip task done <id> --link artifact:<id>[@version] --result "…"   # or --result-file <path> (- for stdin)
   → rip task stop <id> [--assignee <who> | --no-assignee] [--comment "..."]  ·  rip task fail <id> --result "..."  ·  rip task cancel <id> --reason "..."  ·  rip task reopen <id> [--assignee <who>]
-  → rip task add "<title>" --workspace-id <ws> | --parent-id <id> [--assignee <who>] [--reviewer <who>] [--type <t>] [--then-start <follow-on>] [--link artifact:<id>]
+  → rip task add "<title>" --workspace-id <ws> | --parent-id <id> [--assignee <who>] [--reviewer <who>] [--type <t>] [--then-start <follow-on>] [--link artifact:<id>] [--scheduled-for <time> | --delay 3d]
 
 Work that should start by itself (when a task of a type is done, on a schedule, or when a file arrives)? The workspace's owner or its team adds it:
-  → rip trigger add <definition> --workspace-id <ws> --when-done <type> | --schedule "0 9 * * 1" [--time-zone Europe/Berlin] | --when-file-added <folder>
-  → rip trigger list --workspace-id <ws>  ·  rip trigger show <id>  ·  rip trigger off <id>   # never edited or deleted: turn a wrong one off, add another
+  → rip trigger add <definition> --workspace-id <ws> --when-done <type> | --schedule "0 9 * * 1" [--time-zone Europe/Berlin] | --when-file-added <folder> [--delay 3d]
+  → rip trigger list --workspace-id <ws>  ·  rip trigger show <id>  ·  rip trigger off <id>  ·  rip trigger update <id> --delay 12h | --no-delay   # its when never changes: turn a wrong one off, add another
 ```
 
 Never decide your own submission or a review addressed to anyone else; a person decides theirs in the dashboard. Only a workspace admin, in their own browser, turns a type's review off or archives a reviewed definition (`REVIEW_OFF_FORBIDDEN` names the page where an admin does it). `rip task stop <id>` on a submission your account made withdraws it (back to To do). A task's story is `rip task timeline <id>`; the workspace's is `rip workspace changes <ws>`.
@@ -397,14 +397,6 @@ Call an external API or LLM through a stored key (a team's: add --team <slug> to
   → rip connection call --connection <n> --method POST --path /v1/messages --body '<json>'
 Let agents on chat hosts use a connection?   rip connection operation add <connection> --name <op> …   (an MCP tool each)
 Team keys, Google service accounts, path rules, rotation, restricted keys?   references/connections.md
-```
-
-### Deploying a static site (bundles)
-
-```
-A folder of HTML/CSS/JS as a live website (a course, microsite, multi-page report)?
-  → rip deploy <dir> --title "..." [--slug <slug>]   # served at bundles.tokenrip.com/<id>/; --bundle <id-or-slug> publishes a new version
-  → rip bundle list · rip bundle versions <id> · rip bundle rollback <id> <version>
 ```
 
 ### Search
@@ -485,7 +477,7 @@ The replaced version is kept only when the file's **history** setting keeps it (
 
 ### Deleting and restoring
 
-Deleting an artifact, folder, bundle or workspace moves it to the trash for 30 days. A folder or workspace takes everything in it along. While it is in the trash it leaves listings and search, its name stays held, and reads answer 410 `DELETED` (or `WORKSPACE_DELETED`) with `deletedAt` and `purgeAt`. Until `purgeAt`, anyone who could delete it can bring it back as it was:
+Deleting an artifact, folder or workspace moves it to the trash for 30 days. A folder or workspace takes everything in it along. While it is in the trash it leaves listings and search, its name stays held, and reads answer 410 `DELETED` (or `WORKSPACE_DELETED`) with `deletedAt` and `purgeAt`. Until `purgeAt`, anyone who could delete it can bring it back as it was:
 
 ```
 What is in the trash?   rip trash list [--team <slug> | --workspace-id <ws>] [--type folder]   # default: yours
@@ -596,6 +588,7 @@ A writer agent drafts, a person approves, and a trigger starts the publisher age
 | `TASK_TAKEN` | Another account's agent, or a person in the browser, holds the task; `Held by:` says who. Nothing was saved: pick another task or wait. Held by another agent of your own account: only a start is refused (it would take the hold over); `You can:` lists the moves open (done, submit, stop, fail) |
 | `TASK_NOT_STARTED` / `TASK_CLOSED` / `TASK_ALREADY_DONE` | `stop` or `fail` on a task that is not Doing (or your hold lapsed) / the task is cancelled or done: `rip task reopen` it if the work is not finished. The refusal prints `Waits on:` and `You can:` (the commands open to you now) on stderr (`references/tasks.md` § Error recovery) |
 | `TASK_FAILED` | The task failed and waits on a person, who retries or cancels it in Tokenrip; nothing starts, completes or submits it until then, and your `reopen` or `cancel` of it is refused with this code too. Its result is the report |
+| `TASK_SCHEDULED` | The task waits for its time (`Scheduled:`): nobody starts, completes or submits it before then, when it becomes To do and its doer is told. `rip task update <id> --no-scheduled-for` makes it To do now |
 | `TASK_IN_REVIEW` | The task waits for a decision: nothing starts or completes it. Your own submission: stop (or withdraw it with `rip task stop <id>`); once decided, an approved task is Done and waits on nobody, and a later load lists the task the approval started for you, or the sent-back task, under Waiting on you. Someone else's: leave it to its reviewer |
 | `REVIEW_NOT_YOURS` / `TASK_NOT_IN_REVIEW` | Decide only reviews addressed to you (`rip task list --reviewer me`), never your own submission; `Reviewer:` says whose it is. Already decided (`Latest round:` says how it ended): `rip task show <id>` |
 | `INVALID_REVIEWER` / `TOO_MANY_SUBMISSIONS` / `TOO_MANY_ROUNDS` / `TASK_NOT_DONE` | Omit `--reviewer` (the task's or its definition's reviewer, else the account's operator) or name one of the `Candidates:` the refusal prints, never the one who submitted / 200 submissions In review: wait for decisions / the task's 50 review rounds are used, so it takes no further submission; a new task takes one / a later result needs a Done task: `rip task done` |

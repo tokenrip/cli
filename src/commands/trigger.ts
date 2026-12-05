@@ -4,11 +4,13 @@ import { CliError } from '../errors.js';
 import { formatTrigger, formatTriggerList } from '../formatters.js';
 
 /**
- * `rip trigger add|list|show|on|off` over `/v0/triggers` (chains and triggers plan M9): a trigger
+ * `rip trigger add|list|show|update|on|off` over `/v0/triggers` (chains and triggers plan M9): a trigger
  * belongs to the task definition it starts and says when Tokenrip starts that definition's task by
- * itself, when a task of a type is done, on a schedule, or when a file arrives in a folder. It is
- * never edited or deleted: a wrong one is turned off and another added. Every member reads them;
- * the workspace's owner or a member of the team that owns it adds and switches them (a guest is
+ * itself, when a task of a type is done, on a schedule, or when a file arrives in a folder. Its when
+ * and definition never change and it is never deleted: a wrong one is turned off and another added.
+ * A trigger on an event can have a delay (task scheduling plan M8): each task it starts waits that
+ * long, Scheduled; `update` sets, changes or clears it. Every member reads them;
+ * the workspace's owner or a member of the team that owns it adds, switches and updates them (a guest is
  * `GUEST_FORBIDDEN`), an agent with a why.
  *
  * A definition is named by its id, or by its type with `--workspace-id`; a trigger by its id.
@@ -23,6 +25,8 @@ export interface TriggerAddOptions {
   timeZone?: string;
   /** A folder (its id or slug) a file arrives in. */
   whenFileAdded?: string;
+  /** How long each task it starts waits, Scheduled (`30m`, `12h`, `3d`, `2w`); an event's trigger only. */
+  delay?: string;
 }
 
 function invalid(message: string): CliError {
@@ -46,7 +50,7 @@ const triggerPath = (id?: string) => (id ? `/v0/triggers/${encodeURIComponent(id
 
 export async function triggerAdd(definition: string, options: TriggerAddOptions): Promise<void> {
   const when = whenOf(options);
-  const body = { definition, ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}), when };
+  const body = { definition, ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}), when, ...(options.delay !== undefined ? { delay: options.delay } : {}) };
   const { client } = requireAuthClient();
   const { data } = await client.post(triggerPath(), body);
   outputSuccess(data.data, formatTrigger);
@@ -74,5 +78,17 @@ export async function triggerShow(id: string, options: { cursor?: string }): Pro
 export async function triggerSwitch(id: string, on: boolean): Promise<void> {
   const { client } = requireAuthClient();
   const { data } = await client.patch(triggerPath(id), { on });
+  outputSuccess(data.data, formatTrigger);
+}
+
+/**
+ * `rip trigger update <id> --delay <length> | --no-delay` (task scheduling plan M8): sets, changes or
+ * clears the delay (`delay: null`). Neither flag is refused before any request: the update changes
+ * nothing else here (on and off are `rip trigger on|off`).
+ */
+export async function triggerUpdate(id: string, options: { delay?: string | false }): Promise<void> {
+  if (options.delay === undefined) throw invalid('Give --delay <length> or --no-delay: an update sets, changes or clears the trigger\'s delay (rip trigger on|off switches it).');
+  const { client } = requireAuthClient();
+  const { data } = await client.patch(triggerPath(id), { delay: options.delay === false ? null : options.delay });
   outputSuccess(data.data, formatTrigger);
 }

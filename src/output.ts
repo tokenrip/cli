@@ -95,6 +95,8 @@ export function outputError(err: CliError): never {
       if (err.code === 'INVALID_SCOPE' && details.field === 'workspaceId') console.error(`Required field: ${details.field}. Supply the workspace identity or omit workspace-only fields.`);
       if (details.fields?.length) console.error(`Omit incompatible fields: ${details.fields.join(', ')}. ${err.code === 'INELIGIBLE_STORAGE' ? 'Workspace content cannot use independently public storage.' : 'To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link'}`);
       if (details.reason) console.error(`Reason: ${details.reason}`);
+      // A time not after now (task scheduling plan M8): the server's clock it was compared with.
+      if (details.now) console.error(`Now: ${details.now}`);
       if (err.code === 'VERSION_IN_USE' && details.task) console.error(`In use by: task ${details.task}, round ${details.round}`);
       // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
       // holder, reviewer and status are the ones printed when it has them; the top-level fields an
@@ -116,6 +118,8 @@ export function outputError(err: CliError): never {
       if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
       const status = details.status ?? answer?.status;
       if (status) console.error(`Status: ${status}`);
+      // A Scheduled task's answer (task scheduling plan M8): when it becomes To do.
+      if (answer?.scheduledFor) console.error(`Scheduled: ${answer.scheduledFor}`);
       if (details.latestRound !== undefined) console.error(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never submitted)'}`);
       // Who the task waits on and what the caller can do now: details, printed in every mode.
       if (answer) for (const line of taskAnswerLines(answer)) console.error(line);
@@ -169,10 +173,18 @@ function principalCandidateWords(candidate: PrincipalCandidateDetails): string {
  */
 export const ACTIONS_GUEST_HINT = 'Nothing was changed. Reading still works.';
 
+/**
+ * A `RATE_LIMITED` that names no wait (no `Retry-After`, no `retryAfterSeconds`): an invite's resend
+ * limit, or a person's paused invite emails. "Wait, then run it again" could contradict its message, which
+ * says what to do instead (share the invite link, write to support).
+ */
+export const RATE_LIMITED_WAITLESS_HINT = 'That request changed nothing. The message says what to do next.';
+
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
   if (err.code === 'ACTIONS_LIMIT_REACHED' && !err.details) return ACTIONS_GUEST_HINT;
+  if (err.code === 'RATE_LIMITED' && (!err.details || Array.isArray(err.details) || err.details.retryAfterSeconds === undefined)) return RATE_LIMITED_WAITLESS_HINT;
   return ERROR_HINTS[err.code];
 }
 
@@ -226,7 +238,8 @@ export const ERROR_HINTS: Record<string, string> = {
   INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its type\'s task definition names, else to the account\'s operator.',
   TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
-  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it.',
+  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`.',
+  TASK_SCHEDULED: 'rip task update <id> --no-scheduled-for makes it To do now.',
   TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong.',
   OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, and the key stays held while it is. A stuck claim is settled with `rip output update <id> --status sent|failed`; another key records a new output.',
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
@@ -238,7 +251,7 @@ export const ERROR_HINTS: Record<string, string> = {
   NO_LIVE_DEFINITION: 'Nothing was decided. Send the decision again without --correction. To keep the point for every task of a type, define the type first (`rip definition create <type> --workspace-id <ws>`), then `rip correction add`.',
   DEFINITION_ARCHIVED: 'Nothing was recorded. Restore the definition first (`rip definition update <definition> --restore --why "…"`; no revision needed), or record it on a live one; on a decision, send it again without --correction.',
   DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws>` (`--expected-revision <n>` to replace its purpose or instructions; `--restore` brings back an archived one, no revision needed; `rip definition list --workspace-id <ws> --archived` lists them).',
-  TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger is never edited; turn it on or off with `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
+  TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger\'s when is never edited; `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` switches it, and `rip trigger update <id> --delay <length> --why "…"` changes its delay (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
   TRIGGER_NOT_FOUND: 'No trigger you can read has that id: `rip trigger list --workspace-id <ws>` lists them.',
   DEFINITION_NOT_FOUND: 'No task definition you can read matches: name it by its id, or by its type with --workspace-id. `rip definition list --workspace-id <ws>` lists them.',
   REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed definition; the message names the page where they do it.',

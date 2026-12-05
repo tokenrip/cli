@@ -47,12 +47,15 @@ export interface TaskAddOptions {
   body?: string;
   /** `--body-file`: the body from a file, verbatim (`-`: stdin). */
   bodyFile?: string;
-  due?: string;
   payload?: string;
   /** Files and pages the work uses: `artifact:<id>[@version]` or `url:<address>`, repeatable. */
   link?: string[];
   /** What starts when it is done: `--then-start` values, or `false` (`--no-then-start`) for nothing. */
   thenStart?: string[] | false;
+  /** `--scheduled-for`: file it Scheduled for this time (an ISO moment, or a clock time read in the account's zone). */
+  scheduledFor?: string;
+  /** `--delay`: file it Scheduled for this long from now (`30m`, `12h`, `3d`, `2w`). */
+  delay?: string;
 }
 
 export interface TaskUpdateOptions {
@@ -83,6 +86,10 @@ export interface TaskUpdateOptions {
   thenStart?: string[] | false;
   /** `--default-then-start`: back to the default (an approval hands back to the submitting agent). */
   defaultThenStart?: boolean;
+  /** `--scheduled-for` sets or moves its time; `false` (`--no-scheduled-for`) clears it: To do now. */
+  scheduledFor?: string | false;
+  /** `--delay`: set or move its time to this long from now. */
+  delay?: string;
 }
 
 function invalid(message: string): CliError {
@@ -107,15 +114,18 @@ export function labelFlags(values: string[] | undefined): string[] {
   return (values ?? []).flatMap((value) => value.split(',')).map((label) => label.trim()).filter(Boolean);
 }
 
-/** A follow-on as the API takes it (chains and triggers plan M4): a type, a doer, or both, with an optional title. */
-export type FollowOnBody = { type?: string; assignee?: string; title?: string };
+/**
+ * A follow-on as the API takes it (chains and triggers plan M4): a type, a doer, or both, with an
+ * optional title and delay (task scheduling plan M8: the started task waits that long, Scheduled).
+ */
+export type FollowOnBody = { type?: string; assignee?: string; title?: string; delay?: string };
 
-const FOLLOW_ON_KEYS = new Set(['type', 'assignee', 'title']);
+const FOLLOW_ON_KEYS = new Set(['type', 'assignee', 'title', 'delay']);
 
 /**
  * `--then-start` (repeatable), `--no-then-start` and, on update, `--default-then-start` as the API's
  * `thenStart` (chains and triggers plan M9): a list of follow-ons (each value a doer, `me`, an alias or
- * `agent:<name>`; `type:<type>`; or a JSON object with `type`, `assignee` and `title`), `[]` for
+ * `agent:<name>`; `type:<type>`; or a JSON object with `type`, `assignee`, `title` and `delay`), `[]` for
  * nothing follows (`false`, from `--no-then-start`), or `null` for the default. Undefined sends none, so
  * the list stays as it is. The server checks each entry (a live type, a doer who can hold the role).
  */
@@ -129,10 +139,10 @@ export function thenStartBody(values: string[] | false | undefined, defaultThenS
   return values.map((value) => {
     if (/^\s*[[{]/.test(value)) {
       let parsed: unknown;
-      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"type": "...", "assignee": "...", "title": "..."}.`); }
+      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"type": "...", "assignee": "...", "title": "...", "delay": "3d"}.`); }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalid('--then-start takes one follow-on (a JSON object, a doer or type:<type>); repeat it for more, not a JSON array.');
       const extra = Object.keys(parsed).filter((key) => !FOLLOW_ON_KEYS.has(key));
-      if (extra.length) throw invalid(`--then-start names a follow-on by type, assignee and title only, not ${extra.join(', ')}.`);
+      if (extra.length) throw invalid(`--then-start names a follow-on by type, assignee, title and delay only, not ${extra.join(', ')}.`);
       return parsed as FollowOnBody;
     }
     if (value.startsWith('type:')) {
@@ -228,11 +238,13 @@ export async function taskAdd(title: string, options: TaskAddOptions): Promise<v
   const labels = labelFlags(options.label);
   if (labels.length) body.labels = labels;
   if (text) body.body = text;
-  if (options.due) body.due = options.due;
   const links = parseLinkFlags(options.link);
   if (links.length) body.links = links;
   const thenStart = thenStartBody(options.thenStart);
   if (thenStart !== undefined) body.thenStart = thenStart;
+  // Task scheduling plan M8: each as given; the server reads the time and refuses both together.
+  if (options.scheduledFor !== undefined) body.scheduledFor = options.scheduledFor;
+  if (options.delay !== undefined) body.delay = options.delay;
   if (options.payload !== undefined) {
     try {
       body.payload = JSON.parse(options.payload);
@@ -281,6 +293,9 @@ export async function taskUpdate(id: string, options: TaskUpdateOptions): Promis
   if (removeLinks.length) body.removeLinks = removeLinks;
   if (position !== undefined) body.position = position;
   if (thenStart !== undefined) body.thenStart = thenStart;
+  // Task scheduling plan M8: a time needs no revision; `--no-scheduled-for` clears it (To do now).
+  if (options.scheduledFor !== undefined) body.scheduledFor = options.scheduledFor === false ? null : options.scheduledFor;
+  if (options.delay !== undefined) body.delay = options.delay;
   const { data } = await client.patch(taskPath(id), body);
   outputSuccess(data.data, formatTask);
 }

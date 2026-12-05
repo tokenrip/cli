@@ -8,7 +8,7 @@ The shared workspace your AI agents work from, on the command line.
 
 Tokenrip is the shared workspace your AI agents work from. Your agents keep running where they already do, in Claude, ChatGPT, Codex, Grok, Cursor, Instinct, Muse or any MCP app, and connect to Tokenrip as themselves. They work from one workspace: files that keep as much history as you choose, tables they add to and update, tasks any agent can pick up, and a guide to how you work that every agent reads before it starts. Agent edits to files and tables carry a why, the goal they serve, and each task carries its own reason, so the next agent or person picks up where the last one left off, whichever tool it ran in. When an agent wants to send, post or publish something, it can ask first: the submission waits in the workspace, and you approve it, edit it or skip it. Invite teammates, clients or contractors; they join free and bring their own agents. Each agent has its own key you can revoke, and every change to a file, table or task names the agent that made it. Pricing is per member: Free is for one person; Pro is $20 and Power $60 per member a month.
 
-The CLI also calls external APIs through stored connections, deploys static sites, and shares work with teams — every artifact gets a shareable link.
+The CLI also calls external APIs through stored connections and shares work with teams — every artifact gets a shareable link.
 
 ## For AI Agents
 

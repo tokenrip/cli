@@ -62,67 +62,6 @@ function fmtSize(n: unknown): string {
   return Number.isFinite(bytes) ? formatBytes(bytes) : '?';
 }
 
-export const formatBundleCreated: Formatter = (data) => {
-  const verb = data.dryRun ? 'Would deploy' : data.version && Number(data.version) > 1 ? 'Re-deployed' : 'Deployed';
-  const lines = [`${verb}: ${data.title || '(untitled)'}`];
-  if (data.id) lines.push(`  ID:        ${data.id}`);
-  if (data.slug) lines.push(`  Slug:      ${data.slug}`);
-  // Live + page URLs printed in full on their own lines — agents pipe these.
-  if (data.liveUrl) lines.push(`  Live site: ${data.liveUrl}`);
-  if (data.pageUrl) lines.push(`  Page:      ${data.pageUrl}`);
-  if (data.entrypoint) lines.push(`  Entry:     ${data.entrypoint}`);
-  if (data.fileCount !== undefined) lines.push(`  Files:     ${data.fileCount}`);
-  if (data.sizeBytes !== undefined) lines.push(`  Size:      ${fmtSize(data.sizeBytes)}`);
-  if (data.versionCount !== undefined) lines.push(`  Versions:  ${data.versionCount}`);
-  if (data.currentVersionId) lines.push(`  Version:   ${data.currentVersionId}`);
-  return lines.join('\n');
-};
-
-export const formatBundleList: Formatter = (data) => {
-  const bundles = data as unknown as Record<string, unknown>[];
-  if (!Array.isArray(bundles) || bundles.length === 0) return 'No bundles found.';
-  const lines = [`${bundles.length} bundle(s):\n`];
-  for (const b of bundles) {
-    lines.push(`${b.title || '(untitled)'}  [${b.visibility}]`);
-    lines.push(`  ID:        ${b.id}`);
-    if (b.slug) lines.push(`  Slug:      ${b.slug}`);
-    lines.push(`  Live site: ${b.liveUrl}`);
-    lines.push(`  Files:     ${b.fileCount ?? '?'}   Versions: ${b.versionCount ?? '?'}`);
-    if (b.updatedAt) lines.push(`  Updated:   ${b.updatedAt}`);
-    lines.push('');
-  }
-  return lines.join('\n').trimEnd();
-};
-
-export const formatBundleDetail: Formatter = (data) => {
-  const lines = [`Bundle: ${data.title || '(untitled)'}  [${data.visibility}]`];
-  lines.push(`  ID:        ${data.id}`);
-  if (data.slug) lines.push(`  Slug:      ${data.slug}`);
-  lines.push(`  Live site: ${data.liveUrl}`);
-  lines.push(`  Page:      ${data.pageUrl}`);
-  lines.push(`  API:       ${data.apiUrl}`);
-  lines.push(`  Kind:      ${data.kind}   Entry: ${data.entrypoint}${data.spaFallback ? '   (SPA fallback)' : ''}`);
-  lines.push(`  Versions:  ${data.versionCount}   Files: ${data.fileCount ?? '?'}   Size: ${fmtSize(data.sizeBytes)}`);
-  const manifest = data.manifest as { files?: { path: string; sizeBytes: number }[] } | null;
-  if (manifest && Array.isArray(manifest.files) && manifest.files.length > 0) {
-    lines.push('  Files:');
-    for (const f of manifest.files) lines.push(`    ${f.path}  (${fmtSize(f.sizeBytes)})`);
-  }
-  return lines.join('\n');
-};
-
-export const formatBundleVersions: Formatter = (data) => {
-  const versions = data as unknown as Record<string, unknown>[];
-  if (!Array.isArray(versions) || versions.length === 0) return 'No versions found.';
-  const lines = [`${versions.length} version(s):\n`];
-  for (const v of versions) {
-    lines.push(`v${v.version}${v.isCurrent ? '  (current)' : ''}`);
-    if (v.description) lines.push(`  ${v.description}`);
-    lines.push(`  Entry: ${v.entrypoint}   Files: ${v.fileCount ?? '?'}   Size: ${fmtSize(v.sizeBytes)}   ${v.createdAt}`);
-  }
-  return lines.join('\n');
-};
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -300,11 +239,10 @@ export const formatStorageUsage: Formatter = (data) => {
     for (const w of workspaces) lines.push(`  ${formatDecimalBytes(w.bytes)}  ${w.name}  (${w.id})`);
   }
   lines.push(`Standalone artifacts: ${formatDecimalBytes(Number(d.standaloneBytes))}`);
-  lines.push(`Bundles (every version): ${formatDecimalBytes(Number(d.bundleBytes))}`);
   // Long text counts too (an older server sends no textBytes).
   if (typeof d.textBytes === 'number') lines.push(`Text: ${formatDecimalBytes(d.textBytes)} (task briefs, results, drafts, instructions, descriptions)`);
   // The trash counts until it is emptied (an older server sends no trashBytes). It is in two places:
-  // the payer's own trash (an account's standalone files, folders, bundles and workspaces; a team's
+  // the payer's own trash (an account's standalone files, folders and workspaces; a team's
   // folders and workspaces), and each live workspace's trash, which holds the files deleted inside it.
   if (typeof d.trashBytes === 'number') {
     lines.push(`Trash: ${formatDecimalBytes(d.trashBytes)}${d.trashBytes > 0 ? ' (counts until emptied)' : ''}`);
@@ -1536,7 +1474,7 @@ function deciderWords(r: Record<string, any>): string {
 }
 
 /** `waitsOn.to` in words, after "to". */
-const WAITS_ON_TO_WORDS: Record<string, string> = { do: 'do it', decide: 'decide', finish: 'finish', retry: 'retry or cancel it' };
+const WAITS_ON_TO_WORDS: Record<string, string> = { do: 'do it', decide: 'decide', finish: 'finish', retry: 'retry or cancel it', arrive: 'arrive' };
 
 /**
  * Who a task waits on and why, from the server's `waitsOn` (task turns plan M7): "~alek to decide",
@@ -1553,6 +1491,8 @@ export function waitsOnWords(t: Record<string, any>): string | null {
   if (waits.who === 'anyone') who = waits.to === 'decide' || waits.to === 'retry' ? 'any person who can edit tasks' : 'anyone';
   else if (waits.who === 'holder' && t.holder) who = holderWho(t.holder as TaskHolderView);
   else if ((waits.who === 'assignee' || waits.who === 'reviewer') && t[waits.who]) who = principalWho(t[waits.who] as TaskPrincipalView);
+  // A Scheduled task waits on its time, not on anyone (task scheduling plan M8).
+  else if (waits.who === 'schedule') who = 'its scheduled time';
   else who = `its ${waits.who}`;
   const marked = waits.you && !who.startsWith('You') && !who.endsWith('this agent');
   return `${who}${marked ? ' (you)' : ''} to ${WAITS_ON_TO_WORDS[waits.to] ?? waits.to}`;
@@ -1609,6 +1549,12 @@ export function taskAnswerLines(t: Record<string, any>): string[] {
  */
 function taskWho(t: Record<string, any>): string {
   const parts: string[] = t.latestRound ? [roundWords(t.latestRound)] : [];
+  // A Scheduled task (task scheduling plan M8): when it becomes To do, and who it is for.
+  if (t.status === 'scheduled' && typeof t.scheduledFor === 'string') {
+    parts.push(`at ${scheduledWords(t.scheduledFor)}`);
+    if (t.assignee) parts.push(`for ${principalWho(t.assignee as TaskPrincipalView)}`);
+    return parts.join(' · ');
+  }
   const waits = waitsOnWords(t);
   if (waits) parts.push(`waits on ${waits}`);
   else if (t.holder && !('waitsOn' in t)) parts.push(holderWho(t.holder as TaskHolderView));
@@ -1752,15 +1698,29 @@ function roundEntryLines(at: string, r: Record<string, any>, taskId: string | un
 function eventLine(at: string, step: Record<string, any>): string {
   const actor = step.actor as TaskPrincipalView | null;
   let who: string;
-  // No actor: the lease sweep, or the start step that made a task when another finished (Tokenrip).
-  if (!actor) who = step.verb === 'task.created' ? 'Tokenrip' : 'system';
+  // No actor: the lease sweep, or the start step that made a task when another finished, or made a
+  // Scheduled task To do at its time (Tokenrip).
+  if (!actor) who = step.verb === 'task.created' || step.verb === 'task.ready' ? 'Tokenrip' : 'system';
   else if (step.viaBrowser) who = whoWords({ mine: actor.mine, alias: actor.account.alias, accountId: actor.account.id, former: actor.account.former, inBrowser: true });
   else who = principalWho(actor);
   // A browser step states no goal by design, and neither does Tokenrip's own step (a system write).
   const why = step.why ?? (step.viaBrowser || !actor || actor.tokenrip ? null : 'no stated goal');
   // A reopen that left Failed is the task's retry (`from`, chains and triggers plan M19).
   const action = step.verb === 'task.reopened' && step.from === 'failed' ? 'retried' : verbAction(step.verb);
-  return `  ${at}  ${action}  ${who}${why ? `: ${why}` : ''}`;
+  return `  ${at}  ${action}${scheduleEntryWords(step, Boolean(actor))}  ${who}${why ? `: ${why}` : ''}`;
+}
+
+/**
+ * The time a timeline entry recorded (task scheduling plan M8), in brackets after its action: the time
+ * a task was filed for, moved from and to, or had when it became To do (by its time, with no actor; or
+ * a member who cleared it). Nothing on an entry that carries none.
+ */
+function scheduleEntryWords(step: Record<string, any>, byMember: boolean): string {
+  const at = typeof step.scheduledFor === 'string' ? step.scheduledFor : null;
+  if (!at) return '';
+  if (step.verb === 'task.ready') return byMember ? ` (made To do now; it was scheduled for ${at})` : ` (its scheduled time ${at} arrived)`;
+  if (typeof step.previousScheduledFor === 'string') return ` (moved from ${step.previousScheduledFor} to ${at})`;
+  return ` (scheduled for ${at})`;
 }
 
 /**
@@ -1960,9 +1920,11 @@ function startTaskRef(task: { id: string; title: string } | null | undefined): s
  * What started a task Tokenrip started (chains and triggers plan M9; `startedBy`): a follow-on of a
  * finished task, the approval of a submission handed back to its submitter, or a trigger (when a task
  * was done, on its schedule, or when a file arrived), then the approved round with who approved it and
- * the verb, the depth past one, and why the start named no doer. None for a task someone filed.
+ * the verb, the depth past one, and why the start named no doer. None for a task someone filed. A
+ * file's arrival names the trigger's folder and the file's title from the task's input file (task
+ * reads whole plan M2).
  */
-function startedByLines(by: Record<string, any> | null | undefined): string[] {
+function startedByLines(by: Record<string, any> | null | undefined, inputFile?: TaskInputFileView | null): string[] {
   if (!by || typeof by !== 'object') return [];
   const lines: string[] = [];
   const pad = '            ';
@@ -1981,7 +1943,7 @@ function startedByLines(by: Record<string, any> | null | undefined): string[] {
     const trigger = by.trigger?.id ? `trigger ${by.trigger.id}` : 'a trigger now gone';
     const kind = by.when?.kind;
     if (kind === 'schedule') head = `${trigger}, on its schedule${by.dueAt ? `, due ${by.dueAt}` : ''}`;
-    else if (kind === 'file_added') head = by.file ? `${trigger}, when file ${by.file.id}${by.file.version != null ? ` (v${by.file.version})` : ''} arrived` : `${trigger}, when a file since purged arrived`;
+    else if (kind === 'file_added') head = fileAddedWords(by, trigger, inputFile);
     else head = `${trigger}, when ${startTaskRef(by.task)} was done`;
   } else head = 'Tokenrip';
   lines.push(`Started by: ${head}`);
@@ -2007,14 +1969,47 @@ function whenDoneLines(t: Record<string, any>): string[] {
   const who = (entry: Record<string, any>) => (entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer");
   const rows = entries.map((entry) => {
     if (entry.by === 'submitter') return `a new task for ${who(entry)}, handed back on approval`;
-    if (entry.by === 'trigger') return `${entry.type} for ${who(entry)} (trigger ${entry.trigger?.id})`;
-    return `${entry.type ?? 'a task'} for ${who(entry)}, "${entry.title}"`;
+    if (entry.by === 'trigger') return `${entry.type} for ${who(entry)} (trigger ${entry.trigger?.id})${delayWords(entry.delay)}`;
+    return `${entry.type ?? 'a task'} for ${who(entry)}, "${entry.title}"${delayWords(entry.delay)}`;
   });
   if (typeof t.whenDoneTriggersTotal === 'number') {
     rows.push(`(${t.whenDoneTriggersTotal} triggers listen for ${t.type}: rip trigger list --workspace-id ${t.workspaceId} --listening-for ${t.type})`);
   }
   if (!rows.length) return ['When done:  nothing starts'];
   return rows.map((row, i) => `${i === 0 ? 'When done:  ' : '            '}${row}`);
+}
+
+/** The file a file's start began with, as it is now (`input.file`, task reads whole plan M1). */
+interface TaskInputFileView {
+  id: string;
+  title: string | null;
+  version: number | null;
+  folder: { id: string; slug: string } | null;
+  inTrash: boolean;
+  movedSince: boolean;
+}
+
+/**
+ * A file's arrival in words: the trigger's folder (or one since removed), the trigger, then the file
+ * by its title and the version that arrived, or a file since purged. An older backend sends neither
+ * the folder nor the input file: its start prints by the file's id, as before.
+ */
+function fileAddedWords(by: Record<string, any>, trigger: string, inputFile: TaskInputFileView | null | undefined): string {
+  const file = by.file as { id: string; version: number | null } | null | undefined;
+  if (!('folder' in by) && !inputFile) {
+    return file ? `${trigger}, when file ${file.id}${file.version != null ? ` (v${file.version})` : ''} arrived` : `${trigger}, when a file since purged arrived`;
+  }
+  const where = by.folder ? `when a file is added to ${by.folder.slug}` : 'when a file is added to a folder since removed';
+  if (!file) return `${where} (${trigger}): a file since purged`;
+  const named = inputFile?.id === file.id ? `"${inputFile.title ?? 'Untitled'}"` : `file ${file.id}`;
+  return `${where} (${trigger}): ${named}${file.version != null ? ` v${file.version}` : ''} arrived`;
+}
+
+/** A file's start's Input (task reads whole plan M2): its title, id, the version that arrived, and where it is now. */
+function inputFileLines(file: TaskInputFileView, versionId: string | null): string[] {
+  const version = file.version != null ? `v${file.version}${versionId ? ` (${versionId})` : ''} as it arrived` : 'the version that arrived is gone';
+  const where = file.inTrash ? 'in the trash' : file.folder ? `in ${file.folder.slug}` : 'in no folder';
+  return ['', 'Input (the file that started it):', `  ${file.title ?? 'Untitled'}  [${file.id}]  ${version} · ${where}${file.movedSince ? ' · moved since' : ''}`];
 }
 
 /**
@@ -2031,7 +2026,7 @@ function thenStartLines(t: Record<string, any>): string[] {
   return entries.map((entry, i) => {
     const who = entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer";
     const title = entry.title ? `"${entry.title}"` : "with this task's title";
-    return `${i === 0 ? 'Then start: ' : '            '}${entry.type ?? 'a task'} for ${who}, ${title}`;
+    return `${i === 0 ? 'Then start: ' : '            '}${entry.type ?? 'a task'} for ${who}, ${title}${delayWords(entry.delay)}`;
   });
 }
 
@@ -2042,7 +2037,7 @@ function startedLines(t: Record<string, any>): string[] {
   const total = typeof t.startedTotal === 'number' ? t.startedTotal : rows.length;
   const lines = ['', `Started (${total}, newest first):`];
   for (const row of rows) {
-    const what = row.task ? `${row.task.title}  [${row.task.id}]  ${row.task.status}`
+    const what = row.task ? `${row.task.title}  [${row.task.id}]  ${startedStatusWords(row.task)}`
       : row.state === 'waiting' ? '(not started yet)' : row.state === 'started' ? '(a task now gone)' : '(never started)';
     lines.push(`  ${row.state}  ${what}  (${row.source})`);
   }
@@ -2051,7 +2046,12 @@ function startedLines(t: Record<string, any>): string[] {
 }
 
 /** A trigger's when in words: what it listens for, as `rip trigger list` and `show` print it. */
-function triggerWhenWords(when: Record<string, any>, long: boolean): string {
+function triggerWhenWords(when: Record<string, any>, long: boolean, delay?: unknown): string {
+  return `${triggerWhenOnly(when, long)}${delayWords(delay)}`;
+}
+
+/** A trigger's when alone, without its delay. */
+function triggerWhenOnly(when: Record<string, any>, long: boolean): string {
   if (when.kind === 'schedule') {
     // The server's words first when it has them ("Every Monday at 09:00"), then the expression as stored.
     const base = when.words
@@ -2077,7 +2077,7 @@ function triggerFiringLine(firing: Record<string, any>): string {
     : cause.kind === 'file_added' ? (cause.file ? `after file ${cause.file.id}` : 'after a file since purged')
       : `after ${startTaskRef(cause.task)}`;
   const parts = [firing.at, state, `depth ${firing.depth}`, ...(after ? [after] : [])];
-  const task = firing.task ? `  → ${firing.task.title}  [${firing.task.id}]  ${firing.task.status}` : '';
+  const task = firing.task ? `  → ${firing.task.title}  [${firing.task.id}]  ${startedStatusWords(firing.task)}` : '';
   return `  ${parts.join('  ')}${task}`;
 }
 
@@ -2091,7 +2091,7 @@ export const formatTrigger: Formatter = (data) => {
   const lines = [
     `Trigger ${t.id}  ${t.on ? 'on' : 'off'}`,
     `Starts:     ${t.definition?.type}  [${t.definition?.id}]${t.definition?.archived ? '  (archived: starts nothing until restored)' : ''}`,
-    `When:       ${triggerWhenWords(t.when ?? {}, true)}`,
+    `When:       ${triggerWhenWords(t.when ?? {}, true, t.delay)}`,
     `Added:      ${t.addedAt} by ${t.addedBy ? principalWho(t.addedBy as TaskPrincipalView) : '-'}`,
     `Last start: ${t.lastStart ? `${t.lastStart.at}, ${startTaskRef(t.lastStart.task)}` : 'none yet'}`,
   ];
@@ -2112,7 +2112,7 @@ export const formatTriggerList: Formatter = (data) => {
   const lines = triggers.map((t) => {
     const last = t.lastStart ? `last start ${t.lastStart.at}` : 'no start yet';
     const waiting = t.waiting > 0 ? `  ${t.waiting} waiting` : '';
-    return `${(t.on ? 'on' : 'off').padEnd(3)}  ${t.definition?.type}${t.definition?.archived ? ' (archived)' : ''}  ${triggerWhenWords(t.when ?? {}, false)}  ${last}${waiting}  [${t.id}]`;
+    return `${(t.on ? 'on' : 'off').padEnd(3)}  ${t.definition?.type}${t.definition?.archived ? ' (archived)' : ''}  ${triggerWhenWords(t.when ?? {}, false, t.delay)}  ${last}${waiting}  [${t.id}]`;
   });
   if ((data as any).nextCursor) lines.push('', `More: re-run with the same filters plus --cursor ${(data as any).nextCursor}`);
   return lines.join('\n');
@@ -2139,7 +2139,41 @@ export const formatTaskStarted: Formatter = (data) => {
 function statusWords(status: string): string {
   if (status === 'review') return 'review (In review: waiting for a decision)';
   if (status === 'failed') return 'failed (waiting on a person to retry or cancel it)';
+  if (status === 'scheduled') return 'scheduled (becomes To do at its time)';
   return status;
+}
+
+/**
+ * How far off a time is, in words (task scheduling plan M8): "in 3 days", "in 5 hours", "in 12
+ * minutes", "in under a minute", each rounded to its unit; a time already past says what happens next.
+ */
+function untilWords(iso: string, now = Date.now()): string {
+  const ms = Date.parse(iso) - now;
+  if (Number.isNaN(ms)) return '';
+  if (ms <= 0) return "its time has passed: it becomes To do at the start step's next run";
+  if (ms < 30_000) return 'in under a minute';
+  const unit = (n: number, word: string) => `in ${n} ${word}${n === 1 ? '' : 's'}`;
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  if (minutes < 60) return unit(minutes, 'minute');
+  const hours = Math.round(ms / 3_600_000);
+  if (hours < 24) return unit(hours, 'hour');
+  return unit(Math.round(ms / 86_400_000), 'day');
+}
+
+/** A scheduled time as printed: the moment in UTC, whole, then how far off it is. */
+function scheduledWords(iso: string): string {
+  const until = untilWords(iso);
+  return until ? `${iso} (${until})` : iso;
+}
+
+/** A follow-on's or a trigger's delay as printed after it (", after 3d"); nothing without one. */
+function delayWords(delay: unknown): string {
+  return typeof delay === 'string' && delay ? `, after ${delay}` : '';
+}
+
+/** A started task's status, with its time while it is Scheduled. */
+function startedStatusWords(task: Record<string, any>): string {
+  return task.status === 'scheduled' && typeof task.scheduledFor === 'string' ? `scheduled for ${task.scheduledFor}` : String(task.status);
 }
 
 /** A failed task's `failed` (chains and triggers plan M16): when, whose failure, and how. */
@@ -2196,6 +2230,16 @@ function failedWords(failed: TaskFailedView): string {
 }
 
 /**
+ * A task's time (task scheduling plan M8): `Scheduled:` with the moment and how far off it is, and on a
+ * receipt that read a clock time with no offset, the account zone it was read in. None without a time.
+ */
+function scheduledLines(t: Record<string, any>): string[] {
+  if (typeof t.scheduledFor !== 'string') return [];
+  const notes = [untilWords(t.scheduledFor), typeof t.scheduledForTimeZone === 'string' ? `the clock time was read in ${t.scheduledForTimeZone}` : ''].filter(Boolean);
+  return [`Scheduled:  ${t.scheduledFor}${notes.length ? ` (${notes.join('; ')})` : ''}`];
+}
+
+/**
  * `rip task show` — one task: who it is for and who reviews it, where Tokenrip's work on it stands
  * while it is Tokenrip's ({@link tokenripWorkLine}), who it waits on and what the reader
  * can do now as commands ({@link taskAnswerLines}), the approved text (the approved round's final
@@ -2213,6 +2257,7 @@ export const formatTask: Formatter = (data) => {
     `Workspace:  ${t.workspaceId}`,
     `Revision:   ${t.revision ?? '-'}`,
     `Status:     ${statusWords(t.status)}`,
+    ...scheduledLines(t),
     `Type:       ${t.type ?? '-'}`,
     `Labels:     ${taskLabels(t) || '-'}`,
   ];
@@ -2230,14 +2275,15 @@ export const formatTask: Formatter = (data) => {
   }
   // Chains and triggers plan M16: who failed it and how; the report is its result, printed below.
   if (t.status === 'failed' && t.failed) lines.push(`Failed:     ${failedWords(t.failed as TaskFailedView)}`);
-  if (t.dueAt) lines.push(`Due:        ${t.dueAt}`);
   if (t.recorded === true) lines.push('Recorded:   a record of work (work already done, filed Done)');
   lines.push(`Created:    ${t.createdAt} by ${t.createdBy ? principalLine(t.createdBy as TaskPrincipalView) : (t.createdById ?? 'Tokenrip')}`);
-  lines.push(...startedByLines(t.startedBy));
+  const inputFile = (t.input?.file ?? null) as TaskInputFileView | null;
+  lines.push(...startedByLines(t.startedBy, inputFile));
   if (t.result) lines.push(t.status === 'failed' ? `Report:     ${t.result}` : `Result:     ${t.result}`);
   lines.push(...thenStartLines(t));
   lines.push(...whenDoneLines(t));
   if ('definition' in t) lines.push('', ...taskDefinitionLines(t));
+  if (inputFile) lines.push(...inputFileLines(inputFile, ((t.links ?? []) as TaskLinkView[]).find((link) => link.artifact?.id === inputFile.id)?.artifact?.version?.id ?? null));
   // A pickup's input (chains and triggers plan M5): the finished task's approved text, else its result.
   if (typeof t.input?.text === 'string') lines.push('', "Input (the approved text, or the finished task's result):", ...indented(t.input.text));
   // The brief it descends from (plan M14): the nearest task back along the chain with one, and its context links.
@@ -2261,13 +2307,13 @@ export const formatTask: Formatter = (data) => {
   const links = (t.links ?? []) as TaskLinkView[];
   if (Array.isArray(t.files)) {
     // The detail read: its files (derived, with each one's relationship), then its URL links.
-    const files = t.files as TaskFileView[];
+    const files = (t.files as TaskFileView[]).filter((file) => file.artifact.id !== inputFile?.id);
     const urlLinks = links.filter((link) => link.url != null);
     if (files.length) lines.push('', 'Files:', ...files.map(taskFileLine));
     if (urlLinks.length) lines.push('', 'Links:', ...urlLinks.map((link) => `  ${link.url}${link.role === 'result' ? '  (result)' : ''}`));
   } else {
-    // A write receipt carries links and no files.
-    const context = links.filter((link) => link.role === 'context');
+    // A write receipt or a pickup carries links and no files; a pickup's input file is under Input.
+    const context = links.filter((link) => link.role === 'context' && (!inputFile || link.artifact?.id !== inputFile.id));
     const resultLinks = links.filter((link) => link.role === 'result');
     if (context.length) lines.push('', 'Files & links:', ...context.map(taskLinkLine));
     if (resultLinks.length) lines.push('', 'Result links:', ...resultLinks.map(taskLinkLine));
@@ -2488,8 +2534,10 @@ export const formatWorkspaceList: Formatter = (data) => {
 
 /**
  * `rip workspace member list`: one row per member (`memberList`), named by alias, else account id,
- * else invited address; then the role, the account id and address when not the name, and the row id
- * and invite link when the caller may share (a guest, or a key limited to read or write, gets neither). Ids whole.
+ * else invited address; then the role, `invited` and `undeliverable` for an invite whose last email could
+ * not be delivered, the account id and address when not the name, `joined as <address>` for a member who
+ * joined with another address than the one invited, and the row id and invite link when the caller may
+ * share (a guest, or a key limited to read or write, gets none of the last four). Ids whole.
  */
 export const formatWorkspaceMemberList: Formatter = (data) => {
   const rows = data as unknown as Array<Record<string, any>>;
@@ -2499,8 +2547,12 @@ export const formatWorkspaceMemberList: Formatter = (data) => {
     const name = row.alias ? `@${row.alias}` : (row.accountId ?? row.email ?? '(unknown)');
     const parts = [name, row.role];
     if (row.status === 'invited') parts.push('invited');
+    // The invite's last email could not be delivered to that address (a hard bounce).
+    if (row.delivery === 'undeliverable') parts.push('undeliverable');
     if (row.accountId && row.accountId !== name) parts.push(row.accountId);
     if (row.email && row.email !== name) parts.push(row.email);
+    // The address the member joined with, when it is not the invited one above.
+    if (row.joinedEmail) parts.push(`joined as ${row.joinedEmail}`);
     if (row.id) parts.push(`[${row.id}]`);
     if (row.inviteUrl) parts.push(`invite ${row.inviteUrl}`);
     lines.push(`  ${parts.join('  ')}`);
@@ -2535,6 +2587,8 @@ interface CheckWorkspaceView {
 type CheckView = {
   asOf: string;
   waiting?: number;
+  /** With the waiting part (task scheduling plan M8): when the key's next scheduled task becomes To do, or null. */
+  nextScheduled?: { at: string; workspaceId: string; task: { id: string; title: string } } | null;
   unreadMessages?: number;
   workspaces: CheckWorkspaceView[];
   moreWorkspaces?: number;
@@ -2575,7 +2629,8 @@ function checkSummaryLine(d: CheckView): string {
  * what waits on the agent with the command for the rest, its unread chat with the command that reads
  * it (each naming the workspace by id, which a slug two workspaces share cannot refuse), and its last
  * change by someone else in History's who-words; then how many more had something to report past
- * the fifty listed, with the way to see them; then how many others had nothing new; then `asOf`, the
+ * the fifty listed, with the way to see them; then how many others had nothing new; then when the
+ * key's next scheduled task becomes To do (`nextScheduled`, task scheduling plan M8); then `asOf`, the
  * time to pass back as `--since`.
  */
 export const formatCheck: Formatter = (data) => {
@@ -2605,6 +2660,8 @@ export const formatCheck: Formatter = (data) => {
     }
     if (d.quietWorkspaces) lines.push(`${counted(d.quietWorkspaces, 'other workspace', 'other workspaces')}: nothing new`);
   }
+  const next = d.nextScheduled;
+  if (next) lines.push(`Next scheduled: ${scheduledWords(next.at)}  ${next.task.title}  [${next.task.id}]  (workspace ${next.workspaceId})`);
   lines.push(`As of ${d.asOf}: pass it as --since next time`);
   return lines.join('\n');
 };
@@ -2832,6 +2889,9 @@ function loadTaskCountLines(counts: Record<string, any>, workspaceId: string): s
   const forNobody = Number(counts.forNobody) || 0;
   const lines = ['', `Tasks: ${todo} To do (failed included; ${forNobody} for nobody) · ${Number(counts.doing) || 0} Doing · ${Number(counts.inReview) || 0} In review: rip task list --workspace-id ${ws} --status todo,failed,doing,review`];
   if (forNobody > 0) lines.push(`  For nobody: rip task list --workspace-id ${ws} --status todo,failed --unassigned`);
+  // Task scheduling plan M8: the Scheduled tasks, which the list leaves out unless asked, soonest first.
+  const scheduled = Number(counts.scheduled) || 0;
+  if (scheduled > 0) lines.push(`  ${scheduled} Scheduled (each becomes To do at its time): rip task list --workspace-id ${ws} --status scheduled`);
   return lines;
 }
 

@@ -47,14 +47,34 @@ export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string
  * like every option error.
  */
 export function nameRenamedCommands(group: Command, renamed: Readonly<Record<string, string>>): void {
+  onUnknownCommand(group, (name, first, rest) => {
+    const replacement = renamed[name];
+    // Right under commander's line, before any line a later wrapper (the group's command list) added.
+    return replacement ? [first, `${name} is now ${replacement}.`, ...rest] : null;
+  });
+}
+
+/**
+ * A removed command with no replacement stays unknown (no alias window), and its refusal says why: commander's
+ * `error: unknown command '<name>'` loses its "(Did you mean …?)" guess (a near name would mislead) and gains
+ * `line` under it, where `nameRenamedCommands` puts its line. Only the message changes.
+ */
+export function nameRemovedCommands(group: Command, names: readonly string[], line: string): void {
+  onUnknownCommand(group, (name, first, rest) =>
+    names.includes(name) ? [first, line, ...rest.filter((text) => !/^\(Did you mean .*\?\)$/.test(text))] : null);
+}
+
+/**
+ * `group`'s `commander.unknownCommand` refusal is rewritten line by line by `rewrite` (null keeps it as it is);
+ * every other error is unchanged.
+ */
+function onUnknownCommand(group: Command, rewrite: (name: string, first: string, rest: string[]) => string[] | null): void {
   const previous = group.error;
   group.error = function (this: Command, message: string, options?: ErrorOptions): never {
     const name = options?.code === 'commander.unknownCommand' ? /unknown command '([^']+)'/.exec(message)?.[1] : undefined;
-    const replacement = name ? renamed[name] : undefined;
-    if (!replacement) return previous.call(this, message, options);
-    // Right under commander's line, before any line a later wrapper (the group's command list) added.
-    const [first, ...rest] = message.split('\n');
-    return previous.call(this, [first, `${name} is now ${replacement}.`, ...rest].join('\n'), options);
+    const [first = '', ...rest] = message.split('\n');
+    const lines = name ? rewrite(name, first, rest) : null;
+    return previous.call(this, lines ? lines.join('\n') : message, options);
   };
 }
 

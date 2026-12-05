@@ -16,6 +16,8 @@ export interface DomainErrorDetails {
    * `CONFLICT`: `not_current` when a named draft version is not the file's current one.
    */
   reason?: string;
+  /** `INVALID_FIELD` on `scheduledFor` with `reason: 'past'`: the server's clock, which the time was not after. */
+  now?: string;
   /** `CONFLICT` `not_current`: the draft file's id. */
   artifact?: string;
   /** `CONFLICT` `not_current`: that file's current version. A malformed one is dropped whole. */
@@ -180,16 +182,16 @@ export interface TaskPrincipalDetails {
 export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'decide', 'report'] as const;
 export type TaskMove = (typeof TASK_MOVES)[number];
 /** The server's `TASK_WAITS_ON_WHO`, `TASK_WAITS_ON_TO` and `TASK_MOVE_REFUSALS` (the same file). */
-const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone'] as const;
-const TASK_WAITS_ON_TO = ['do', 'decide', 'finish', 'retry'] as const;
+const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone', 'schedule'] as const;
+const TASK_WAITS_ON_TO = ['do', 'decide', 'finish', 'retry', 'arrive'] as const;
 const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
   'WORKSPACE_FORBIDDEN', 'LINK_SESSION_FORBIDDEN', 'TASK_IN_REVIEW', 'TASK_TAKEN', 'TASK_NOT_STARTED', 'TASK_ALREADY_DONE',
-  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED',
+  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED',
 ]);
 /** The codes whose refusal carries the task's answer as `task` (the server's `answerCodes`, apps/backend/src/execution/failure.ts). */
 const TASK_ANSWER_CODES: ReadonlySet<string> = new Set([
   'TASK_TAKEN', 'TASK_IN_REVIEW', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_STARTED', 'TASK_CLOSED', 'TASK_ALREADY_DONE',
-  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED',
+  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED',
 ]);
 /** Whose turn a task is, as the server's `waitsOn` says it (task turns design § 5.1). */
 export interface TaskWaitsOnDetails {
@@ -206,6 +208,8 @@ export interface TaskWaitsOnDetails {
 export interface TaskAnswerDetails {
   id?: string;
   status?: string;
+  /** While the task is Scheduled: when it becomes To do (task scheduling plan M8); null on any other status. */
+  scheduledFor?: string | null;
   waitsOn?: TaskWaitsOnDetails | null;
   moves?: TaskMove[];
   holder?: TaskHolderDetails | null;
@@ -297,13 +301,15 @@ const SKILL_INVALID_REASONS: ReadonlySet<string> = new Set([
 export const INPUT_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'INVALID_FIELD', 'INVALID_SORT_COLUMN', 'INVALID_FILTER_COLUMN', 'INVALID_FILTER', 'INVALID_SCHEMA', 'INVALID_CSV',
 ]);
+/** The server's refusals of a task's time (`resolveSchedule`, apps/backend/src/api/service/task-schedule.ts). */
+const SCHEDULE_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['past', 'no_time_zone']);
 /** The server's CSV header rules (`csvColumnRefusal`, apps/backend/src/api/service/csv-parser.ts). */
 const CSV_COLUMN_RULES: ReadonlySet<string> = new Set(['column_name', 'duplicate_column']);
 /** The server's `INVALID_CSV` reasons (apps/backend/src/api/service/csv-parser.ts). */
 const CSV_REASONS: ReadonlySet<string> = new Set(['unbalanced_quote']);
 /** The server's `NOT_FOUND_RESOURCES` (apps/backend/src/execution/failure.ts). */
 const NOT_FOUND_RESOURCES: ReadonlySet<string> = new Set([
-  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'bundle', 'team', 'account', 'connection', 'message', 'output', 'definition',
+  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'team', 'account', 'connection', 'message', 'output', 'definition',
 ]);
 /** The server's `ROW_QUERY_AVAILABLE_MAX` and `TABLE_COLUMN_NAME_MAX` (apps/backend/src/db/models/table-schema.ts). */
 const AVAILABLE_MAX = 259;
@@ -347,6 +353,11 @@ function inputRefusalDetails(code: string, body: Record<string, unknown>): Domai
   if (typeof body.rule === 'string' && CSV_COLUMN_RULES.has(body.rule)) details.rule = body.rule;
   if (typeof body.reason === 'string' && (CSV_REASONS.has(body.reason) || REVIEW_REFUSAL_REASONS.has(body.reason))) details.reason = body.reason;
   if (code === 'INVALID_FIELD' && body.reason === 'tokenrip') details.reason = 'tokenrip';
+  // A task's time refused (task scheduling plan M8): its reason, and with past the server's now.
+  if (code === 'INVALID_FIELD' && SCHEDULE_REFUSAL_REASONS.has(body.reason)) {
+    details.reason = body.reason as string;
+    if (body.reason === 'past' && typeof body.now === 'string' && ISO_DATE.test(body.now)) details.now = body.now;
+  }
   return details;
 }
 
@@ -577,7 +588,7 @@ function outputDetails(value: unknown): OutputDetails | undefined {
 }
 
 /** The server's `TASK_STATUSES` (apps/backend/src/db/models/task-vocabulary.ts). */
-const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed']);
+const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed', 'scheduled']);
 const nullableShortString = (value: unknown): value is string | null => value === null || shortString(value);
 
 /** An account already checked: `former` comes through only as the server sends it, true. */
@@ -614,6 +625,7 @@ function taskAnswerDetails(value: unknown): TaskAnswerDetails | undefined {
   const task: TaskAnswerDetails = {};
   if (typeof t.id === 'string' && ANY_UUID.test(t.id)) task.id = t.id;
   if (typeof t.status === 'string' && TASK_STATUSES.has(t.status)) task.status = t.status;
+  if (t.scheduledFor === null || (typeof t.scheduledFor === 'string' && ISO_DATE.test(t.scheduledFor))) task.scheduledFor = t.scheduledFor;
   const waitsOn = t.waitsOn as Record<string, unknown> | null | undefined;
   if (waitsOn === null) task.waitsOn = null;
   else if (waitsOn && typeof waitsOn === 'object' && (TASK_WAITS_ON_WHO as readonly unknown[]).includes(waitsOn.who)
@@ -757,7 +769,7 @@ function workspaceRequiredCandidates(value: unknown): WorkspaceCandidateDetails[
 }
 
 /** The server's `TRASH_ITEM_TYPES` (apps/backend/src/api/service/trash-contract.ts). */
-const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'bundle', 'folder', 'workspace']);
+const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'folder', 'workspace']);
 const TRASH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 

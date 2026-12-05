@@ -33,5 +33,5 @@ export { skillList, skillGet, skillPublish, skillShare, skillDelete, skillInstal
 export { SKILL_STUB_MARKER, defaultSkillTarget, skillTargetDir, renderStub, syncStubs } from './skill-stubs.js';
 export type { SkillTarget, StubEntry, StubInstaller, StubMarker, StubSyncResult } from './skill-stubs.js';
 export type { SkillCatalogEntry, SkillView, SkillOwner } from './commands/skill.js';
-export { walkFiles } from './zip.js';
-export type { WalkedFile } from './zip.js';
+export { walkFiles } from './walk-files.js';
+export type { WalkedFile } from './walk-files.js';

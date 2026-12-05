@@ -10,7 +10,7 @@ export interface TrashListOptions {
   team?: string;
   /** Another account's own trash, by id or alias (platform admins only). */
   account?: string;
-  /** One type only: artifact, bundle, folder or workspace. */
+  /** One type only: artifact, folder or workspace. */
   type?: string;
   limit?: string;
   offset?: string;

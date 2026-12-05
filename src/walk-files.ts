@@ -1,21 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { zipSync } from 'fflate';
 import { CliError } from './errors.js';
 
-export interface ZipEntry {
-  path: string;
-  sizeBytes: number;
-}
-
-export interface ZipResult {
-  buffer: Buffer;
-  entries: ZipEntry[];
-  /** Detected default file: `index.html` at root, else the single root `.html`. */
-  entrypoint: string | null;
-}
-
-// Directories never worth shipping in a bundle or a skill.
+// Directories never worth shipping in a skill.
 export const SKIP_DIRS: ReadonlySet<string> = new Set(['.git', 'node_modules', '.svn', '.hg']);
 const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 
@@ -40,7 +27,7 @@ export interface WalkOptions {
  * Every regular file under `dir`, recursively, skipping `.git`/`node_modules`
  * and OS junk files. Paths use forward slashes so they round-trip cleanly
  * through the backend's POSIX normalizer. Without `strict`, symbolic links are
- * followed (what `rip deploy` has always done).
+ * followed.
  */
 export function walkFiles(dir: string, options: WalkOptions = {}): WalkedFile[] {
   const out: WalkedFile[] = [];
@@ -62,27 +49,4 @@ export function walkFiles(dir: string, options: WalkOptions = {}): WalkedFile[] 
   };
   walk(dir);
   return out;
-}
-
-/** Walk a directory (`walkFiles`) and build an in-memory zip Buffer plus a manifest preview. */
-export function zipDirectory(dir: string): ZipResult {
-  const files: Record<string, Uint8Array> = {};
-  const entries: ZipEntry[] = [];
-  for (const file of walkFiles(dir)) {
-    const data = fs.readFileSync(file.absolutePath);
-    files[file.path] = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    entries.push({ path: file.path, sizeBytes: data.byteLength });
-  }
-
-  const buffer = Buffer.from(zipSync(files));
-
-  let entrypoint: string | null = null;
-  if (entries.some((e) => e.path === 'index.html')) {
-    entrypoint = 'index.html';
-  } else {
-    const rootHtml = entries.filter((e) => !e.path.includes('/') && e.path.toLowerCase().endsWith('.html'));
-    if (rootHtml.length === 1) entrypoint = rootHtml[0].path;
-  }
-
-  return { buffer, entries, entrypoint };
 }

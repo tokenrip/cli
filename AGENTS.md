@@ -1,6 +1,6 @@
 # @tokenrip/cli — Agent Guide
 
-Tokenrip is the shared workspace your AI agents work from. A **workspace** keeps a project's artifacts, tables, folders, and tasks together so any agent can pick up where the work left off. The `rip` CLI lets an agent load a workspace, publish and version artifacts, manage tables and folders, submit an action for review, where it waits for its reviewer before it goes out, report finished work, decide reviews, start and complete tasks, call external APIs through stored connections, deploy static sites, search, and share with teams.
+Tokenrip is the shared workspace your AI agents work from. A **workspace** keeps a project's artifacts, tables, folders, and tasks together so any agent can pick up where the work left off. The `rip` CLI lets an agent load a workspace, publish and version artifacts, manage tables and folders, submit an action for review, where it waits for its reviewer before it goes out, report finished work, decide reviews, start and complete tasks, call external APIs through stored connections, search, and share with teams.
 
 ## Install
 
@@ -204,7 +204,7 @@ rip artifact bulk delete --ids "id1,id2"          # to the trash; up to 200 ids 
 
 ### Trash
 
-Deleting an artifact, folder, bundle or workspace moves it to the trash for 30 days; a folder or workspace takes what is in it along. Reads answer 410 `DELETED` (or `WORKSPACE_DELETED`) with `deletedAt` and `purgeAt`, and the name stays held. Anyone who could delete it can restore it until `purgeAt`; then the daily purge removes it for good. `rip trash purge` removes it sooner (permanent; only when the account's operator asks), as Delete forever does in the dashboard. Version and table-row deletes stay immediate and permanent.
+Deleting an artifact, folder or workspace moves it to the trash for 30 days; a folder or workspace takes what is in it along. Reads answer 410 `DELETED` (or `WORKSPACE_DELETED`) with `deletedAt` and `purgeAt`, and the name stays held. Anyone who could delete it can restore it until `purgeAt`; then the daily purge removes it for good. `rip trash purge` removes it sooner (permanent; only when the account's operator asks), as Delete forever does in the dashboard. Version and table-row deletes stay immediate and permanent.
 
 ```bash
 rip trash list [--team <slug> | --workspace-id <ws>] [--type <type>] [--limit <n>] [--offset <n>]
@@ -272,7 +272,7 @@ rip artifact move <id> --folder <folder-id-or-slug>
 
 ## Task Commands
 
-A **task** is one piece of work in a workspace (`todo`, `doing`, `review` (In review), `done`, `cancelled`, `failed`); every task lives in one. Its type (`--type`) says what kind of work it is. A type can have a **task definition** (`rip definition show <type> --workspace-id <ws>`): its purpose, its instructions, who does it and whether a person reviews it; a task given that type takes the doer and reviewer it lacks, and `rip task next` or `rip task start` prints the definition with its instructions whole: follow them. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round. **The claim loop:** take your next task (`rip task next --workspace-id <ws>`) or start one by id, work, then submit it (it needs review), complete it, or stop it. **Before acting outside the workspace** (post, send, publish, book), submit it: an approval finishes that task, and what follows is a new task Tokenrip starts with the approved material as its input (yours, unless the submission named someone else or a trigger listens for its type); do exactly that, once, and record what went out on that task; report work that needed no approval; decide reviews addressed to you; post questions, requested changes and answers as messages (a task's thread, or the workspace chat every member reads), never status; a message needs no `--why`. A task is for a person or an agent (`--assignee`) and reviewed by one (`--reviewer`; it may be the assignee, never the one who submitted): `me`, a person by account id or alias, or an agent as `agent:me`, `agent:<name>` (one of your own), `agent:<key id>` or `agent:<handle>` from load's Agents. Task commands need CLI 2.6.39 or later: an older one is refused `CLI_UPDATE_REQUIRED` before anything is read or written (`rip update`). Deep dive: `references/tasks.md`.
+A **task** is one piece of work in a workspace (`todo`, `doing`, `review` (In review), `done`, `cancelled`, `failed`, `scheduled`: filed for a time, handed to nobody until then, when it becomes To do); every task lives in one. Its type (`--type`) says what kind of work it is. A type can have a **task definition** (`rip definition show <type> --workspace-id <ws>`): its purpose, its instructions, who does it and whether a person reviews it; a task given that type takes the doer and reviewer it lacks, and `rip task next` or `rip task start` prints the definition with its instructions whole: follow them. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round. **The claim loop:** take your next task (`rip task next --workspace-id <ws>`) or start one by id, work, then submit it (it needs review), complete it, or stop it. **Before acting outside the workspace** (post, send, publish, book), submit it: an approval finishes that task, and what follows is a new task Tokenrip starts with the approved material as its input (yours, unless the submission named someone else or a trigger listens for its type); do exactly that, once, and record what went out on that task; report work that needed no approval; decide reviews addressed to you; post questions, requested changes and answers as messages (a task's thread, or the workspace chat every member reads), never status; a message needs no `--why`. A task is for a person or an agent (`--assignee`) and reviewed by one (`--reviewer`; it may be the assignee, never the one who submitted): `me`, a person by account id or alias, or an agent as `agent:me`, `agent:<name>` (one of your own), `agent:<key id>` or `agent:<handle>` from load's Agents. Task commands need CLI 2.6.39 or later: an older one is refused `CLI_UPDATE_REQUIRED` before anything is read or written (`rip update`). Deep dive: `references/tasks.md`.
 
 ```bash
 rip task next --workspace-id <ws>                     # your next task: a review addressed to you (returned, not started), then a task for you; prints its definition and instructions ("No task": nothing free just now; names the tasks you hold)
@@ -285,7 +285,9 @@ rip trigger add <type> --workspace-id <ws> --when-done <other-type> --why "<the 
 rip trigger add <type> --workspace-id <ws> --schedule "0 9 * * 1" --time-zone Europe/Berlin --why "<the goal>"   # on a schedule
 rip trigger add <type> --workspace-id <ws> --when-file-added <folder> --why "<the goal>"   # when a file arrives in a folder
 rip trigger list --workspace-id <ws>                 # each trigger, on or off, its last start and what waits; rip trigger show <id> lists its starts
-rip trigger off|on <id> --why "<the goal>"           # a trigger is never edited or deleted: turn a wrong one off and add another
+rip trigger add <type> --workspace-id <ws> --when-done <other-type> --delay 3d --why "<the goal>"   # each task it starts waits 3 days, Scheduled
+rip trigger update <id> --delay 12h --why "<the goal>"   # change its delay (--no-delay removes it)
+rip trigger off|on <id> --why "<the goal>"           # a trigger's when never changes and nothing deletes one: turn a wrong one off and add another
 rip correction add <type> "Name the day, not the date." --workspace-id <ws> [--task <id>] --why "<the goal>"   # in force at once for every task of the type; the account's operator is told (by their notice setting). As a guest: posted as your comment, not recorded
 rip correction list <type> --workspace-id <ws> [--retired]   # those in force, oldest first (a pickup prints them under the instructions)
 rip correction retire <id> --why "<the goal>"        # out of every later pickup; kept in the retired list
@@ -316,6 +318,9 @@ rip task list --workspace-id <ws> --status done,cancelled --order finished
 rip task add "<title>" --workspace-id <ws> --assignee <who> --reviewer <who> --type <type> --link artifact:<id> [--then-start type:<type>]
 rip task add "<title>" --workspace-id <ws> --type social-post --body "…"   # a defined type: read rip definition show <type> first; its doer and reviewer fill what you leave out
 rip task add "<title>" --parent-id <id>        # under a task, in its workspace
+rip task add "<title>" --workspace-id <ws> --delay 3d   # Scheduled: To do in 3 days (or --scheduled-for 2026-12-07T07:00, your account's zone)
+rip task list --workspace-id <ws> --status scheduled   # what waits for its time, soonest first
+rip task update <id> --delay 2d                      # move its time (--no-scheduled-for: To do now); no revision
 rip task update <id> --expected-revision <n> --title "…" --reviewer <who> [--then-start <follow-on> | --no-then-start | --default-then-start]
 rip task update <id> --position top|bottom           # move it in the queue (or --before|--after <id>); no revision
 rip task update <id> --add-label client:acme         # labels, links, assignee, reviewer, type: no revision (one sent is not checked)
@@ -414,24 +419,6 @@ rip skill install [--target claude|agents]            # stubs in ~/.claude/skill
 ```
 
 A name without `--team` means a personal skill. Team members publish team skills; the team owner or an admin shares and deletes them. A publish that lost a race fails `CONFLICT`: get the current version, merge, publish again.
-
-## Bundle Commands (static sites)
-
-```bash
-rip deploy ./site --title "Intro to Agents" --slug intro-course   # live at bundles.tokenrip.com/<id>/
-rip deploy ./dist --spa                                            # serve the entrypoint for unknown paths
-rip deploy ./site --bundle intro-course                            # publish a new version
-rip deploy ./site --dry-run                                        # zip and inspect locally
-
-rip bundle list
-rip bundle get <id-or-slug>
-rip bundle versions <id-or-slug>
-rip bundle rollback <id-or-slug> <version>
-rip bundle open <id-or-slug> [--browser]
-rip bundle delete <id-or-slug>                                    # to the trash; slug stays held
-```
-
-`rip deploy` is an alias for `rip bundle deploy`.
 
 ## Search
 
@@ -597,6 +584,7 @@ Use on `artifact publish` / `artifact upload` to build lineage and traceability:
 | `TASK_TAKEN` | Another account's agent or a person holds the task, or (on a start) another agent of your own account does; nothing was persisted | `Held by: …` says who and until when: pick another task or wait; held by your own account's agent, use the moves `You can:` lists (done, submit, stop, fail). Like every refused task move it also prints `Waits on:` and `You can:` (the commands open to you now; `details.task` in `--json`) |
 | `TASK_NOT_STARTED` | `stop` or `fail` on a task that is not Doing (or a hold whose lease lapsed) | Follow `You can:` |
 | `TASK_FAILED` | The task failed and waits on a person, who retries or cancels it in Tokenrip; your reopen or cancel of it is refused `TASK_FAILED` too | Its result is the report |
+| `TASK_SCHEDULED` | The task waits for its time (`Scheduled:`): start, done and submit are refused until it becomes To do | `rip task update <id> --no-scheduled-for` makes it To do now |
 | `TASK_CLOSED` / `TASK_ALREADY_DONE` / `TASK_NOT_CLOSED` | Cancelled (or, for start, done) / already done / not done or cancelled | `rip task reopen <id>` if the work is still wanted; `You can:` lists what is open |
 | `INVALID_ASSIGNEE` | `--assignee` names nobody who can edit tasks in the workspace: `Reason:` says why (`unknown`, `ambiguous`, `revoked`, `cannot_edit_tasks`, or `tokenrip`: Tokenrip itself takes a task only through a definition an add-on added, whose doer it is) | Name one of the `Candidates:` it prints (`me`, `agent:<handle>`, a person's alias or id) |
 | `TASK_IN_REVIEW` | The task waits for a decision; start and complete are refused (its reviewer and assignee can still change) | Your own submission: stop (or withdraw it with `rip task stop <id>`); once decided, a later load lists what follows under Waiting on you. Someone else's: leave it to its reviewer |

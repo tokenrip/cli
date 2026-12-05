@@ -8,7 +8,7 @@ import { CliError } from '../errors.js';
 import { loadIdentities, resolveCurrentIdentity, signInsForAccount } from '../identities.js';
 import { outputSuccess } from '../output.js';
 import { loadTeams, resolveTeam } from '../teams.js';
-import { SKIP_DIRS, walkFiles } from '../zip.js';
+import { SKIP_DIRS, walkFiles } from '../walk-files.js';
 import { findSkillCheckout, recordSkillCheckout } from '../skill-checkouts.js';
 import { SKILL_TARGETS, defaultSkillTarget, isSkillTarget, skillTargetDir, syncStubs } from '../skill-stubs.js';
 import {
