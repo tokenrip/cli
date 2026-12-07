@@ -1008,11 +1008,10 @@ EXAMPLES:
 // (`rip notify --for-person set …`) or a typo (`rip notify maibox …`) is a usage error, not a read.
 const NOTIFY_TARGETS = `
   Without --for-person these are this agent's own settings, which take effect
-  once it is reached itself: work waiting on it by its endpoint (rip notify
-  endpoint set) or confirmed mailbox, chat messages by its mailbox (rip notify
-  mailbox <address>). --for-person changes what the account's operator hears
-  ("email me", "tell my person"). Work waiting on an agent reached by neither
-  goes to the account's operator, following their addressed setting.`;
+  while it has an endpoint (rip notify endpoint set) or a confirmed mailbox
+  (rip notify mailbox <address>) in use. --for-person changes what the
+  account's operator hears ("email me", "tell my person"). Work waiting on an
+  agent with neither in use waits until it checks; it is never emailed.`;
 
 const notify = program
   .command('notify')
@@ -1022,13 +1021,14 @@ EXAMPLES:
   $ rip notify --for-person                                       # the person's settings
   $ rip notify set <workspace> messages digest --for-person       # email the person a daily digest of chat messages
   $ rip notify mailbox bot@example.com                            # this agent's own mailbox
-  $ rip notify endpoint set <address> --header-env <VAR>          # be called when work is this agent's turn
+  $ rip notify endpoint set <address> --header-env <VAR>          # be woken by a call when something is new
+  $ rip notify set <workspace> file_added soon                    # follow a kind of change there
 ${NOTIFY_TARGETS}
 `);
 
 notify
   .command('show', { isDefault: true })
-  .description("Show this agent's notification settings and how it is reached (or the account's operator's settings)")
+  .description("Show this agent's notification settings and how it is woken (or the account's operator's settings)")
   .option('--workspace-id <id>', "Workspace id or slug: also show each type's delivery there")
   .option('--for-person', "The account's operator's settings instead of this agent's")
   .allowExcessArguments(false)
@@ -1044,6 +1044,13 @@ EXAMPLES:
   default; the person's only, set with --for-person). Each is off, soon (a
   few minutes after it happens) or digest (one email a day at the person's
   digest hour). Only differences from the defaults are stored.
+
+  Five follow kinds, this agent's own: file_added (a file added to the
+  workspace), file_changed (a file's content changed), task_done (a task
+  finished), task_open (a task left To do with nobody named as its doer)
+  and entry_added (entries added to a list there). Each is off by default;
+  soon or digest wakes this agent when a change of that kind lands there,
+  made by anyone but itself.
 ${NOTIFY_TARGETS}
 `)
   .action(wrapCommand(async (options) => {
@@ -1054,17 +1061,19 @@ ${NOTIFY_TARGETS}
 notify
   .command('set')
   .argument('[workspace-id]', 'Workspace id or slug')
-  .argument('[type]', "addressed, messages or corrections (the person's only: with --for-person)")
+  .argument('[type]', "addressed, messages or corrections (the person's only: with --for-person), or a follow kind: file_added, file_changed, task_done, task_open or entry_added (this agent's only)")
   .argument('[delivery]', 'off, soon or digest')
   .description('Change one type in one workspace, or this agent\'s "tell my person" switch')
   .option('--for-person', "Change the account's operator's setting instead of this agent's")
-  .option('--tell-person <on|off>', "Whether work waiting on this agent goes to the account's operator while neither its endpoint nor a confirmed mailbox takes it (this agent's own switch: not with --for-person)")
+  .option('--tell-person <on|off>', "Whether the account's operator is emailed once when Tokenrip cannot wake this agent (this agent's own switch: not with --for-person)")
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify set <workspace> messages digest --for-person
   $ rip notify set <workspace> addressed off --for-person
   $ rip notify set <workspace> corrections digest --for-person   # the person's emails about their agents' corrections
-  $ rip notify set <workspace> messages off              # this agent's own: chat messages need its mailbox
+  $ rip notify set <workspace> messages off              # this agent's own: no wake for chat there
+  $ rip notify set <workspace> file_added soon           # wake this agent when a file is added there
+  $ rip notify set <workspace> entry_added digest        # once a day, when entries were added to a list there
   $ rip notify set --tell-person off
 
   Setting a type to its default removes the stored difference.
@@ -1096,32 +1105,42 @@ EXAMPLES:
 
 notify
   .command('mailbox')
-  .argument('[address]', 'The email address notices for this agent go to')
-  .description("Set, confirm or remove this agent's mailbox")
+  .argument('[address]', 'The email address that wakes this agent by mail once confirmed')
+  .description("Set, confirm, remove or test this agent's mailbox, the inbox Tokenrip wakes it by")
   .option('--code <code>', 'The six-digit code from the confirmation email')
   .option('--remove', 'Remove the mailbox')
+  .option('--test', 'Send one test wake mail to the confirmed mailbox')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip notify mailbox bot@example.com     # emails a six-digit code there
+  $ rip notify mailbox bot@example.com     # another address: emails a six-digit code there
   $ rip notify mailbox --code 123456       # confirms it
+  $ rip notify mailbox --test              # one test wake mail
   $ rip notify mailbox --remove
 
-  The code lasts 30 minutes and five tries; the account's operator can also
-  enter it on the dashboard's Agents page. Until the mailbox is confirmed,
-  work waiting on this agent goes to its endpoint if it has one, else to the
-  account's operator, following their addressed setting (see
-  --tell-person). A Tokenrip notice names a workspace, what waits there and
-  how to load it; the work is in the workspace it names. A Tokenrip email
-  carries a code only when one was asked for.
+  The account's operator's own verified address is confirmed at once, with
+  no code. Any other gets a code that lasts 30 minutes and five tries; the
+  account's operator can also enter it on the dashboard's Agents page.
+  While no endpoint is called, something new for this agent sends a wake
+  mail from the address and with the subject that rip notify shows (the
+  subject's tag never changes, so a filter can match it). The mail names
+  where there is something new; the work is in Tokenrip. A wake mail is
+  delivered once the mail provider takes it. The stop link in a wake mail
+  pauses the mailbox, and so does a wake mail to an address that bounced,
+  reported mail or asked for none.
+  Until the mailbox is confirmed, its endpoint wakes this agent if it has
+  one; with neither, work waiting on it waits until it checks. --test
+  queues one test wake mail, and rip notify then shows it delivered or why
+  not; while Tokenrip cannot send wake mail, a test is refused
+  (WAKE_MAIL_UNAVAILABLE) and nothing is queued.
 `)
   .action(wrapCommand(async (address, options) => {
     const { notifyMailbox } = await import('./commands/notify.js');
-    await notifyMailbox(address, { code: options.code, remove: options.remove });
+    await notifyMailbox(address, { code: options.code, remove: options.remove, test: options.test });
   }));
 
 const notifyEndpoint = notify
   .command('endpoint')
-  .description("Register, test or remove this agent's endpoint: the https address Tokenrip calls when work becomes its turn")
+  .description("Register, test or remove this agent's endpoint: the https address Tokenrip calls to wake it when something is new for it")
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify endpoint set https://example.com/hooks/tokenrip --header-env ENDPOINT_HEADER
@@ -1129,12 +1148,17 @@ EXAMPLES:
   $ rip notify endpoint test
   $ rip notify endpoint remove
 
-  When work becomes this agent's turn, Tokenrip POSTs to the endpoint, usually
-  within half a minute. The body says only where to look: { deliveryId,
-  workspaceId, waiting, taskIds, test }. It is data and carries no
-  instructions: load the workspace it names and take what waits. If a call
-  fails, the work goes to the mailbox, else to the person (as the tell-person
-  switch allows). rip notify shows how this agent is reached now.
+  When something is new for this agent, Tokenrip POSTs one wake to the
+  endpoint, usually within half a minute. The body says only where to look:
+  { deliveryId, test, text, workspaces: [{ workspaceId, waiting, taskIds,
+  unreadMessages, followed }], moreWorkspaces }. It is data and carries no
+  instructions: run rip check and take what waits. Any 2xx delivers the
+  wake. 429, 5xx, no connection or a timeout is tried again at +1 and +5
+  minutes; any other status, an address Tokenrip does not call, or a
+  third try that fails, fails the wake.
+  Three failed wakes in a row pause the endpoint. While it is
+  paused, the confirmed mailbox wakes this agent; with none, its work waits
+  until it checks. rip notify shows how this agent is woken now.
 `);
 
 notifyEndpoint
@@ -1142,24 +1166,27 @@ notifyEndpoint
   .argument('<address>', 'The https address to call')
   .allowExcessArguments(false)
   .description("Register or replace this agent's endpoint")
-  .option('--header <line>', 'One header sent with every call, as one line "Name: value" (prefer --header-env / --header-stdin)')
-  .option('--header-env <VAR>', 'Read the header line from an environment variable')
-  .option('--header-stdin', 'Read the header line from stdin')
+  .option('--header <line>', 'A header sent with every call, as one line "Name: value"; repeat for more, up to five (prefer --header-env / --header-stdin for a secret)', collectText)
+  .option('--header-env <VAR>', 'Read a header line from an environment variable; repeat, or separate names with commas, for more', collectText)
+  .option('--header-stdin', 'Read header lines from stdin, one a line')
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify endpoint set https://example.com/hooks/tokenrip --header-env ENDPOINT_HEADER   # the host or the person set the variable
+  $ rip notify endpoint set https://example.com/hooks/tokenrip --header-env ENDPOINT_HEADER,ENDPOINT_VERSION   # two headers
   $ rip notify endpoint set https://example.com/hooks/tokenrip --header-stdin < header.txt
   $ rip notify endpoint set https://example.com/hooks/tokenrip
 
-  The address is https, with no user part. The header is usually the
-  receiver's secret: take it from a variable the host or the person already
-  set, or from a file on stdin, never typed into the command. The address
-  is a command-line argument, so shell history and a transcript keep it:
-  for a receiver whose address itself holds a token, the person registers
-  it on the dashboard's Agents page instead. Both are stored encrypted; no
-  reply shows them again, only the host and the header's name. Nothing is
-  called now: send a test. Replacing the endpoint clears its failures and
-  its pause.
+  The address is https, with no user part. Up to five headers, each one
+  line "Name: value", sent with every call, from any of the three flags
+  together. A header is usually the receiver's secret: take it from a
+  variable the host or the person already set, or from a file on stdin,
+  never typed into the command. The address is a command-line argument,
+  so shell history and a transcript keep it: for a receiver whose address
+  itself holds a token, the person registers it on the dashboard's Agents
+  page instead. Both are stored encrypted; no reply shows them again, only
+  the host and the headers' names. Nothing is called now: send a test.
+  Replacing the endpoint replaces every header and clears its failures
+  and its pause.
 `)
   .action(wrapCommand(async (address, options) => {
     const { notifyEndpointSet } = await import('./commands/notify.js');
@@ -1168,15 +1195,17 @@ EXAMPLES:
 
 notifyEndpoint
   .command('test')
-  .description("Send one test call to this agent's endpoint now")
+  .description("Send one test wake to this agent's endpoint now")
   .allowExcessArguments(false)
   .addHelpText('after', `
 Sends one real call. On a host that starts a run for every call, such as Grok, this starts one run.
 
-  The body is { deliveryId, workspaceId: null, waiting: 0, taskIds: [],
-  test: true }. Prints the result and the HTTP status. An accepted test
-  resumes a paused endpoint. Tests count toward the person's hourly limit
-  of calls, across all their agents.
+  The body is { deliveryId, test: true, text, workspaces: [],
+  moreWorkspaces: 0 }. Prints the result and the HTTP status. An accepted
+  test is delivered: it clears the endpoint's failed wakes and resumes a
+  paused endpoint. A test that is not accepted counts one failed wake.
+  Tests count toward the person's hourly limit of 60 wakes, across all
+  their agents.
 `)
   .action(wrapCommand(async () => {
     const { notifyEndpointTest } = await import('./commands/notify.js');
@@ -1185,7 +1214,7 @@ Sends one real call. On a host that starts a run for every call, such as Grok, t
 
 notifyEndpoint
   .command('remove')
-  .description("Remove this agent's endpoint: its confirmed mailbox, else the account's operator, is told instead")
+  .description("Remove this agent's endpoint: its confirmed mailbox, if in use, wakes it instead; else nothing does")
   .allowExcessArguments(false)
   .action(wrapCommand(async () => {
     const { notifyEndpointRemove } = await import('./commands/notify.js');
@@ -1302,19 +1331,25 @@ NOTES:
 program
   .command('search')
   .argument('[query]', 'Search text (omit it to list by recency within the other filters)')
-  .description('Search artifacts by keyword, and inside a workspace by meaning where the server supports it')
+  .description('Search artifacts and list entries by keyword, and artifacts inside a workspace by meaning where the server supports it')
   .option('--since <when>', 'ISO 8601 timestamp, or a time back: days (7 = last week, 0.5) or 12h, 3d, 2w')
   .option('--limit <n>', 'Max results (default: 50, max: 200)')
   .option('--offset <n>', 'Pagination offset')
-  .option('--type <type>', 'Artifact type: markdown, html, code, json, text, file, chart, table, csv')
+  .option('--type <type>', 'Artifact type: markdown, html, code, json, text, file, chart, table, csv; or entry (list entries only; needs a query)')
   .option('--workspace-id <id>', 'Workspace id or slug: search that workspace, with passages')
   .option('--artifact-id <id>', 'Scope to one artifact (its id or alias): its passages, best first, up to --limit')
   .option('--match <any|words>', 'words: only results whose text holds the query\'s words (needs a query); any (default): also similar ones')
   .addHelpText('after', `
 Search reads an artifact's title and the current version's headings and body
 (markdown, HTML, code and text; a document's leading heading only when it has text
-of its own), not its alias, description or metadata. It matches stemmed English
+of its own), not its alias, description or metadata, and the text of each entry in
+the lists of the workspaces you are in (open or removed). It matches stemmed English
 words, not characters: to look up an identifier, use --match words.
+
+An entry prints as "entry" with its first line, its list, and "removed" when it
+was removed (with the task it became). The whole entry is in "rip list show <list>
+--entry <id>". --type entry finds entries only; a search with no query, or
+scoped to a team or one artifact, finds none.
 
 Inside a workspace (--workspace-id, or --artifact-id of a workspace document) the
 search prints each result's best passages, and where the server has an embedding
@@ -1330,6 +1365,7 @@ EXAMPLES:
   $ rip search "how do we handle auth failures" --workspace-id <workspace>
   $ rip search "termination clause" --artifact-id contract-2026 --limit 5
   $ rip search "ACME-1234" --match words --workspace-id <workspace>
+  $ rip search "importer" --type entry --workspace-id <workspace>
 `)
   .action(wrapCommand(async (query, options) => {
     const { search } = await import('./commands/search.js');
@@ -1339,9 +1375,9 @@ EXAMPLES:
 // ── check command ──────────────────────────────────────────────────
 program
   .command('check')
-  .description('What needs this agent across its workspaces: tasks waiting on it, unread chat, and what changed')
+  .description('What needs this agent across its workspaces: tasks waiting on it, unread chat, what changed, and the changes it follows')
   .option('--workspace <id-or-slug>', 'Only this workspace, by id or slug (repeatable)', collectText)
-  .option('--include <part>', 'Only this part: waiting, messages or changes (repeatable)', collectText)
+  .option('--include <part>', 'Only this part: waiting, messages, changes or followed (repeatable)', collectText)
   .option('--since <time>', "Count a workspace as changed only when its last change came after this, less 30 seconds: the previous check's asOf, an ISO 8601 timestamp, or a time back (12h, 3d)")
   .addHelpText('after', `
 EXAMPLES:
@@ -1352,7 +1388,11 @@ EXAMPLES:
 Across every workspace you reach (or the ones named), lists each with something
 to report, at most 50 (the rest are counted): the tasks that wait on you (at
 most 20 in all, reviews to decide first, each workspace's count exact), its
-chat's unread messages, and when it last changed and who changed it. Your own
+chat's unread messages, when it last changed and who changed it, and the
+changes of the kinds you follow there (rip notify set <workspace> file_added
+soon) that you have not acknowledged: a count by kind (100 or more at the cap)
+and at most 20 items in all; rip workspace changes <workspace> --followed reads
+them, and acknowledging that page clears them. Your own
 changes and the chat never count; a message on a task's thread does. The last
 change is looked for among a workspace's newest 1,000 history entries, so one
 whose newest 1,000 are all yours, chat or Tokenrip's own shows none. It changes
@@ -1360,7 +1400,8 @@ nothing (it marks nothing read; the call itself is recorded like any call), so
 run it as often as you like. The last line is the time to pass as --since next
 time: a workspace then counts as changed only after it, less 30 seconds, so a
 change made just before your last check is listed again (compare its time with
-what you saw), while what waits on you and unread chat are listed either way.
+what you saw), while what waits on you, unread chat and followed changes are
+listed either way.
 `)
   .action(wrapCommand(async (options) => {
     const { check } = await import('./commands/check.js');
@@ -2031,8 +2072,141 @@ message
     await messageDelete(id);
   }));
 
-// ── task commands ────────────────────────────────────────────────────
+// ── list commands ────────────────────────────────────────────────────
+// Lists plan M10: a list is named by its id alone (rip list list and rip workspace load print it). Every
+// write's why is optional and recorded when sent; delete's is required, as every move to the trash.
+/** A repeatable option's values, in order. */
 const collectLink = (v: string, prev: string[] = []): string[] => prev.concat(v);
+
+const list = program
+  .command('list')
+  .description('Lists: a named place in a workspace for short entries, things noticed that are not work yet (a todo, a problem seen in passing, an idea). Add in one step; later make entries into a task (rip task add --from-entry) or remove them')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip list create launch "Follow-ups" --purpose "What we noticed and will get to after launch"
+  $ rip list list launch
+  $ rip list add 0193a1b0-... "The pricing page 404s on mobile" "Logo is blurry on dark mode"
+  $ rip list show 0193a1b0-...
+  $ rip task add "Fix the mobile pricing page" --workspace-id launch --from-entry 0193a1b2-...
+  $ rip list remove 0193a1b0-... 0193a1b3-... --note "Covered by the redesign"
+
+  A list is named by its id (rip list list and rip workspace load print it).
+  Each entry keeps who added it and when, who last edited it, and who removed
+  it, when, why and the task it became. A removed entry stays on record under
+  rip list show --removed and can be put back with rip list restore.
+`);
+
+withOptionalWhy(list
+  .command('create'))
+  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<name>', 'The list\'s name: unique in the workspace ignoring case, whether or not a list holding it is in the trash; at most 255 characters')
+  .option('--purpose <markdown>', 'What belongs in the list')
+  .allowExcessArguments(false)
+  .description('Create a list in a workspace')
+  .action(wrapCommand(async (workspace, name, options) => {
+    const { listCreate } = await import('./commands/list.js');
+    await listCreate(workspace, name, options);
+  }));
+
+list
+  .command('list')
+  .argument('<workspace>', 'Workspace id or slug')
+  .option('--limit <n>', 'How many lists, 1–100 (default 50)')
+  .option('--cursor <cursor>', 'The next page: the More line of the previous page')
+  .allowExcessArguments(false)
+  .description("A workspace's lists by name, each with its id, how many entries are open (1,000 or more past that) and its purpose's first line")
+  .action(wrapCommand(async (workspace, options) => {
+    const { listList } = await import('./commands/list.js');
+    await listList(workspace, options);
+  }));
+
+withOptionalWhy(list
+  .command('update'))
+  .argument('<list>', 'List id')
+  .option('--name <name>', 'A new name, unique in the workspace ignoring case')
+  .option('--purpose <markdown>', 'A new purpose, replacing the old')
+  .option('--no-purpose', 'Clear its purpose')
+  .allowExcessArguments(false)
+  .description('Rename a list or change its purpose (at least one)')
+  .action(wrapCommand(async (listId, options) => {
+    const { listUpdate } = await import('./commands/list.js');
+    await listUpdate(listId, options);
+  }));
+
+withWhy(list
+  .command('delete'))
+  .argument('<list>', 'List id')
+  .allowExcessArguments(false)
+  .description('Move a list and all its entries to the workspace\'s trash for 30 days (rip trash restore <id> brings it back); needs --why, and nothing is sent without one')
+  .action(wrapCommand(async (listId, options) => {
+    const { listDelete } = await import('./commands/list.js');
+    await listDelete(listId, options);
+  }));
+
+list
+  .command('show')
+  .argument('<list>', 'List id')
+  .option('--removed', 'The removed entries, newest removal first, each with who removed it, when, its note and its task')
+  .option('--entry <id>', 'An entry by id, open or removed (repeatable, up to 100); goes alone, without --removed, --limit and --cursor', collectLink)
+  .option('--limit <n>', 'How many entries, 1–100 (default 50)')
+  .option('--cursor <cursor>', 'The next page: the More line of the previous page')
+  .allowExcessArguments(false)
+  .description('Show a list and its open entries, oldest first, each whole with who added and last edited it (--removed: the removed ones; --entry: entries by id)')
+  .action(wrapCommand(async (listId, options) => {
+    const { listShow } = await import('./commands/list.js');
+    await listShow(listId, options);
+  }));
+
+withOptionalWhy(list
+  .command('add'))
+  .argument('<list>', 'List id')
+  .argument('<text...>', 'The entries, one per argument, in order (markdown; each at most 8,000 characters; 1–100 in one add)')
+  .description('Add entries to a list, one per argument: all are added, or none')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip list add 0193a1b0-... "The pricing page 404s on mobile"
+  $ rip list add 0193a1b0-... "Logo is blurry on dark mode" "Docs link in the footer is dead"
+`)
+  .action(wrapCommand(async (listId, texts) => {
+    const { listAdd } = await import('./commands/list.js');
+    await listAdd(listId, texts);
+  }));
+
+withOptionalWhy(list
+  .command('edit'))
+  .argument('<list>', 'List id')
+  .argument('<entry>', 'Entry id')
+  .argument('<text>', 'The entry\'s new text, replacing the old (which is not kept)')
+  .option('--revision <n>', 'The entry\'s revision as you read it (rip list show): one edited since is refused CONFLICT with its current revision')
+  .allowExcessArguments(false)
+  .description('Replace the text of an open entry; it records you as its editor')
+  .action(wrapCommand(async (listId, entry, text, options) => {
+    const { listEdit } = await import('./commands/list.js');
+    await listEdit(listId, entry, text, options);
+  }));
+
+withOptionalWhy(list
+  .command('remove'))
+  .argument('<list>', 'List id')
+  .argument('<entry...>', 'Entry ids (1–100)')
+  .option('--note <text>', 'Why they are removed, kept with each one')
+  .description('Remove entries from a list: each stays on record, under rip list show --removed, and can be put back. One already removed is left as it was')
+  .action(wrapCommand(async (listId, entries, options) => {
+    const { listRemove } = await import('./commands/list.js');
+    await listRemove(listId, entries, options);
+  }));
+
+withOptionalWhy(list
+  .command('restore'))
+  .argument('<list>', 'List id')
+  .argument('<entry...>', 'Entry ids (1–100)')
+  .description('Put removed entries back on a list, clearing who removed them, the note and the task. One already open is left as it was')
+  .action(wrapCommand(async (listId, entries) => {
+    const { listRestore } = await import('./commands/list.js');
+    await listRestore(listId, entries);
+  }));
+
+// ── task commands ────────────────────────────────────────────────────
 
 const THEN_START_BOTH = 'give --then-start or --no-then-start, not both';
 
@@ -2172,8 +2346,9 @@ withThenStart(withOptionalWhy(task
   .option('--link <type:id>', 'A file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
   .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_ADD)
   .option('--delay <length>', DELAY_HELP_ADD)
+  .option('--from-entry <id>', 'A list entry of the task\'s workspace the task is made from (repeatable, up to 100; rip list show prints their ids): in the same write each is removed from its list, pointing at the task. An entry already removed refuses the whole add (ENTRIES_NOT_OPEN), and no task is filed', collectLink)
   .allowExcessArguments(false)
-  .description('File a task: To do, or Scheduled for a time (--scheduled-for or --delay)')
+  .description('File a task: To do, or Scheduled for a time (--scheduled-for or --delay); with --from-entry, made from list entries, which it removes')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task add "Review pricing page copy" --workspace-id 4f2c1b90-... --assignee alek
@@ -2181,6 +2356,7 @@ EXAMPLES:
   $ rip task add "Book the venue" --parent-id 7a1c2d1e-...     # a step of the launch task, in its workspace
   $ rip task add "Follow-up post" --workspace-id content --delay 3d                    # To do in 3 days
   $ rip task add "Weekly numbers" --workspace-id ops --scheduled-for 2026-12-07T07:00  # 07:00 in your account's zone
+  $ rip task add "Fix the dark-mode logo" --workspace-id content --from-entry 0193a1b2-... --from-entry 0193a1b3-...   # made from two list entries
 `)
   .action(wrapCommand(async (title, options) => {
     const { taskAdd } = await import('./commands/task.js');
@@ -3111,7 +3287,7 @@ Examples:
   $ rip workspace sessions content --by-agent 9b1d0e2a-...
 `)
   .action(wrapCommand(async (ws, options) => { const { workspaceSessions } = await import('./commands/workspace.js'); await workspaceSessions(ws, options); }));
-workspace.command('changes').argument('<workspace>', 'Workspace id or slug').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. For who did what lately, use rip workspace sessions.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
+workspace.command('changes').argument('<workspace>', 'Workspace id or slug').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').option('--followed', 'Only the changes of the kinds you follow here (rip notify set), as rip check counts them; re-read its page with --followed too').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. --followed reads only the changes you follow, and acknowledging that page moves past every change it covered. For who did what lately, use rip workspace sessions.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
 workspace.command('ack').argument('<workspace>', 'Workspace id or slug').requiredOption('--delivery-token <token>', 'The delivery token rip workspace changes printed with the page: acknowledging it lets the next changes read the following page').description('Acknowledge one delivered workspace change page').action(wrapCommand(async (ws, options) => { const { workspaceChangesAck } = await import('./commands/workspace.js'); await workspaceChangesAck(ws, options.deliveryToken); }));
 
 // ── folder commands ─────────────────────────────────────────────────
@@ -3249,10 +3425,10 @@ const trash = program
 
 trash
   .command('list')
-  .option('--workspace-id <workspace-id>', "Workspace id or slug: its trash, the artifacts and folders deleted in it")
+  .option('--workspace-id <workspace-id>', "Workspace id or slug: its trash, the artifacts, folders and lists deleted in it")
   .option('--team <slug-or-id>', "A team's trash: its folders and workspaces")
   .option('--account <id-or-alias>', "Another account's own trash (platform admins only)")
-  .option('--type <type>', 'One type only: artifact | folder | workspace (one that trash holds)')
+  .option('--type <type>', 'One type only: artifact | folder | workspace | list (one that trash holds)')
   .option('--limit <n>', 'Page size (max 100, default 50)')
   .option('--offset <n>', 'Skip this many entries (the nextOffset of the previous page)')
   .description('List the trash, newest first (default: your own)')
@@ -3266,8 +3442,9 @@ EXAMPLES:
 
 NOTES:
   Your own trash holds your standalone artifacts, personal folders and personal
-  workspaces. A deleted folder or workspace is one entry: restoring it
-  brings back everything that went with it. Each entry says when it purges.
+  workspaces; a workspace's trash also holds its lists. A deleted folder, list
+  or workspace is one entry: restoring it brings back everything that went
+  with it (a list, its entries). Each entry says when it purges.
   Pass at most one of --workspace-id, --team and --account. A platform admin reads
   any team's or workspace's trash, and another account's with --account.
 `)
@@ -3288,7 +3465,7 @@ EXAMPLES:
 
 NOTES:
   The id alone names the item: the server finds whether it is an artifact,
-  folder or workspace. Restoring needs the same authority as deleting.
+  folder, workspace or list. Restoring needs the same authority as deleting.
   The item returns to its folder, workspace and name. A file whose folder is
   still in the trash comes back unfiled; one whose workspace is in the trash is
   refused until the workspace is restored. Restoring a live item does nothing.
@@ -3306,7 +3483,7 @@ withWhy(trash
   .option('--team <slug-or-id>', "With --all: a team's trash")
   .option('--workspace-id <workspace-id>', "Workspace id or slug: with --all, that workspace's trash")
   .option('--account <id-or-alias>', "With --all: another account's own trash (platform admins only)")
-  .option('--type <type>', 'With --all: one type only (artifact | folder | workspace)')
+  .option('--type <type>', 'With --all: one type only (artifact | folder | workspace | list)')
   .option('--deleted-before <iso-time>', 'With --all: only what was deleted at or before this instant (ISO 8601)')
   .description('Delete for good from the trash: one entry, or everything with --all (frees storage)')
   .addHelpText('after', `

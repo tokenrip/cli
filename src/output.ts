@@ -1,4 +1,4 @@
-import { CliError, toCliError, type ItemCandidateDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { CliError, toCliError, type EntryRemovalDetails, type ItemCandidateDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
 import { formatReadable, principalWho, taskAnswerLines, taskHolderLine, verdictWords, type Formatter } from './formatters.js';
 
 let forceJson = false;
@@ -114,6 +114,11 @@ export function outputError(err: CliError): never {
       }
       if (err.code === 'OUTCOMES_FULL' && details.count !== undefined) console.error(`Outcomes: ${details.count} of ${details.limit} on this output`);
       if (details.corrections?.length) console.error(`Not in force: ${details.corrections.join(', ')}`);
+      // Lists plan M10: the entries a call named that are not there or not open, and who removed one.
+      if (details.entryIds?.length) console.error(`${err.code === 'INVALID_FROM_ENTRIES' ? "Not entries of the task's workspace" : 'Not entries of this list'}: ${details.entryIds.join(', ')}`);
+      for (const entry of details.entries ?? []) console.error(`Not open: ${entry.id}, ${entryRemovalWords(entry)}`);
+      if (details.removedBy && details.removedAt) console.error(`Removed: ${entryRemovalWords({ removedBy: details.removedBy, removedAt: details.removedAt, taskId: details.taskId })}`);
+      if (details.inTrash && details.purgeAt) console.error(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
       const reviewer = details.reviewer !== undefined || err.code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
       if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
       const status = details.status ?? answer?.status;
@@ -156,6 +161,11 @@ export function outputError(err: CliError): never {
 }
 
 /** The flag that sends a contract field: its name in kebab case (`expectedRevision` → `--expected-revision`), as every command spells it. */
+/** Who removed an entry and when, and the task it became: `removed by ~alek at <time>; made into task <id>`. */
+function entryRemovalWords(removal: Omit<EntryRemovalDetails, 'id'>): string {
+  return `removed by ${principalWho(removal.removedBy)} at ${removal.removedAt}${removal.taskId ? `; made into task ${removal.taskId}` : ''}`;
+}
+
 function flagOf(field: string): string {
   return `--${field.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`;
 }

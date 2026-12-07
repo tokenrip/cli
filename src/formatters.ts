@@ -761,60 +761,139 @@ interface NoticeSettingsView {
 }
 
 /**
- * The server's `reach` (reactor and delivery design § 5.8): the channel in use, the endpoint (its host
- * and header name only: never the address or the header's value) and one sentence for the agent.
- * Read defensively: the CLI can be newer than the server it talks to.
+ * The server's `reach` (reactor and delivery design § 5.8; wake and follows plan M4; delivery is
+ * success design § 5.11): the channel in use (`endpoint`, `mailbox`, `paused`: a channel it has is
+ * paused and none is in use, `none`: nothing wakes it), when the account's operator was emailed about
+ * it (`toldAt`, only while `paused` or `none`), the endpoint (its host and its headers' names only:
+ * never the address or a header's value; its run of failed wakes), the mailbox (no count: a mailbox
+ * counts no failed wakes) and one sentence for the agent. Read defensively: the CLI can be newer than
+ * the server it talks to.
  */
 interface NoticeReach {
-  channel?: 'endpoint' | 'mailbox' | 'person' | 'nobody';
+  channel?: 'endpoint' | 'mailbox' | 'paused' | 'none';
+  /** When the account's operator was last emailed that Tokenrip cannot wake the agent; null: not. Absent on a channel in use. */
+  toldAt?: string | null;
   endpoint?: {
-    host?: string; headerName?: string | null; state?: 'active' | 'paused'; failedCalls?: number; pausedAt?: string | null;
-    lastCall?: { at?: string; result?: string; httpStatus?: number | null } | null; heldUntil?: string | null;
+    host?: string; headerNames?: string[]; state?: 'active' | 'paused'; failedWakes?: number; pausedAt?: string | null;
+    pauseReason?: string | null;
+    lastWake?: ReachLastWake | null; heldUntil?: string | null;
     setBy?: 'agent' | 'person'; setAt?: string;
+  };
+  /** The mailbox as a wake channel (wake and follows plan M3): only while an address is set. */
+  mailbox?: {
+    address?: string; confirmed?: boolean; tag?: string | null; state?: 'active' | 'paused';
+    pausedAt?: string | null; pauseReason?: string | null;
+    lastWake?: ReachLastWake | null;
+    heldUntil?: string | null; wake?: { from?: string | null; subject?: string };
   };
   note?: string;
 }
 
-const LADDER_HEADING = 'Reached by (the first that applies is used; > marks the one in use):';
+/** A channel's last wake: when it was delivered (else when it ended, else when its mail was queued), its result, and the call's HTTP status. */
+interface ReachLastWake { at?: string; result?: string; httpStatus?: number | null }
 
-/** `host, header Name` or `host, no header`: what may be shown of an endpoint. */
-function endpointHostAndHeader(endpoint: NonNullable<NoticeReach['endpoint']>): string {
-  return `${endpoint.host ?? '?'}, ${endpoint.headerName ? `header ${endpoint.headerName}` : 'no header'}`;
+/**
+ * A wake's result in words (the server's `WAKE_RESULTS`): a call the endpoint accepted and a mail the
+ * provider took both read "delivered"; a result this table does not know prints as sent.
+ */
+const WAKE_RESULT_WORDS: Readonly<Record<string, string>> = {
+  accepted: 'delivered',
+  delivered: 'delivered',
+  rate_limited: 'rate limited',
+  server_error: 'server error',
+  timeout: 'timed out',
+  address_not_allowed: 'address not allowed',
+  not_sent: 'not sent',
+};
+
+/** `last wake <at> delivered (HTTP 200)`, `last wake <at> bounced`: the result in words, with the HTTP status when there was one. */
+function lastWakeWords(last: ReachLastWake): string {
+  const words = last.result && Object.hasOwn(WAKE_RESULT_WORDS, last.result) ? WAKE_RESULT_WORDS[last.result] : last.result;
+  return `last wake${last.at ? ` ${last.at}` : ''} ${words}${typeof last.httpStatus === 'number' ? ` (HTTP ${last.httpStatus})` : ''}`;
 }
 
-/** The endpoint rung: facts only (host, header name, state, hold, last call, who set it); the server's note words the reason. */
+const LADDER_HEADING = 'Woken by (> marks the one in use):';
+
+/** `host, header Name`, `host, headers A, B` or `host, no header`: what may be shown of an endpoint. */
+function endpointHostAndHeader(endpoint: NonNullable<NoticeReach['endpoint']>): string {
+  const names = Array.isArray(endpoint.headerNames) ? endpoint.headerNames : [];
+  const headers = names.length === 0 ? 'no header' : `${names.length === 1 ? 'header' : 'headers'} ${names.join(', ')}`;
+  return `${endpoint.host ?? '?'}, ${headers}`;
+}
+
+/**
+ * The endpoint rung: facts only (host, header names, state, hold, last wake, who set it); the server's
+ * note words the reason. A paused endpoint resumes when a test is delivered (or it is set again).
+ */
 function endpointRung(endpoint: NoticeReach['endpoint']): string {
   if (!endpoint) return 'none (to be called, register one: rip notify endpoint set <address> --header-env <VAR>)';
   const parts = [endpointHostAndHeader(endpoint)];
   if (endpoint.state === 'paused') {
-    const failed = endpoint.failedCalls ?? 0;
-    parts.push(`paused${endpoint.pausedAt ? ` ${endpoint.pausedAt}` : ''} after ${failed} failed call${failed === 1 ? '' : 's'}`);
+    const failed = endpoint.failedWakes ?? 0;
+    parts.push(`paused${endpoint.pausedAt ? ` ${endpoint.pausedAt}` : ''} after ${failed} failed wake${failed === 1 ? '' : 's'}`);
   } else {
     parts.push(endpoint.state ?? 'active');
   }
-  if (endpoint.heldUntil) parts.push(`calls held until ${endpoint.heldUntil}`);
-  const last = endpoint.lastCall;
-  parts.push(last?.result
-    ? `last call${last.at ? ` ${last.at}` : ''} ${last.result} (${last.httpStatus == null ? 'no HTTP answer' : `HTTP ${last.httpStatus}`})`
-    : 'no call yet');
+  if (endpoint.heldUntil) parts.push(`wakes held until ${endpoint.heldUntil}`);
+  parts.push(endpoint.lastWake?.result ? lastWakeWords(endpoint.lastWake) : 'no wake yet');
   if (endpoint.setBy) parts.push(`set by ${endpoint.setBy === 'person' ? "the account's operator" : 'the agent'}${endpoint.setAt ? ` ${endpoint.setAt}` : ''}`);
-  return `${parts.join(' · ')}${endpoint.state === 'paused' ? ' (resume it: rip notify endpoint test)' : ''}`;
+  return `${parts.join(' · ')}${endpoint.state === 'paused' ? ' (a delivered test resumes it: rip notify endpoint test)' : ''}`;
 }
 
-/** The ladder: endpoint, mailbox, person, the rung in use marked, then the server's note. */
+/** The channel line: the channel in use; for `paused`, each paused channel since when and why; for `none`, that nothing wakes it. */
+function channelLine(reach: NoticeReach): string {
+  if (reach.channel === 'paused') {
+    const paused = (['endpoint', 'mailbox'] as const).flatMap((name) => {
+      const channel = reach[name];
+      if (channel?.state !== 'paused') return [];
+      return [`${name}${channel.pausedAt ? ` since ${channel.pausedAt}` : ''}${channel.pauseReason ? `, ${channel.pauseReason}` : ''}`];
+    });
+    return `paused${paused.length ? ` (${paused.join('; ')})` : ''}`;
+  }
+  if (reach.channel === 'none') return 'none (nothing wakes this agent; its work waits until it checks)';
+  return reach.channel ?? 'unknown';
+}
+
+/**
+ * How the agent is woken: its endpoint and mailbox, the one in use marked; the channel line; the
+ * switch; when the account's operator was emailed (only while `toldAt` is sent); then the server's note.
+ */
 function reachLadderLines(reach: NoticeReach, agent: NoticeSettingsView['agent']): string[] {
-  const rung = (channel: NonNullable<NoticeReach['channel']>, text: string) =>
+  const rung = (channel: 'endpoint' | 'mailbox', text: string) =>
     `  ${reach.channel === channel ? '>' : ' '} ${channel.padEnd(10)}${text}`;
   const lines = [
     LADDER_HEADING,
     rung('endpoint', endpointRung(reach.endpoint)),
-    rung('mailbox', agent ? noticeMailboxLine(agent) : 'unknown'),
-    rung('person', !agent ? 'unknown' : agent.tellPerson
-      ? "on: work waiting on this agent is emailed to the account's operator"
-      : 'off: nobody is emailed about work waiting on this agent'),
+    rung('mailbox', agent ? mailboxRung(agent, reach.mailbox) : 'unknown'),
+    `  channel:     ${channelLine(reach)}`,
   ];
+  if (agent) {
+    lines.push(agent.tellPerson
+      ? "  tell person: on (the account's operator is emailed once when Tokenrip cannot wake this agent)"
+      : "  tell person: off (the account's operator is not emailed when Tokenrip cannot wake this agent)");
+  }
+  if (reach.toldAt !== undefined) lines.push(`  person told: ${reach.toldAt ?? 'no'}`);
   if (reach.note) lines.push(`  ${reach.note}`);
   return lines;
+}
+
+/**
+ * The mailbox rung: the settings' line, then, once it is confirmed, its state (paused: since when and
+ * why; a mailbox counts no failed wakes, and what resumes it is the server's note), its hold, its last
+ * wake as the endpoint rung shows it, and the sender and subject its wake mail carries, which a host's
+ * filter matches.
+ */
+function mailboxRung(agent: NonNullable<NoticeSettingsView['agent']>, mailbox: NoticeReach['mailbox']): string {
+  const line = noticeMailboxLine(agent);
+  if (!mailbox || !agent.confirmed) return line;
+  const parts = [line];
+  parts.push(mailbox.state === 'paused'
+    ? `paused${mailbox.pausedAt ? ` ${mailbox.pausedAt}` : ''}${mailbox.pauseReason ? ` (${mailbox.pauseReason})` : ''}`
+    : mailbox.state ?? 'active');
+  if (mailbox.heldUntil) parts.push(`wakes held until ${mailbox.heldUntil}`);
+  if (mailbox.lastWake?.result) parts.push(lastWakeWords(mailbox.lastWake));
+  if (mailbox.wake?.subject) parts.push(`from ${mailbox.wake.from ?? '(no wake address is set on this server yet)'}, subject "${mailbox.wake.subject}"`);
+  return parts.join(' · ');
 }
 
 function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): string {
@@ -826,9 +905,9 @@ function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): str
 
 /**
  * Under an agent's overrides: when its own settings do nothing yet. Without `reach` (a server from before
- * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent reached by
- * its endpoint or mailbox is told itself (only `messages` still needs a mailbox when it is called); one
- * reached by its person or nobody is not.
+ * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent woken by
+ * its endpoint or mailbox is told itself, both types (wake and follows plan M4); one `paused` or `none`
+ * is not, and its work waits until it checks.
  */
 function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach: NoticeReach | undefined, overrides: NoticeSettingsView['overrides']): string | null {
   const on = overrides.filter((o) => o.delivery !== 'off');
@@ -837,17 +916,8 @@ function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach:
       ? "These take effect only once this agent confirms a mailbox (rip notify mailbox <address>). Until then, work waiting on it goes to the account's operator, by their addressed setting, which --for-person changes."
       : null;
   }
-  if (reach.channel === 'mailbox') return null;
-  if (reach.channel === 'endpoint') {
-    return !agent.confirmed && on.some((o) => o.type === 'messages')
-      ? 'Chat message settings (messages) take effect only once this agent confirms a mailbox (rip notify mailbox <address>); its endpoint is called only for work waiting on it.'
-      : null;
-  }
-  if (!on.length) return null;
-  const meanwhile = reach.channel === 'person'
-    ? "work waiting on it goes to the account's operator, by their addressed setting, which --for-person changes."
-    : 'nobody is told about work waiting on it.';
-  return `These take effect only once this agent is reached itself, by an endpoint (rip notify endpoint set) or a confirmed mailbox (rip notify mailbox <address>). Until then, ${meanwhile}`;
+  if (reach.channel === 'mailbox' || reach.channel === 'endpoint' || !on.length) return null;
+  return 'These take effect only while this agent has an endpoint or a confirmed mailbox in use (rip notify endpoint set, rip notify mailbox <address>). Until then, work waiting on it waits until it checks.';
 }
 
 /** `rip notify`, `rip notify set`, `rip notify digest` — whose settings, the digest, the defaults and what differs. */
@@ -896,17 +966,18 @@ export const formatEndpointSet: Formatter = (data) => {
   const reach = ((data as Record<string, unknown>).reach ?? {}) as NoticeReach;
   const endpoint = reach.endpoint;
   const lines = [endpoint
-    ? `Endpoint registered: ${endpointHostAndHeader(endpoint)}. The address and the header value are stored encrypted and never shown.`
-    : 'Endpoint registered. The address and the header value are stored encrypted and never shown.',
-  'Nothing was called. Send one test call: rip notify endpoint test'];
+    ? `Endpoint registered: ${endpointHostAndHeader(endpoint)}. The address and the header values are stored encrypted and never shown.`
+    : 'Endpoint registered. The address and the header values are stored encrypted and never shown.',
+  'Nothing was called. Send one test wake: rip notify endpoint test'];
   if (reach.note) lines.push(reach.note);
   return lines.join('\n');
 };
 
-/** `rip notify endpoint test` — the result and the HTTP status, then the server's note (which says whether it is paused). */
+/** `rip notify endpoint test` — the call's result and the HTTP status, the reply's note (whether it was delivered, and a resume or a failed wake counted), then the reach note (which says whether it is paused). */
 export const formatEndpointTest: Formatter = (data) => {
-  const reply = data as { result?: string; httpStatus?: number | null; reach?: NoticeReach };
-  const lines = [`Test call: ${reply.result ?? 'unknown'} (${reply.httpStatus == null ? 'no HTTP answer' : `HTTP ${reply.httpStatus}`}).`];
+  const reply = data as { result?: string; httpStatus?: number | null; note?: string; reach?: NoticeReach };
+  const lines = [`Test wake: ${reply.result ?? 'unknown'} (${reply.httpStatus == null ? 'no HTTP answer' : `HTTP ${reply.httpStatus}`}).`];
+  if (reply.note) lines.push(reply.note);
   if (reply.reach?.note) lines.push(reply.reach.note);
   return lines.join('\n');
 };
@@ -919,9 +990,22 @@ export const formatEndpointRemoved: Formatter = (data) => {
 
 /** `rip notify mailbox` — where the agent's mailbox stands after the call, and the next step. */
 export const formatMailbox: Formatter = (data) => {
-  const view = data as unknown as NoticeSettingsView;
+  const view = data as unknown as NoticeSettingsView & { test?: { result?: string; note?: string } };
   const agent = view.agent;
-  // The reply is the settings view, whose `reach` says what takes over (an endpoint, or the person); a server from before endpoints sends none.
+  // `--test`: the test's result (`queued`) and note (where its delivery shows), then the reach note (whether the mailbox is paused).
+  if (view.test) {
+    return [`Test wake mail: ${view.test.result ?? 'unknown'}.`, ...(view.test.note ? [view.test.note] : []), ...(view.reach?.note ? [view.reach.note] : [])].join('\n');
+  }
+  // A server with the mailbox as a wake channel: the sender and the subject its wake mail carries, then the reach note.
+  const wake = view.reach?.mailbox?.wake;
+  if (agent?.mailbox && agent.confirmed && wake?.subject) {
+    return [
+      `Mailbox ${agent.mailbox} is confirmed.`,
+      `Wake mail comes from ${wake.from ?? 'the wake address (none is set on this server yet)'} with the subject "${wake.subject}".`,
+      ...(view.reach?.note ? [view.reach.note] : []),
+    ].join('\n');
+  }
+  // The reply is the settings view, whose `reach` note says what takes over (an endpoint, or nothing); a server from before endpoints sends none.
   if (!agent || agent.mailbox === null) {
     if (view.reach?.note) return ['This agent has no mailbox.', view.reach.note].join('\n');
     return agent && !agent.tellPerson
@@ -1015,6 +1099,13 @@ export const formatSearchResults: Formatter = (data) => {
   for (const r of results) {
     const title = r.title || '(untitled)';
     const ago = formatTimeAgo(new Date(r.updated_at));
+    if (r.type === 'entry') {
+      // A list entry (lists plan M12): its first line, its list, and what became of it when removed.
+      const removed = r.entry?.removed_at ? (r.entry.task_id ? `  removed into task ${r.entry.task_id}` : '  removed') : '';
+      lines.push(`  entry      ${r.id}  ${title}  list ${r.entry?.list_name ?? ''}${removed}  ${ago}`);
+      if (r.snippet) lines.push(`          ${formatSnippet(r.snippet)}`);
+      continue;
+    }
     const artifactType = (r.artifact?.artifact_type ?? '').padEnd(10);
     // `version_count` is how many versions the artifact keeps (pruning lowers it), not a version number.
     const count = r.artifact?.version_count;
@@ -1786,6 +1877,147 @@ export const formatMessagePage: Formatter = (data) => {
   return lines.join('\n');
 };
 
+// ── Lists (lists plan M10) ───────────────────────────────────────────────────────────────────────
+
+/** How many entries are open, as the server counts them (plan P7): `3`, or `1,000 or more` past the cap. */
+function openCount(list: Record<string, any>): string {
+  const open = Number(list.open) || 0;
+  return list.openCapped ? `${open.toLocaleString('en-US')} or more` : String(open);
+}
+
+/** `3 open`, or `1,000 or more open`. */
+function openWords(list: Record<string, any>): string {
+  return `${openCount(list)} open`;
+}
+
+/** A purpose as a listing carries it: its first line, ending in `…` when the server left anything out (`purposeCut`). */
+function purposeLine(list: Record<string, any>): string | null {
+  if (!list.purpose) return null;
+  return `${String(list.purpose)}${list.purposeCut ? ' …' : ''}`;
+}
+
+/**
+ * One entry: its id and revision, its text whole (each line indented), who added it and when and who
+ * last edited it, and, removed, who removed it, when, the task it became and the note.
+ */
+function entryLines(entry: Record<string, any>, indent = '  '): string[] {
+  const inner = `${indent}  `;
+  const lines = [`${indent}${entry.id}  revision ${entry.revision ?? '-'}`];
+  lines.push(...String(entry.text ?? '').split('\n').map((line) => `${inner}${line}`));
+  const added = `Added by ${entry.addedBy ? principalWho(entry.addedBy as TaskPrincipalView) : '-'} at ${entry.addedAt ?? '-'}`;
+  const edited = entry.editedAt ? `; edited by ${entry.editedBy ? principalWho(entry.editedBy as TaskPrincipalView) : '-'} at ${entry.editedAt}` : '';
+  lines.push(`${inner}${added}${edited}`);
+  const removed = entry.removed as Record<string, any> | undefined;
+  if (removed) {
+    lines.push(`${inner}Removed by ${removed.by ? principalWho(removed.by as TaskPrincipalView) : '-'} at ${removed.at ?? '-'}${removed.taskId ? `; made into task ${removed.taskId}` : ''}`);
+    if (removed.note) {
+      const [first, ...rest] = String(removed.note).split('\n');
+      lines.push(`${inner}Note: ${first}`, ...rest.map((line) => `${inner}      ${line}`));
+    }
+  }
+  return lines;
+}
+
+/** `rip list create|update`: one list, its purpose whole (indented), how many entries are open, who made it, and the read. */
+export const formatList: Formatter = (data) => {
+  const list = data as Record<string, any>;
+  const count = openCount(list);
+  const lines = [`List ${list.name} [${list.id}]`];
+  if (list.workspaceId) lines.push(`  Workspace: ${list.workspaceId}`);
+  lines.push(`  Open:      ${count} ${count === '1' ? 'entry' : 'entries'}`);
+  if (list.createdAt) lines.push(`  Created:   ${list.createdAt}${list.createdBy ? ` by ${principalWho(list.createdBy as TaskPrincipalView)}` : ''}`);
+  if (list.purpose) {
+    const text = list.purposeCut ? `${list.purpose} … (rip list show ${list.id} reads it whole)` : String(list.purpose);
+    lines.push('  Purpose:', ...text.split('\n').map((line) => `    ${line}`));
+  }
+  lines.push(`  Entries:   rip list show ${list.id}`);
+  return lines.join('\n');
+};
+
+/** `rip list list`: the workspace's lists by name, each with its id and open count, its purpose's first line under it, then the next page. */
+export const formatListPage = (data: Record<string, unknown>, workspace: string): string => {
+  const lists: Array<Record<string, any>> = Array.isArray(data.lists) ? data.lists : [];
+  if (!lists.length && !data.nextCursor) return 'No lists.';
+  const lines = [`Lists (${lists.length}, by name):`];
+  for (const list of lists) {
+    lines.push(`  ${list.name}  [${list.id}]  ${openWords(list)}`);
+    const purpose = purposeLine(list);
+    if (purpose) lines.push(`    ${purpose}`);
+  }
+  if (data.nextCursor) lines.push(`More: rip list list ${workspaceShellArgument(workspace)} --cursor ${workspaceShellArgument(data.nextCursor)}`);
+  return lines.join('\n');
+};
+
+/**
+ * `rip list show`: the list (its name, id, open count, workspace and purpose whole), then its open
+ * entries oldest first, its removed ones newest removal first (`--removed`), or the entries named by
+ * id (`--entry`), each whole with who added, edited and removed it; then the next page's command.
+ */
+export const formatListEntries = (data: Record<string, unknown>, request: { removed: boolean; byId: boolean }): string => {
+  const list = (data.list ?? {}) as Record<string, any>;
+  const entries: Array<Record<string, any>> = Array.isArray(data.entries) ? data.entries : [];
+  const lines = [`List ${list.name ?? '-'} [${list.id ?? '-'}]  ${openWords(list)}${list.workspaceId ? `  (workspace ${list.workspaceId})` : ''}`];
+  if (list.purpose) {
+    const text = list.purposeCut ? `${list.purpose} …` : String(list.purpose);
+    lines.push(...text.split('\n').map((line) => `  ${line}`));
+  }
+  const what = request.byId ? 'Entries by id' : request.removed ? 'Removed entries' : 'Open entries';
+  const order = request.byId ? 'in the order added' : request.removed ? 'newest removal first' : 'oldest first';
+  lines.push('', `${what} (${entries.length}, ${order}):`);
+  if (!entries.length) lines.push('  (none)');
+  for (const entry of entries) lines.push(...entryLines(entry));
+  if (data.nextCursor) {
+    lines.push(`More: rip list show ${workspaceShellArgument(list.id)}${request.removed ? ' --removed' : ''} --cursor ${workspaceShellArgument(data.nextCursor)}`);
+  }
+  return lines.join('\n');
+};
+
+/** `rip list edit`: the entry as it now reads. */
+export const formatEntry: Formatter = (data) => {
+  const entry = data as Record<string, any>;
+  return [`Entry on list ${entry.listId}:`, ...entryLines(entry)].join('\n');
+};
+
+/** `rip list add`: each new entry's id, in the order sent, beside the first line of the text it holds. */
+export const formatEntriesAdded = (data: Record<string, unknown>, texts: string[]): string => {
+  const added: string[] = Array.isArray(data.added) ? data.added : [];
+  return [
+    `Added ${counted(added.length, 'entry', 'entries')} to list ${data.listId}:`,
+    ...added.map((id, index) => `  ${id}${texts[index] !== undefined ? `  ${listLine(texts[index]!)}` : ''}`),
+  ].join('\n');
+};
+
+/** `rip list remove`, in two parts: the entries it removed, then those already removed, each with who removed it, when and its task. */
+export const formatEntriesRemoved: Formatter = (data) => {
+  const removed: string[] = Array.isArray(data.removed) ? data.removed : [];
+  const already: Array<Record<string, any>> = Array.isArray(data.alreadyRemoved) ? data.alreadyRemoved : [];
+  const lines = [removed.length
+    ? `Removed ${counted(removed.length, 'entry', 'entries')} from list ${data.listId}:`
+    : `Removed no entries from list ${data.listId}.`];
+  lines.push(...removed.map((id) => `  ${id}`));
+  if (already.length) {
+    lines.push(`Already removed (${already.length}), left as they were:`);
+    for (const entry of already) {
+      const by = entry.removedBy ? principalWho(entry.removedBy as TaskPrincipalView) : '-';
+      lines.push(`  ${entry.id}  removed by ${by} at ${entry.removedAt ?? '-'}${entry.taskId ? `; made into task ${entry.taskId}` : ''}`);
+    }
+  }
+  if (removed.length) lines.push(`Put back with: rip list restore ${data.listId} ${removed.join(' ')}`);
+  return lines.join('\n');
+};
+
+/** `rip list restore`: the entries it put back, then those already open. */
+export const formatEntriesRestored: Formatter = (data) => {
+  const restored: string[] = Array.isArray(data.restored) ? data.restored : [];
+  const already: string[] = Array.isArray(data.alreadyOpen) ? data.alreadyOpen : [];
+  const lines = [restored.length
+    ? `Put back ${counted(restored.length, 'entry', 'entries')} on list ${data.listId}:`
+    : `Put back no entries on list ${data.listId}.`];
+  lines.push(...restored.map((id) => `  ${id}`));
+  if (already.length) lines.push(`Already open (${already.length}), left as they were:`, ...already.map((id) => `  ${id}`));
+  return lines.join('\n');
+};
+
 /** A task link as the API reads it (task rounds design §5.5). */
 interface TaskLinkView {
   role: 'context' | 'result';
@@ -2277,6 +2509,11 @@ export const formatTask: Formatter = (data) => {
   if (t.status === 'failed' && t.failed) lines.push(`Failed:     ${failedWords(t.failed as TaskFailedView)}`);
   if (t.recorded === true) lines.push('Recorded:   a record of work (work already done, filed Done)');
   lines.push(`Created:    ${t.createdAt} by ${t.createdBy ? principalLine(t.createdBy as TaskPrincipalView) : (t.createdById ?? 'Tokenrip')}`);
+  // Lists plan M10: a create's receipt names the list entries it was made from, each now removed and pointing at it.
+  const fromEntries: string[] = Array.isArray(t.fromEntries) ? t.fromEntries : [];
+  if (fromEntries.length) {
+    lines.push(`Entries:    ${counted(fromEntries.length, 'list entry', 'list entries')} removed, made into this task:`, ...fromEntries.map((id) => `  ${id}`));
+  }
   const inputFile = (t.input?.file ?? null) as TaskInputFileView | null;
   lines.push(...startedByLines(t.startedBy, inputFile));
   if (t.result) lines.push(t.status === 'failed' ? `Report:     ${t.result}` : `Result:     ${t.result}`);
@@ -2434,7 +2671,8 @@ export const formatTrashList: Formatter = (data) => {
     const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
     lines.push(`  ${item.type}  ${item.id}  ${item.title ?? '(untitled)'}`);
     lines.push(`    deleted ${item.deletedAt} by ${by}; purges ${item.purgeAt}`);
-    if (item.workspaceId) lines.push(`    workspace ${item.workspaceId}, revision ${item.workspaceRevision}`);
+    // A list has no revision (lists plan P3): its entry names the workspace alone.
+    if (item.workspaceId) lines.push(`    workspace ${item.workspaceId}${item.workspaceRevision === undefined ? '' : `, revision ${item.workspaceRevision}`}`);
   }
   if (d.nextOffset !== null && d.nextOffset !== undefined) lines.push('', `More: rip trash list --offset ${d.nextOffset}`);
   lines.push('', 'Restore with: rip trash restore <id>');
@@ -2581,6 +2819,14 @@ interface CheckWorkspaceView {
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
   lastChange?: { at: string; by: { account: { id: string; alias: string | null; former?: true }; agent: { name: string } | null; surface: string | null; inBrowser: boolean; mine: boolean } } | null;
+  /** The changes the agent follows here (wake and follows plan M6): a count by kind, each capped (`countCapped`), and the items the reply's twenty reached. */
+  followed?: {
+    count: Record<string, number | undefined>;
+    countCapped: boolean;
+    /** `added`: for `entry_added`, how many entries the change added (lists plan M8). */
+    items: Array<{ id: string; kind: string; subject: { type: string; id: string; title: string | null }; added?: number; at: string }>;
+    hasMore: boolean;
+  };
 }
 
 /** The check's reply; a part left out of `--include` is absent. A type, not an interface, so `Formatter` data casts to it. */
@@ -2605,7 +2851,20 @@ function unreadWords(count: number, capped: boolean): string {
   return `${count}${capped ? '+' : ''} unread ${count === 1 ? 'message' : 'messages'}`;
 }
 
-/** The check's one line: what waits, what is unread, what changed, how many were not listed; or that nothing is new (the MCP tool's summary). */
+/** The most followed changes the check counts of one kind in one workspace (the server's `CHECK_FOLLOWED_CAP`): a count at it reads "or more". */
+const CHECK_FOLLOWED_CAP = 100;
+
+/** A workspace's followed changes, every kind summed as counted (each kind capped). */
+function followedSum(entry: CheckWorkspaceView): number {
+  return Object.values(entry.followed?.count ?? {}).reduce<number>((sum, n) => sum + (n ?? 0), 0);
+}
+
+/** `3 followed changes`, or `100 or more followed changes` when a kind's count reached the cap. */
+function followedWords(total: number, capped: boolean): string {
+  return `${total}${capped ? ' or more' : ''} followed ${total === 1 && !capped ? 'change' : 'changes'}`;
+}
+
+/** The check's one line: what waits, what is unread, what is followed, what changed, how many were not listed; or that nothing is new (the MCP tool's summary). */
 function checkSummaryLine(d: CheckView): string {
   if (!d.workspaces.length) {
     return `${d.waiting !== undefined ? 'Nothing waits on you. ' : ''}Nothing new in ${counted(d.quietWorkspaces, 'workspace', 'workspaces')}.`;
@@ -2613,11 +2872,14 @@ function checkSummaryLine(d: CheckView): string {
   const waitingIn = d.workspaces.filter((entry) => (entry.waiting?.count ?? 0) > 0).length;
   const changed = d.workspaces.filter((entry) => entry.lastChange).length;
   const cut = d.workspaces.some((entry) => entry.unreadMessagesTruncated);
+  const followedIn = d.workspaces.filter((entry) => followedSum(entry) > 0);
+  const followed = followedIn.reduce((sum, entry) => sum + followedSum(entry), 0);
   const parts = [
     ...(d.waiting === undefined ? [] : [d.waiting
       ? `${counted(d.waiting, 'task waits', 'tasks wait')} on you in ${counted(waitingIn, 'workspace', 'workspaces')}`
       : 'Nothing waits on you']),
     ...(d.unreadMessages ? [unreadWords(d.unreadMessages, cut)] : []),
+    ...(followed ? [`${followedWords(followed, followedIn.some((entry) => entry.followed?.countCapped))} in ${counted(followedIn.length, 'workspace', 'workspaces')}`] : []),
     ...(changed ? [`${counted(changed, 'workspace', 'workspaces')} changed`] : []),
     ...(d.moreWorkspaces ? [`${counted(d.moreWorkspaces, 'more workspace', 'more workspaces')} not listed (at most 50 are)`] : []),
   ];
@@ -2627,8 +2889,10 @@ function checkSummaryLine(d: CheckView): string {
 /**
  * `rip check`: the one line, then each listed workspace (its name, and its slug when that differs):
  * what waits on the agent with the command for the rest, its unread chat with the command that reads
- * it (each naming the workspace by id, which a slug two workspaces share cannot refuse), and its last
- * change by someone else in History's who-words; then how many more had something to report past
+ * it (each naming the workspace by id, which a slug two workspaces share cannot refuse), its last
+ * change by someone else in History's who-words, and the changes it follows: their count by kind with
+ * the followed read that lists them, then each item the reply's twenty reached (wake and follows plan
+ * M6); then how many more had something to report past
  * the fifty listed, with the way to see them; then how many others had nothing new; then when the
  * key's next scheduled task becomes To do (`nextScheduled`, task scheduling plan M8); then `asOf`, the
  * time to pass back as `--since`.
@@ -2651,6 +2915,20 @@ export const formatCheck: Formatter = (data) => {
       const { at, by } = entry.lastChange;
       const who = personWords({ mine: by.mine, alias: by.account.alias, accountId: by.account.id, former: by.account.former, agentName: by.agent?.name, surface: by.surface, inBrowser: by.inBrowser });
       lines.push(`  changed ${formatTimeAgo(new Date(at))} by ${who}`);
+    }
+    const followed = followedSum(entry);
+    if (entry.followed && followed) {
+      const { count, countCapped, items, hasMore } = entry.followed;
+      const read = `rip workspace changes ${entry.id} --followed`;
+      const kinds = Object.entries(count).flatMap(([kind, n]) => (n ? [`${kind} ${n}${countCapped && n >= CHECK_FOLLOWED_CAP ? ' or more' : ''}`] : []));
+      lines.push(`  ${followedWords(followed, countCapped)} (${kinds.join(', ')}): ${read}`);
+      for (const item of items) {
+        // An entry_added item (lists plan M8) names its list and how many entries the change added.
+        const added = typeof item.added === 'number' ? `  ${counted(item.added, 'entry', 'entries')} added` : '';
+        const list = item.subject.type === 'list' ? 'list ' : '';
+        lines.push(`    ${item.kind}: ${list}${item.subject.title ?? '(untitled)'}  [${item.subject.id}]${added}`);
+      }
+      if (hasMore) lines.push(`    … more: ${read}`);
     }
   }
   if (d.workspaces.length) {
@@ -2722,6 +3000,14 @@ function subjectWords(subject: Record<string, any> | undefined): string {
   return `${subject.type ?? '-'}  ${title}${subject.id ? `  [${subject.id}]` : ''}`;
 }
 
+/** A list's entry counts in words, those that are not zero: `3 added, 1 edited`; null when all are zero or none came. */
+function listEntryCounts(counts: Record<string, any> | undefined): string | null {
+  if (!counts || typeof counts !== 'object') return null;
+  const words = { added: 'added', edited: 'edited', removed: 'removed', intoTask: 'into a task', restored: 'restored' } as const;
+  const parts = (Object.keys(words) as Array<keyof typeof words>).flatMap((key) => (Number(counts[key]) > 0 ? [`${counts[key]} ${words[key]}`] : []));
+  return parts.length ? parts.join(', ') : null;
+}
+
 /**
  * One change of a step: its actions, item, versions, rows and corrections, then one diff command for
  * the whole change, from its first remaining version to its last (design §5.3). The command is
@@ -2748,6 +3034,9 @@ function sessionChangeLines(change: Record<string, any>, indent: string): string
   const corrections = change.corrections;
   if (corrections?.added || corrections?.retired) line += `  +${corrections.added ?? 0} -${corrections.retired ?? 0} corrections`;
   if (corrections?.included) line += `  (${corrections.included} included)`;
+  // A list's entries the step touched (lists plan M3), the counts that are not zero.
+  const entries = listEntryCounts(change.entries);
+  if (entries) line += `  entries: ${entries}`;
   const lines = [line];
   // `artifact.updated` is the verb rows written before precise verbs carry. A created file is new: nothing to compare.
   const edited = actions.includes('artifact.edited') || actions.includes('artifact.updated');
@@ -2803,7 +3092,8 @@ export const formatWorkspaceSessions = (data: unknown, workspace?: string, filte
  * `rip workspace load` in human mode is the first thing an agent reads, so it carries everything the
  * load returned, in its order (check and map plan M9): the workspace and what the reader may do; the
  * guide and its text (a cut guide ends with the command that reads it whole); the reader's
- * definitions, what waits on it and the unread chat; the task counts; the folders, each with its
+ * definitions, what waits on it and the unread chat; the task counts; the lists, each with its open
+ * count and purpose's first line (lists plan M10); the folders, each with its
  * description, what a file added there starts and its recent files, with the command that lists the
  * rest; recent sessions; and the agents.
  */
@@ -2842,6 +3132,8 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   if (value.messages) lines.push(...loadMessagesLines(value.messages, workspaceId));
   if (value.submissions && Number(value.submissions.inReview) > 0) lines.push('', `Your submissions In review: ${value.submissions.inReview}`);
   if (value.taskCounts) lines.push(...loadTaskCountLines(value.taskCounts, workspaceId));
+  // Lists plan M10: the lists, after the task counts as load sends them. A server from before lists sends none.
+  if (value.lists) lines.push(...loadListLines(value.lists, workspaceId));
   if (value.folders) lines.push(...loadFolderLines(value.folders, workspaceId));
 
   if (value.sessions) {
@@ -2851,11 +3143,11 @@ export const formatWorkspaceLoad: Formatter = (data) => {
     if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
   }
   if (value.agents) {
-    // Each agent also carries `reachedBy`, the channel it is reached by now; none from an older server.
+    // Each agent also carries `reachedBy`, how it is woken now (endpoint, mailbox, paused or none); none from an older server.
     const agentItems: Array<TaskPrincipalView & { reachedBy?: string }> = Array.isArray(value.agents.items) ? value.agents.items : [];
     lines.push(...loadSection(
       `Agents (${agentItems.length}${value.agents.hasMore ? '+' : ''}):`,
-      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.reachedBy ? `  reached by: ${agent.reachedBy}` : ''}`),
+      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}` : ''}`),
     ));
   }
   return lines.join('\n');
@@ -2938,6 +3230,25 @@ function loadFolderLines(folders: Record<string, any>, workspaceId: string): str
   }
   if (unfiledLeftOut) lines.push(`  … files in no folder left out to fit: rip artifact list --workspace-id ${ws} --unfiled`);
   if (lines.length === 2) lines.push('  (none)');
+  return lines;
+}
+
+/**
+ * Load's lists (lists plan M9, M10): the one most recently added to first, a line each with its id,
+ * open count ("1,000 or more" past the cap) and its purpose's first line, then how many more the
+ * workspace holds with the command that lists them all, and the commands that read and add entries.
+ */
+function loadListLines(lists: Record<string, any>, workspaceId: string): string[] {
+  const items: Array<Record<string, any>> = Array.isArray(lists.items) ? lists.items : [];
+  const total = typeof lists.total === 'number' ? lists.total : items.length;
+  const rows = items.map((list) => {
+    const purpose = purposeLine(list);
+    return `  ${list.name}  [${list.id}]  ${openWords(list)}${purpose ? ` — ${purpose}` : ''}`;
+  });
+  const lines = loadSection(`Lists (${trimmedCount(items.length, total)}, the one most recently added to first):`, rows);
+  const more = total - items.length;
+  if (more > 0) lines.push(`  … ${counted(more, 'more list', 'more lists')}: rip list list ${workspaceShellArgument(workspaceId)}`);
+  if (items.length) lines.push('  rip list show <list> reads its entries; rip list add <list> "…" adds one.');
   return lines;
 }
 
@@ -3364,7 +3675,22 @@ function changeHeading(item: Record<string, any>): string {
   return inBrowser && item.why == null ? who : `${who}: ${changeGoal(item)}`;
 }
 
-export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?: string): string => {
+/** A list event's number of entries (lists plan P5): `  3 entries added`, `removed` or `restored`; empty for anything else. */
+function listEventCount(item: Record<string, any>): string {
+  if (item.subject?.type !== 'list') return '';
+  const payload = (item.payload ?? {}) as Record<string, unknown>;
+  for (const key of ['added', 'removed', 'restored'] as const) {
+    if (typeof payload[key] !== 'number') continue;
+    const entries = counted(payload[key] as number, 'entry', 'entries');
+    // Entries a task create took (lists plan M7): made into that task, not removed by hand.
+    if (key === 'removed' && typeof payload.taskId === 'string') return `  ${entries} made into task ${payload.taskId}`;
+    return `  ${entries} ${key}`;
+  }
+  return '';
+}
+
+/** `followed`: the page was the followed read (`--followed`, wake and follows plan M6), so the next page's read keeps it. */
+export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?: string, followed = false): string => {
   const value = data as Record<string, any>;
   const items = Array.isArray(value.items) ? value.items : [];
   const lines: string[] = [];
@@ -3379,7 +3705,7 @@ export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?
     const next = changeHeading(item);
     if (next !== heading) lines.push(next);
     heading = next;
-    lines.push(`  ${item.createdAt ?? '-'}  ${verbAction(item.type)}  ${subjectWords(item.subject)}`);
+    lines.push(`  ${item.createdAt ?? '-'}  ${verbAction(item.type)}  ${subjectWords(item.subject)}${listEventCount(item)}`);
   }
   if (value.refresh === 'required') lines.push('Access changed: re-read before continuing.');
   if (value.historyGap) lines.push('History gap: older changes were pruned.');
@@ -3387,7 +3713,7 @@ export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?
   // A page is read, then acknowledged, then the next is read (the change feed's order).
   if (value.hasMore && value.deliveryToken) {
     const ws = workspace === undefined ? '<workspace>' : workspaceShellArgument(workspace);
-    lines.push(`More changes wait: rip workspace ack ${ws} --delivery-token ${workspaceShellArgument(value.deliveryToken)}, then rip workspace changes ${ws}`);
+    lines.push(`More changes wait: rip workspace ack ${ws} --delivery-token ${workspaceShellArgument(value.deliveryToken)}, then rip workspace changes ${ws}${followed ? ' --followed' : ''}`);
   }
   return lines.join('\n');
 };

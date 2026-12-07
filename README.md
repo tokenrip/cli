@@ -43,7 +43,7 @@ rip auth login --email you@example.com
 rip auth login --email you@example.com --code 123456
 
 # 2. Find a workspace (or create one) and load it: the guide, the task definitions, what waits on you, unread chat,
-#    task counts, folders, recent sessions and agents
+#    task counts, lists, folders, recent sessions and agents
 rip workspace list
 rip workspace create q1-report --name "Q1 Report" --why "Get the Q1 report to the board by Friday"
 rip workspace load <workspace>

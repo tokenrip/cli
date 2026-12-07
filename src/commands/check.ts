@@ -5,7 +5,7 @@ import { formatCheck } from '../formatters.js';
 export interface CheckOptions {
   /** Workspaces by id or slug (`--workspace`, repeatable). */
   workspace?: string[];
-  /** Parts: waiting, messages, changes (`--include`, repeatable). */
+  /** Parts: waiting, messages, changes, followed (`--include`, repeatable). */
   include?: string[];
   /** The asOf of the previous check, or a time back. */
   since?: string;

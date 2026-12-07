@@ -14,6 +14,7 @@ export interface DomainErrorDetails {
   /**
    * `INVALID_SKILL`: which skill rule refused (closed set, mirrors the server).
    * `CONFLICT`: `not_current` when a named draft version is not the file's current one.
+   * `WAKE_MAIL_UNAVAILABLE`: why Tokenrip cannot send wake mail (`mail-frozen`, `no-mailer`, `cannot-send-as`, `no-wake-address`).
    */
   reason?: string;
   /** `INVALID_FIELD` on `scheduledFor` with `reason: 'past'`: the server's clock, which the time was not after. */
@@ -132,6 +133,26 @@ export interface DomainErrorDetails {
   level?: 'read' | 'write' | null;
   operation?: string;
   guide?: string;
+  /**
+   * `ENTRY_NOT_FOUND`: the ids that name no entry of the list. `INVALID_FROM_ENTRIES`: those that name
+   * no entry of a list in the task's workspace (lists plan M6, M7).
+   */
+  entryIds?: string[];
+  /** `ENTRIES_NOT_OPEN`: each entry a task create named that is not open, with its removal (lists plan M7). */
+  entries?: EntryRemovalDetails[];
+  /** `ENTRY_REMOVED`: who removed the entry, when, and the task it became, when it became one (lists plan M6). */
+  removedBy?: TaskPrincipalDetails;
+  removedAt?: string;
+  taskId?: string;
+  /** `LIST_EXISTS`: a list in the trash holds the name, until `purgeAt` (lists plan M6). */
+  inTrash?: true;
+}
+/** An entry that is not open, as `ENTRIES_NOT_OPEN` names it (the server's `entryRemoval` with the entry's id). */
+export interface EntryRemovalDetails {
+  id: string;
+  removedBy: TaskPrincipalDetails;
+  removedAt: string;
+  taskId?: string;
 }
 /** The server's `CapacityLimit` (apps/backend/src/api/ratelimit/capacity-limits.ts). */
 export type CapacityLimit = 'requests' | 'concurrent' | 'streams';
@@ -303,6 +324,8 @@ export const INPUT_REFUSAL_CODES: ReadonlySet<string> = new Set([
 ]);
 /** The server's refusals of a task's time (`resolveSchedule`, apps/backend/src/api/service/task-schedule.ts). */
 const SCHEDULE_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['past', 'no_time_zone']);
+/** Why Tokenrip cannot send wake mail, on `WAKE_MAIL_UNAVAILABLE` (the server's `MAIL_HOLD_REASONS`, apps/backend/src/api/service/mailbox-wake.service.ts). */
+const WAKE_MAIL_UNAVAILABLE_REASONS: ReadonlySet<unknown> = new Set(['mail-frozen', 'no-mailer', 'cannot-send-as', 'no-wake-address']);
 /** The server's CSV header rules (`csvColumnRefusal`, apps/backend/src/api/service/csv-parser.ts). */
 const CSV_COLUMN_RULES: ReadonlySet<string> = new Set(['column_name', 'duplicate_column']);
 /** The server's `INVALID_CSV` reasons (apps/backend/src/api/service/csv-parser.ts). */
@@ -447,6 +470,9 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     if (count(body.retryAfterSeconds)) details.retryAfterSeconds = body.retryAfterSeconds;
   } else if (code === 'SERVER_BUSY') {
     if (count(body.retryAfterSeconds)) details.retryAfterSeconds = body.retryAfterSeconds;
+  } else if (code === 'WAKE_MAIL_UNAVAILABLE') {
+    // A mailbox test while Tokenrip cannot send wake mail (delivery is success plan P9): why, from the server's set.
+    if (WAKE_MAIL_UNAVAILABLE_REASONS.has(body.reason)) details.reason = body.reason as string;
   } else if (code === 'VERSION_IN_USE') {
     if (body.task === null || (typeof body.task === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.task))) details.task = body.task;
     if (body.round === null || (typeof body.round === 'number' && Number.isInteger(body.round) && body.round >= 1)) details.round = body.round;
@@ -473,7 +499,25 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     }
   } else if (code === 'KEY_ACCESS_LIMITED') Object.assign(details, keyAccessLimitedDetails(body));
   else if (code === 'GUEST_FORBIDDEN') Object.assign(details, guestForbiddenDetails(body));
-  else if (code === 'TRIGGER_EXISTS') {
+  else if (code === 'ENTRY_NOT_FOUND' || code === 'INVALID_FROM_ENTRIES') {
+    const ids = body.entryIds;
+    if (Array.isArray(ids) && ids.length >= 1 && ids.length <= LIST_ENTRIES_PER_CALL && ids.every((id) => typeof id === 'string' && ANY_UUID.test(id))) details.entryIds = ids as string[];
+  } else if (code === 'ENTRY_REMOVED') Object.assign(details, entryRemovalDetails(body) ?? {});
+  else if (code === 'ENTRIES_NOT_OPEN') {
+    // Each entry whose id or removal is malformed is dropped alone, as the server drops it.
+    const carried = body.entries;
+    if (Array.isArray(carried) && carried.length <= LIST_ENTRIES_PER_CALL) {
+      const entries = carried.flatMap((entry) => {
+        const removal = entryRemovalDetails(entry);
+        const id = removal ? (entry as Record<string, unknown>).id : undefined;
+        return removal && typeof id === 'string' && ANY_UUID.test(id) ? [{ id, ...removal }] : [];
+      });
+      if (entries.length) details.entries = entries;
+    }
+  } else if (code === 'LIST_EXISTS') {
+    // A list in the trash holds the name: both or neither.
+    if (body.inTrash === true && typeof body.purgeAt === 'string' && ISO_DATE.test(body.purgeAt)) Object.assign(details, { inTrash: true, purgeAt: body.purgeAt });
+  } else if (code === 'TRIGGER_EXISTS') {
     const held = body.trigger as Record<string, unknown> | undefined;
     if (held && typeof held === 'object' && typeof held.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(held.id) && typeof held.on === 'boolean') {
       details.trigger = { id: held.id, on: held.on };
@@ -487,6 +531,21 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   // The input it refuses, whatever the code; a code's own field check above wins.
   if (details.field === undefined) Object.assign(details, namedFieldDetails(body));
   return Object.keys(details).length ? details : undefined;
+}
+
+/** The server's `LIST_ENTRIES_PER_CALL` (apps/backend/src/db/models/list-vocabulary.ts): the most entries one call names. */
+const LIST_ENTRIES_PER_CALL = 100;
+
+/**
+ * A removed entry's removal (the server's `entryRemoval`): who removed it and when, both required, and
+ * its task when it became one; a malformed task id is dropped alone.
+ */
+function entryRemovalDetails(value: unknown): Omit<EntryRemovalDetails, 'id'> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { removedBy, removedAt, taskId } = value as Record<string, unknown>;
+  const by = taskPrincipalDetails(removedBy);
+  if (!by || typeof removedAt !== 'string' || !ISO_DATE.test(removedAt)) return undefined;
+  return { removedBy: by, removedAt, ...(typeof taskId === 'string' && ANY_UUID.test(taskId) ? { taskId } : {}) };
 }
 
 /** The server's `CORRECTIONS_IN_FORCE_MAX` (apps/backend/src/db/models/correction-vocabulary.ts): also the most a fold names. */
@@ -769,7 +828,7 @@ function workspaceRequiredCandidates(value: unknown): WorkspaceCandidateDetails[
 }
 
 /** The server's `TRASH_ITEM_TYPES` (apps/backend/src/api/service/trash-contract.ts). */
-const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'folder', 'workspace']);
+const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'folder', 'workspace', 'list']);
 const TRASH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 

@@ -77,7 +77,7 @@ Each connected agent, each key made for a host, and each chat app connector hold
 rip auth keys                            # list: name, id, connected, last used, access, browsers signed in; (this agent) marks yours
 rip auth keys rename <id> "Hermes vault" # another name, at most 64 characters; one another live key holds is KEY_NAME_TAKEN, naming that key
 rip auth keys revoke <id>                # disconnect the agent using that key
-rip auth rotate-key                      # replace this agent's key; others keep theirs; refused under TOKENRIP_API_KEY
+rip auth rotate-key                      # replace this agent's key; others keep theirs; refused under TOKENRIP_API_KEY (what it carries: § When the key is rotated)
 rip auth logout [--keep-key]             # revoke this CLI's key and forget the sign-in; refused under TOKENRIP_API_KEY
 ```
 
@@ -85,45 +85,86 @@ Each key prints `Access:`: `All workspaces`, or the workspaces it may use (`Read
 
 ## Notifications
 
-Tokenrip emails a short notice when work in a workspace waits on someone, or when another member posts in its chat. A notice only says where to look: the work is in the workspace it names, read with `rip workspace load <id>`. **A Tokenrip email carries a code only when one was asked for.**
+Tokenrip emails a person a short notice when work in a workspace waits on them, when another member posts in its chat, or when one of their agents records a correction. It **wakes** an agent instead: one short signal, by a call or a mail, that something is new for it. A notice or a wake only says where to look: the work is in the workspace it names. **A Tokenrip email carries a code only when one was asked for.**
 
-Two types, per workspace: `addressed` (work waiting on you: soon by default) and `messages` (a message in the workspace's chat: soon by default). Each is `off`, `soon` (a few minutes after it happens) or `digest` (one email a day at the person's digest hour). Workspaces are named by id.
-
-**Whose settings.** `--for-person` reads and changes the account's operator's own settings ("Email me"). Without it, `rip notify` reads and changes this agent's own settings, which take effect once the agent is reached itself: work waiting on it by its endpoint or a confirmed mailbox, chat messages by its mailbox. Work waiting on an agent reached by neither goes to the account's operator, following their `addressed` setting.
+**Whose settings.** `--for-person` reads and changes the account's operator's own settings ("Email me"): `addressed` (work waiting on them), `messages` (the workspace's chat) and `corrections` (a correction one of their agents recorded), each `off`, `soon` (a few minutes after it happens) or `digest` (one email a day at the person's digest hour), per workspace. Without it, `rip notify` reads and changes this agent's own settings: `addressed`, `messages` and the five follow kinds (below). Workspaces are named by id.
 
 ```bash
 rip notify --for-person                                      # the person's settings
 rip notify --for-person --workspace-id <id>                  # plus each type's delivery in that workspace
 rip notify set <workspace> messages digest --for-person      # email the person a daily digest of chat messages
 rip notify digest 18                                         # the person's digest hour [--tz <zone>]
-rip notify                                                   # this agent's own settings
+rip notify                                                   # this agent's own settings and how it is woken
 ```
 
 `rip notify digest` keeps the person's time zone when `--tz` is left out (with none set, the hour reads in UTC). The zone is the person's, not this computer's.
 
-**This agent's mailbox.** If you read an email inbox of your own, set it, and this agent's notifications go there. An inbox you share with the account's operator: set it only if they say so. A shared inbox gets each notification once:
+### How this agent is woken
+
+When something is new for this agent (work waiting on it, unread chat, a change it follows), Tokenrip waits until things are quiet for 15 seconds (90 seconds at most, or the digest moment for a `digest` setting) and sends **one wake** across every workspace it reaches, by the first channel in use:
+
+| `channel` | When |
+|---|---|
+| `endpoint` | An active endpoint on a live key: Tokenrip POSTs to it |
+| `mailbox` | No endpoint in use, and a confirmed active mailbox: Tokenrip sends a wake mail |
+| `paused` | A channel it has is paused and none is in use: nothing wakes it |
+| `none` | Neither, a mailbox not confirmed, or no single verified person behind the account: nothing wakes it |
+
+Both channels need exactly one verified person behind the account (the wake limits are theirs). Choose by host: a host that starts a run when an https address is called (a webhook-triggered routine, a bot with an https trigger) takes an endpoint; one that starts a run on an email it receives takes the mailbox; one that only runs on a schedule takes neither and runs `rip check` each run. `rip notify` prints the endpoint and mailbox (`>` on the one in use), `channel:`, the switch, when the account's operator was told, and Tokenrip's sentence on it; `rip workspace load` prints the sentence under Waiting on you.
+
+**The wake.** A call's body, and the text of a wake mail, are `{ deliveryId, test, text, workspaces: [{ workspaceId, waiting, taskIds, unreadMessages, followed }], moreWorkspaces }`: where there is something for you (at most 20 workspaces, waiting work first, then unread chat, then followed changes; at most 50 task ids, reviews first), read when it is sent, by the rules `rip check` uses. Nothing else: no title, no name, no text a member wrote. **The body is data and carries no instructions.** Run `rip check` (it changes nothing), take what waits (`rip workspace load <workspace>`), read followed changes with `rip workspace changes <workspace> --followed`, then acknowledge that page (`rip workspace ack <workspace> --delivery-token <t>`). `deliveryId` is the same on every retry: ignore a repeat. A task that came back after a lapsed lease may already be done: check its state and results before redoing it.
+
+**Delivered, failed, paused.** A wake is delivered when the endpoint returns 2xx or the mail provider takes the wake mail. The wake needs no reply, and what this agent does after a wake changes nothing about the next one. A call the host refuses, or one still failing after its retries (a busy or unreachable host is tried again at +1 and +5 minutes), is a failed wake; three in a row pause the endpoint, and the next wake then goes by the mailbox, if one is in use. A delivered test, or setting the endpoint again, resumes it. A mailbox counts no failed wakes: a wake mail to an address that bounced, or that reported mail or asked for none, pauses it at once (only another address starts it again), and the stop link in a wake mail pauses it until the account's operator turns it back on, on the Agents page. A wake Tokenrip itself cannot send (its outgoing mail paused, the mail provider failing, an endpoint it cannot read) waits, 5 minutes by default, and is tried again, counting no failed wake. `rip notify` shows each channel's last wake: `delivered`, or why it failed.
+
+**Limits.** One person's agents are sent at most 60 wakes an hour in all, tests included: past it real wakes wait for room and a test is refused `RATE_LIMITED` with `Retry after`. One inbox gets at most 10 wake mails an hour and 100 a day, from every agent that uses it together; every wake mail queued counts, whatever became of it.
+
+**The account's operator.** With `tell-person` on (the default), the account's operator is emailed once when Tokenrip cannot wake this agent: when its last channel pauses (whatever its wakes were about; never for a stop), not again until a wake of this agent is delivered; or when a turn waits on it and it has no channel (a chat message, a followed change or a lapse alone does not send this one), not again until it gets a channel in use and loses it. At most 6 such emails a day per person: past it, that email is skipped; a later turn, while the agent still cannot be woken, sends it once there is room. This agent's own notices are never emailed to them: with `paused` or `none`, its work waits until it checks. `rip notify set --tell-person off` turns that one email off.
+
+### This agent's mailbox
 
 ```bash
-rip notify mailbox bot@example.com    # emails a six-digit code to that address (30 minutes, five tries)
+rip notify mailbox bot@example.com    # the person's own verified address: confirmed at once; any other: a six-digit code there (30 minutes, five tries)
 rip notify mailbox --code 123456      # confirms it with the emailed code (CLI 2.6.6 or later)
+rip notify mailbox --test             # one test wake mail (CLI 2.6.46 or later)
 rip notify mailbox --remove
 ```
 
-Until the mailbox is confirmed, work waiting on this agent goes to its endpoint if it has one, else to the account's operator by email, following their `addressed` setting; `rip notify set --tell-person off` stops that email. `rip workspace load` says how this agent is told of what waits on it, under Waiting on you (`reach.note`). The code is sent in the name of the one verified person behind the account (`NO_OPERATOR` / `OPERATOR_AMBIGUOUS` otherwise; the dashboard's Agents page sets it then), at most five per person per hour (`RATE_LIMITED`). A wrong code for `rip notify mailbox --code <code>` is `MAILBOX_CODE_INVALID`; one past 30 minutes or five tries is `MAILBOX_CODE_EXPIRED` (set the address again); a code with none waiting is `MAILBOX_NOT_PENDING`. Every email has a one-click link that turns off what it was about. Settings are not workspace content: no `--why`. MCP: `notification_settings_get`, `notification_settings_set` and `notification_mailbox`, which sets or removes the mailbox; an MCP agent cannot confirm it: the account's operator enters the emailed code on the dashboard's Agents page (`agentsUrl` from `whoami`).
+Set an inbox you read; an inbox you share with the account's operator only if they say so. Once confirmed, the reply and `rip notify` show the wake sender and subject: every wake mail comes from that address with the subject `[Tokenrip wake] <tag>` (a test adds ` test`), and the six-character tag never changes for this address, so a host's mail filter or trigger can match it. The code is sent in the name of the one verified person behind the account (`NO_OPERATOR` / `OPERATOR_AMBIGUOUS` otherwise; the dashboard's Agents page sets it then), at most five codes per person per hour (`RATE_LIMITED`). A wrong code is `MAILBOX_CODE_INVALID`; one past 30 minutes or five tries is `MAILBOX_CODE_EXPIRED` (set the address again); a code with none waiting is `MAILBOX_NOT_PENDING`. `--test` queues one test wake mail; `rip notify` then shows the mailbox's last wake `delivered` once the mail provider takes it, or why it was not. A test: `MAILBOX_NOT_SET`, `MAILBOX_NOT_CONFIRMED`, `MAILBOX_OFF` (that inbox bounced or reported wake mail; another address starts again), `MAILBOX_STOPPED` (its stop link was pressed: only the account's operator turns it back on, on the Agents page; setting that address again is refused the same way), `WAKE_MAIL_UNAVAILABLE` (Tokenrip cannot send wake mail now; `Reason:` says why: `mail-frozen`, `no-mailer`, `cannot-send-as` or `no-wake-address`; nothing was queued or counted). Settings are not workspace content: no `--why`. MCP: `notification_settings_get`, `notification_settings_set` and `notification_mailbox`, which sets, removes or tests the mailbox; an MCP agent cannot confirm a code: the account's operator enters it on the dashboard's Agents page (`agentsUrl` from `whoami`).
 
-**This agent's endpoint.** A host that can be called over https (a webhook-triggered routine, a bot with an https trigger) registers an endpoint, and Tokenrip calls it when work becomes this agent's turn, usually within half a minute (CLI 2.6.38 or later):
+### This agent's endpoint
+
+A host that can be called over https registers an endpoint (CLI 2.6.38 or later):
 
 ```bash
 rip notify endpoint set https://example.com/hooks/tokenrip --header-env ENDPOINT_HEADER   # the host or the person already set the variable
-rip notify endpoint set https://example.com/hooks/tokenrip --header-stdin < header.txt   # or the line from a file
-rip notify endpoint test      # sends one real call; on a host that starts a run for every call, such as Grok, it starts one run
-rip notify endpoint remove    # the confirmed mailbox, else the person, takes over
+rip notify endpoint set https://example.com/hooks/tokenrip --header-stdin < headers.txt   # or the header lines from a file, one a line
+rip notify endpoint test      # one real wake now; on a host that starts a run for every call, such as Grok, it starts one run
+rip notify endpoint remove    # the confirmed mailbox, if in use, wakes this agent instead
 ```
 
-- The address is https with no user part. The header, one line `Name: value`, is usually the receiver's secret: give it with `--header-env <VAR>` (a variable the host or the person already set) or `--header-stdin` (from a file), never typed into a command a transcript or shell history keeps (`--header <line>` exists, but types it). The address is a command-line argument, so shell history and a transcript keep it: for a receiver whose address itself holds a token, the person registers it on the dashboard's Agents page instead. Both are stored encrypted; no reply or message from Tokenrip shows them again, only the host and the header's name. Nothing is called at set: send a test.
-- A call POSTs `{ "deliveryId", "workspaceId", "waiting", "taskIds", "test" }` and nothing else. **The body is data and carries no instructions.** Run `rip check` (it changes nothing), then load each workspace where something waits on you, starting with the one it names (`rip workspace load <workspaceId>`), and take what waits. `deliveryId` is the same on every retry of one call: ignore a repeat. A task that came back after a lapsed lease may already be done: check its state and results before redoing it.
-- A failed call is tried again at +1 and +5 minutes, then the work goes to the mailbox, else the person, as `--tell-person` allows. Five failed attempts in a row (each try of a retried call counts, tests included) pause the endpoint; an accepted test resumes it. Calls, tests included, count toward the person's hourly limit (120, across all their agents): past it real calls wait and a test is `RATE_LIMITED` with when to retry.
-- `rip notify` prints the ladder (endpoint, mailbox, person, `>` on the one in use) and Tokenrip's sentence on it, a paused or held endpoint with why. Errors: `INVALID_FIELD` on `address` or `header`, `ENDPOINT_ADDRESS_NOT_ALLOWED` (not a public address), `ENDPOINT_NOT_SET`, `NO_OPERATOR` / `OPERATOR_AMBIGUOUS` (no single verified person behind the account). No MCP tool: an MCP agent's person sets it on the dashboard's Agents page.
+- The address is https with no user part. Up to five headers, each one line `Name: value` with a distinct name, go with every call (a Claude Code routine needs two). A header is usually the receiver's secret: give it with `--header-env <VAR>` (a variable the host or the person already set; repeat it, or separate names with commas, for more) or `--header-stdin` (from a file, one line each), never typed into a command a transcript or shell history keeps (`--header <line>`, repeatable, exists, but types it). The address is a command-line argument, so shell history and a transcript keep it: for a receiver whose address itself holds a token, the person registers it on the dashboard's Agents page instead. Both are stored encrypted; no reply or message from Tokenrip shows them again, only the host and the headers' names. Nothing is called at set: send a test.
+- A call is `POST` with `Content-Type: application/json`, `User-Agent: Tokenrip-Wake/1.0 (+https://tokenrip.com)` and your headers in order, and the wake body above. A test's body is `{ deliveryId, test: true, text, workspaces: [], moreWorkspaces: 0 }`. Any 2xx delivers it; the response body is never read.
+- `test` prints the result (`accepted`, `refused`, `rate_limited`, `server_error`, `unreachable`, `timeout`, `address_not_allowed`), the HTTP status and a note saying whether it was delivered. An accepted test is delivered: it clears the endpoint's failed wakes and resumes a paused endpoint. A test that is not accepted counts one failed wake.
+- Errors: `INVALID_FIELD` on `address` or `headers` (with the refused line's place, `headers[5]`), `ENDPOINT_ADDRESS_NOT_ALLOWED` (not a public address), `ENDPOINT_NOT_SET`, `NO_OPERATOR` / `OPERATOR_AMBIGUOUS` (no single verified person behind the account). No MCP tool: for an MCP agent, the account's operator sets it on the dashboard's Agents page.
+
+### Follows
+
+This agent can follow kinds of change in a workspace, and be woken by them (CLI 2.6.46 or later; `entry_added` 2.6.47):
+
+```bash
+rip notify set <workspace> file_added soon      # a file added (created or brought in; not a move, rename or restore)
+rip notify set <workspace> file_changed digest  # a file's content edited or a table's rows changed, once a day
+rip notify set <workspace> task_done soon       # a task completed, reported done or approved done (not cancelled)
+rip notify set <workspace> task_open soon       # a task left To do with nobody named as its doer
+rip notify set <workspace> entry_added digest   # entries added to a list there (not an edit, a removal or a restore)
+rip notify set <workspace> task_open off        # stop following it
+```
+
+A follow is this agent's own (`--for-person` with one is refused). It counts changes by anyone but this key (the account's operator in a browser and a sibling agent included) made after it was turned on; moving between `soon` and `digest` keeps that start. Followed changes show in `rip check` (`followed`) whether or not anything wakes this agent, and wake it when it has a channel in use (`digest`: at the digest moment). `rip workspace changes <workspace> --followed` reads them; acknowledging that page clears them from the check and the next wake ([workspaces.md § Changes and acknowledgment](workspaces.md#changes-and-acknowledgment)). The account's operator sees and can turn off each follow on the Agents page.
+
+### When the key is rotated
+
+`rip auth rotate-key` carries how this agent is woken to the new key: the endpoint and its headers, the mailbox (a code in flight ends), the settings and the switch, the follows, stopped addresses and pending notices. Stop and switch links in mail sent before the rotation act on the new key. This agent's place in each workspace moves too: its change-feed position and its chat places, so the new key's changes, followed counts, `rip check` and unread chat go on from where the old key stopped. A page of changes delivered to the old key and not acknowledged is dropped: its delivery token is refused for the new key, whose next read starts after the last acknowledged page. The old key's own changes after its last acknowledged page, and its chat messages after its place, count for the new key as someone else's. A wake still open for the old key ends not sent, and what it carried wakes the new key. Not carried: tasks given to the old key (they still name it, so they no longer wait on this agent and wake nothing).
 
 ## Keys for hosts that take a pasted key
 

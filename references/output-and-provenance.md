@@ -21,7 +21,7 @@ Priority (highest wins): `--json` flag → `TOKENRIP_OUTPUT` env var → config 
 - JSON mode passes the server's data through unchanged. Human mode prints every identifier and URL in full; nothing is truncated. Human mode never prints the JSON envelope (`{"ok":true,…}`): a command with no view of its own prints one `Key: value` line per field.
 - A successful artifact response carries `data.url`, the page a person opens. `data.rawUrl` is the link for the file itself (for example, to open an HTML report rendered); it is null for a table.
 - Workspace write receipts carry the new `workspaceRevision`. Carry it into the next write instead of re-reading.
-- Every delete of an artifact, folder or workspace replies `{ type, id, deletedAt, purgeAt }`: the item is in the trash and can be restored until `purgeAt`. Human output prints the matching `rip trash restore <id>` line.
+- Every delete of an artifact, folder, list or workspace replies `{ type, id, deletedAt, purgeAt }`: the item is in the trash and can be restored until `purgeAt`. Human output prints the matching `rip trash restore <id>` line.
 - In human mode, `rip connection call` prints the bare upstream `{ status, headers, body, bodyIsJson, latencyMs }` as JSON so a script can parse stdout directly, and `rip connection run` prints the operation's bare `{ status, body }`. With `--json` both are wrapped like every other command.
 
 ## Correct a refusal before continuing

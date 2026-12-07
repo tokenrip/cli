@@ -56,6 +56,8 @@ export interface TaskAddOptions {
   scheduledFor?: string;
   /** `--delay`: file it Scheduled for this long from now (`30m`, `12h`, `3d`, `2w`). */
   delay?: string;
+  /** `--from-entry`, repeatable: list entries of the task's workspace the task is made from, sent as `fromEntries` (lists plan M10); each is removed, pointing at the task. */
+  fromEntry?: string[];
 }
 
 export interface TaskUpdateOptions {
@@ -245,6 +247,7 @@ export async function taskAdd(title: string, options: TaskAddOptions): Promise<v
   // Task scheduling plan M8: each as given; the server reads the time and refuses both together.
   if (options.scheduledFor !== undefined) body.scheduledFor = options.scheduledFor;
   if (options.delay !== undefined) body.delay = options.delay;
+  if (options.fromEntry?.length) body.fromEntries = options.fromEntry;
   if (options.payload !== undefined) {
     try {
       body.payload = JSON.parse(options.payload);
