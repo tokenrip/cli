@@ -376,6 +376,7 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
         currentTableRevision?: unknown;
         /** `TOO_MANY_ROWS` / `ROWS_TOO_LARGE`: the per-call limit and what the call sent. */
         limit?: unknown;
+        row?: unknown;
         actual?: unknown;
         reason?: unknown;
         /** `TASK_TAKEN`: who holds the task. */
@@ -463,6 +464,8 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
             .filter(field => data[field as keyof typeof data] !== undefined).map(field => [field, data[field as keyof typeof data]])),
           // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
           ...(errorCode === 'TOO_MANY_ROWS' || errorCode === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
+          // So does a CSV import's bound on cells, rows or one row's bytes (`INVALID_CSV`), with the row it names.
+          ...(errorCode === 'INVALID_CSV' ? { limit: data.limit, row: data.row } : {}),
         });
         for (const issue of Array.isArray(safeDetails) ? safeDetails : []) {
           const path = (issue.path ?? []).join('.');

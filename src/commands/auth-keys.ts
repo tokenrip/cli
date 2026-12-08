@@ -27,15 +27,15 @@ export async function authLink(options: { to?: string }): Promise<void> {
     const { data } = await client.post('/v0/auth/sign-in-links', options.to === undefined ? undefined : { destination: options.to });
     outputSuccess(data.data, formatSignInLink);
   } catch (err) {
-    // The general hints send the agent elsewhere (`rip operator-link`, the Agents page), and none of
-    // them gets this agent a link: a bound keypair account is never the person's main one either.
+    // None of these refusals is turned into a link from this account by anything the agent does: an
+    // account made with a keypair is never the person's main one, and a run key never makes links.
     if (err instanceof CliError && LINK_REFUSALS.has(err.code)) err.hint = LINK_REFUSED_HINT;
     throw err;
   }
 }
 
 /** Refusals of `rip auth link` that no change by the agent or the person turns into a link. */
-const LINK_REFUSALS = new Set(['NO_OPERATOR', 'OPERATOR_AMBIGUOUS', 'NOT_PRIMARY_ACCOUNT', 'RUN_KEY_FORBIDDEN']);
+const LINK_REFUSALS = new Set(['NO_OPERATOR', 'NOT_PRIMARY_ACCOUNT', 'RUN_KEY_FORBIDDEN']);
 
 /** A refused `rip auth link`: the plain address is the way. */
 export const LINK_REFUSED_HINT = 'No link was made. The plain page address opens the page once the person signs in with their email.';

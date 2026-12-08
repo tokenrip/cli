@@ -10,70 +10,12 @@ import {
   settleDefault,
   signInKey,
   requireLocalKeypair,
-  saveIdentities,
   type StoredIdentity,
 } from '../identities.js';
-import { loadConfig, saveConfig, getApiUrl } from '../config.js';
-import { generateKeypair, publicKeyToAccountId, signPayload } from '../crypto.js';
-import { formatAuthKey } from '../formatters.js';
-import { createHttpClient } from '../client.js';
+import { loadConfig, saveConfig } from '../config.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
 import { encryptIdentityForAgent, decryptIdentityFromAgent } from '../agent-crypto.js';
-
-/**
- * Decide whether a newly-created keypair identity should become the default.
- * It only does when it is the first identity here, or when the caller asks,
- * so no agent already here is silently switched out from under its work.
- */
-export function shouldActivateNewIdentity(opts: { activateRequested: boolean; storeWasEmpty: boolean }): boolean {
-  return opts.activateRequested || opts.storeWasEmpty;
-}
-
-export async function accountCreate(options: { alias?: string; activate?: boolean }): Promise<void> {
-  const keypair = generateKeypair();
-  const accountId = publicKeyToAccountId(keypair.publicKeyHex);
-  const config = loadConfig();
-  const apiUrl = getApiUrl(config);
-  const client = createHttpClient({ baseUrl: apiUrl });
-
-  const body: Record<string, string> = { public_key: keypair.publicKeyHex };
-  if (options.alias) body.alias = options.alias;
-
-  const { data } = await client.post('/v0/accounts', body);
-
-  const apiKey = data.data.api_key;
-  const identity: StoredIdentity = {
-    accountId,
-    publicKey: keypair.publicKeyHex,
-    secretKey: keypair.secretKeyHex,
-    apiKey,
-  };
-  if (options.alias) identity.alias = options.alias;
-
-  const storeBefore = loadIdentities();
-  const storeWasEmpty = Object.keys(storeBefore).length === 0;
-  const before = defaultSignInKey(storeBefore, config);
-  addIdentity(identity);
-
-  const previousAccountId = config.currentAccount;
-  const active = shouldActivateNewIdentity({ activateRequested: options.activate === true, storeWasEmpty });
-  // An explicit --activate makes it the default as an empty store would; otherwise `settleDefault`.
-  settleDefault(config, { storeWasEmpty: active, before, key: accountId });
-  saveConfig(config);
-
-  outputSuccess({
-    accountId,
-    alias: data.data.alias ?? null,
-    apiKey,
-    active,
-    previousAccountId:
-      active && previousAccountId && previousAccountId !== accountId ? previousAccountId : undefined,
-    message: active
-      ? 'Account created and selected as active identity'
-      : 'Account created (run `rip account use <alias>` to switch to it)',
-  });
-}
 
 /**
  * The sign-ins here. `current` marks the default, the one plain `rip` acts as; `defaultMissing`
@@ -139,7 +81,7 @@ export async function accountExport(target: string, options: { to: string }): Pr
 
 export async function accountImport(file: string): Promise<void> {
   const current = resolveCurrentIdentity();
-  requireLocalKeypair(current, 'Importing decrypts with the current identity\'s keypair; switch to a keypair identity (rip account use <name>) first.');
+  requireLocalKeypair(current, 'Importing decrypts with the current sign-in\'s keypair; switch to a sign-in that has one (rip account use <name>) first.');
   let blob: string;
   if (file === '-') {
     const chunks: Buffer[] = [];
@@ -179,35 +121,4 @@ export function accountRemove(target: string): void {
     ...(identity.name ? { name: identity.name } : {}),
     message: `Removed ${target} from local identities (agent still exists on server)`,
   });
-}
-
-/**
- * `rip account recover-key` — a keypair identity that lost its key gets a new one by signing a
- * recovery token with its Ed25519 key. Replaces only the identity's `default` key; every other key
- * on the account keeps working. An identity that signed in by email signs in again instead.
- */
-export async function accountRecoverKey(): Promise<void> {
-  const identity = resolveCurrentIdentity();
-  requireLocalKeypair(identity, 'Sign in again instead: rip auth login --email <your email>.');
-  const exp = Math.floor(Date.now() / 1000) + 300;
-  const token = signPayload(
-    { sub: 'key-recovery', iss: identity.accountId, exp, jti: Math.random().toString(36).slice(2) },
-    identity.secretKey,
-  );
-
-  const client = createHttpClient({ baseUrl: getApiUrl(loadConfig()) });
-  const { data } = await client.post('/v0/accounts/recover-key', { token });
-  const apiKey = data.data.api_key;
-
-  const store = loadIdentities();
-  const key = signInKey(identity);
-  if (store[key]) {
-    store[key].apiKey = apiKey;
-    saveIdentities(store);
-  }
-
-  outputSuccess(
-    { accountId: identity.accountId, apiKey, message: 'API key recovered and saved. Other keys on the account keep working.' },
-    formatAuthKey,
-  );
 }

@@ -97,7 +97,8 @@ export async function notifyMailbox(address: string | undefined, options: { code
     const { data } = await client.post(route, body);
     outputSuccess(data.data, formatMailbox);
   } catch (err) {
-    // The general hints point at sign-in or `rip operator-link`; the person can simply set it.
+    // This account has no proven person: the hint says signing in with the person's email gives a key
+    // on the person's own account, which can set a mailbox.
     if (err instanceof CliError && MAILBOX_OPERATOR_REFUSALS.has(err.code)) err.hint = MAILBOX_OPERATOR_HINT;
     throw err;
   }
@@ -171,8 +172,8 @@ function resolveEndpointHeaders(options: EndpointHeaderOptions): string[] {
 /** The three notice types removed in 2.6.36 (reactor-and-delivery design § 6): refused here before any request. */
 const REMOVED_NOTICE_TYPES = new Set(['new_files', 'changed_files', 'tasks_done']);
 
-/** Refusals of a mailbox code for want of exactly one verified person behind the agent. */
-const MAILBOX_OPERATOR_REFUSALS = new Set(['NO_OPERATOR', 'OPERATOR_AMBIGUOUS']);
+/** Refusals of a mailbox code for want of a verified person behind the agent. */
+const MAILBOX_OPERATOR_REFUSALS = new Set(['NO_OPERATOR']);
 
 function parseOnOff(value: string): boolean {
   if (value === 'on') return true;
@@ -180,5 +181,5 @@ function parseOnOff(value: string): boolean {
   throw new CliError('INVALID_ARGUMENT', '--tell-person takes on or off.');
 }
 
-/** A mailbox code refused for want of exactly one verified person: the person can set the mailbox instead. */
-export const MAILBOX_OPERATOR_HINT = "A person signed in to this account's dashboard sets this agent's mailbox on the Agents page; NO_OPERATOR means no person is linked to this account: rip operator-link links one, and an email sign-in (rip auth login --email) gives this agent a key on the person's own account instead.";
+/** A mailbox code refused for want of a verified person: the person's own account can set one. */
+export const MAILBOX_OPERATOR_HINT = "No mailbox was set: this account has no person with a proven email. Signing in with the person's email (rip auth login --email) gives this agent a key on that person's own account, where it can set its mailbox (https://tokenrip.com/setup).";

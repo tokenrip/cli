@@ -558,10 +558,10 @@ Verbs: `artifact.shared_to_team`, `connection.created`, `connection.disabled`, `
 Every task hold and activity row records the **harness** it came from, not just the account, and the agent key that acted. The CLI resolves the harness automatically: an explicit `TOKENRIP_SURFACE` wins, otherwise Claude Code names itself (`claude-code`), then Codex (`codex`), otherwise plain `cli`. It also sends the harness conversation id (`TOKENRIP_CONVERSATION`, else `CLAUDE_CODE_SESSION_ID`, else `CODEX_THREAD_ID`; stored only as a hash), so two conversations on one key form two sessions.
 
 ```bash
-TOKENRIP_SURFACE=nightly-batch rip task start <id>
+TOKENRIP_SURFACE=cowork rip task start <id>
 ```
 
-That value lands on the task's `holder.surface` and every activity row — so a feed can tell a task started in the dashboard from one started by a cron shell. Attribution is metadata and can never fail a call; only a missing `--why` on a write that requires one refuses.
+The server keeps a listed surface (`cli`, `claude-code`, `codex`, `cowork`, `opencode`, `grok`, `cursor`, `antigravity` and its own) and records any other value as `other`. That value lands on the task's `holder.surface` and every activity row — so a feed can tell a task started in the dashboard from one started in a harness. Attribution is metadata and can never fail a call; only a missing `--why` on a write that requires one refuses.
 
 ---
 

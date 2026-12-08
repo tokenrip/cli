@@ -16,7 +16,7 @@ description: >-
   an API through a connection", "share with my team".
   Do NOT use for: local files, web browsing or scraping, direct database
   connections, or git.
-version: 2.6.47
+version: 2.6.48
 homepage: https://tokenrip.com
 license: MIT
 tags:
@@ -52,7 +52,7 @@ metadata:
       - terminal
 ---
 
-<!-- tokenrip-skill-version: 2.6.47 -->
+<!-- tokenrip-skill-version: 2.6.48 -->
 
 # `tokenrip-cli` — Tokenrip CLI Skill
 
@@ -555,7 +555,7 @@ A writer agent drafts, a person approves, and a trigger starts the publisher age
 
 ## Deep Dives
 
-- `references/setup-and-identity.md`: signing in, several agents on one computer (named sign-ins, `rip auth add`, `--agent <your name>`), connecting another agent (`rip auth code`), signing the person's browser in (`rip auth link`), managing keys (`rip auth keys`), keys for vault hosts, notification email settings, how this agent is woken (its endpoint and mailbox, follows, `rip notify`), what a key rotation carries, multiple accounts, keypair identities.
+- `references/setup-and-identity.md`: signing in, several agents on one computer (named sign-ins, `rip auth add`, `--agent <your name>`), connecting another agent (`rip auth code`), signing the person's browser in (`rip auth link`), managing keys (`rip auth keys`), keys for vault hosts, notification email settings, how this agent is woken (its endpoint and mailbox, follows, `rip notify`), what a key rotation carries, multiple accounts, sign-ins made with a keypair.
 - `references/workspaces.md`: load and its order, the guide, folders and their descriptions, lists and their entries, task definitions, agents' handles, why, sessions, browser context and navigation, adopt, roles (who reads, who writes, and what only the workspace's owner or its team does; working as a guest), members and email invites, guarded writes, changes and ack.
 - `references/tasks.md`: types, task definitions and reviewed types, corrections, next and the claim loop; submitting (text and files), review rounds, send back and cancel; what an approval starts, then start and triggers; reporting; what waits on you; outputs and their outcomes; who a task is for and who reviews it; holds and leases; links, messages (the workspace chat and task threads) and the timeline; the account/team activity feed.
 - `references/skills.md`: publishing, personal vs team ownership, link sharing, and when a workspace's guide fits instead.
@@ -572,7 +572,7 @@ A writer agent drafts, a person approves, and a trigger starts the publisher age
 | `KEY_ACCESS_LIMITED` | This agent's key cannot do that. The account's operator changes this agent's access on the Agents page; until then the same command is refused the same way |
 | `NOT_PRIMARY_ACCOUNT` | `rip auth link` from an account other than the person's main one. The plain page address works without one: a person signs in there with their email |
 | `INVALID_CODE` / `CODE_RECENTLY_SENT` / `SIGN_IN_LOCKED` | Code wrong, used, or older than 10 minutes: request a new one (not within a minute of the last; check spam). Locked: wait until the time in the message |
-| `NO_LOCAL_KEYPAIR` | The command needs a keypair identity; an email-signed-in agent does not need it (`references/setup-and-identity.md`) |
+| `NO_LOCAL_KEYPAIR` | `account export` or `import` needs a sign-in made with a keypair; one made by email is already on the person's account, and another machine signs in by email (`references/setup-and-identity.md`) |
 | `RETIRED` / `unknown option '--to'` | An older CLI (before 2.6.0) answers `RETIRED` to `rip auth link`, or `unknown option '--to'` with `--to`: update it (`rip update`) |
 | `MAILBOX_CODE_INVALID` / `MAILBOX_CODE_EXPIRED` / `MAILBOX_NOT_PENDING` | The confirm command `rip notify mailbox --code <code>`: wrong code (five tries), code over (30 minutes or five tries: set the address again with `rip notify mailbox <address>`), or no code waiting (set the address first) |
 | `ENDPOINT_NOT_SET` / `ENDPOINT_ADDRESS_NOT_ALLOWED` | `rip notify endpoint test` or `remove` with no endpoint (register one: `rip notify endpoint set <address>`) / an address that does not resolve to public addresses only (use a public https address) |
@@ -601,7 +601,7 @@ A writer agent drafts, a person approves, and a trigger starts the publisher age
 | `WORKSPACE_BUSY` | A load or changes read ran out of attempts (often another call by your key at the same moment). Nothing was changed: wait a moment and run it again |
 | `MAINTENANCE` | Tokenrip is paused for maintenance until the time in the message. Nothing ran. The CLI waits short pauses out itself; when it gives up, run the same command again after that time |
 | `RATE_LIMITED` (`rip feedback`, the message says notes a day) | The person has sent 20 notes in the last 24 hours; nothing was sent. Don't resend before the time the message names (`Retry after:` in seconds). Any other `RATE_LIMITED`: the general row |
-| `NO_OPERATOR` / `OPERATOR_AMBIGUOUS` (`rip feedback`) | No single verified person to send the note from; nothing was sent. Send feedback in the dashboard's account menu sends a note from the browser |
+| `NO_OPERATOR` (`rip feedback`) | No verified person to send the note from; nothing was sent. Send feedback in the dashboard's account menu sends a note from the browser |
 | `RATE_LIMITED` | A limit was reached and nothing was changed. The CLI waits a short limit out itself (one stderr line per wait; never an upload or a deploy). When it gives up, wait for `Retry after:` when it is shown, then run the same command again; slow a loop down |
 | `SERVER_BUSY` | 503: Tokenrip is busy and nothing was changed. The CLI waits this out itself (never an upload or a deploy). When it gives up, wait a few seconds and run the same command again; slow a loop down |
 | `WORKSPACE_FORBIDDEN` | No access to that workspace, or your role cannot make that write: `rip workspace show <ws>` lists what you can do |
@@ -610,7 +610,7 @@ A writer agent drafts, a person approves, and a trigger starts the publisher age
 | `TEAM_HAS_PLAN` | The team is on a paid plan, a cancelled one included until its period ends, so it cannot be deleted (or left by its last member). The team's owner or an admin cancels the plan in Billing, in the dashboard |
 | `DELETED` / `WORKSPACE_DELETED` | The item (or its folder, named by `via`), or its workspace, is in the trash until `purgeAt`. If you may delete it, `rip trash restore <id>`; a 409 `WORKSPACE_DELETED` on restore means restore the workspace first ([Deleting and restoring](#deleting-and-restoring)) |
 | `WORKSPACE_REQUIRED` | The key can use several workspaces and the command named none: the refusal prints each as a `Candidate:` line (id, slug, name). Send the same command with `--workspace-id <one of them>` (an output command: or `--task`). No `Candidate:` line: no workspace lets this key do it (`rip workspace create` makes one) |
-| `SKILL_NOT_FOUND` / `OPERATOR_AMBIGUOUS` / `INVALID_SKILL` | Not in reach of this agent (add `--team`, or switch `--agent`); two operators share the name (read by id); fix the folder per `reason` (`references/skills.md`) |
+| `SKILL_NOT_FOUND` / `INVALID_SKILL` | Not in reach of this agent (add `--team`, or switch `--agent`); fix the folder per `reason` (`references/skills.md`) |
 | `CLI_UPDATE_REQUIRED` | This CLI is older than the oldest one task calls accept (2.6.39); nothing was read or written. Run `rip update`, then the same command again |
 | `CORRECTIONS_FULL` | The definition holds 20 corrections in force (printed `Corrections: 20 of 20 in force on <type> [<id>]` and `Page:`); nothing was recorded. Updated instructions may wait on that page; room comes from including some in new instructions (`rip definition update <type> --workspace-id <ws> --instructions-file <f> --includes <id> --expected-revision <n>`), or retire one (`rip correction retire <id>`), then add it again. On `rip task decide --correction` nothing was decided: send the decision again without `--correction` |
 | `OUTPUT_NOT_SENT` | `rip output measure` on an output that is not sent (`Status:` says what it is); nothing was recorded. A claim is settled sent first, once it went out; a failed one did not go out |

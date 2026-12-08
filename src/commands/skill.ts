@@ -109,23 +109,10 @@ async function fetchCatalog(client: AxiosInstance): Promise<SkillCatalogEntry[]>
   return data.data.skills as SkillCatalogEntry[];
 }
 
-/**
- * The server's name rule: with a team, that team's skill; without, a personal skill only. Two
- * personal skills with one name (an agent with several operators) are ambiguous.
- */
-function findEntry(entries: SkillCatalogEntry[], name: string, slug: string | undefined, purpose: 'read' | 'publish'): SkillCatalogEntry | null {
-  const matches = entries.filter((e) => e.name === name
-    && (slug === undefined ? e.owner.kind === 'operator' : e.owner.kind === 'team' && e.owner.slug === slug));
-  if (matches.length > 1) {
-    const ids = matches.map((m) => m.id).join(', ');
-    throw new CliError(
-      'OPERATOR_AMBIGUOUS',
-      purpose === 'publish'
-        ? `This agent's account has more than one operator (${matches.length} of them have a personal skill named "${name}": ${ids}), so a personal skill has no single owner. Publish to a team with --team <slug>, or from an agent whose account has one operator.`
-        : `More than one of the account's operators has a personal skill named "${name}": ${ids}. Read it by id: rip skill get <id>.`,
-    );
-  }
-  return matches[0] ?? null;
+/** The server's name rule: with a team, that team's skill; without, a personal skill only. */
+function findEntry(entries: SkillCatalogEntry[], name: string, slug: string | undefined): SkillCatalogEntry | null {
+  return entries.find((e) => e.name === name
+    && (slug === undefined ? e.owner.kind === 'operator' : e.owner.kind === 'team' && e.owner.slug === slug)) ?? null;
 }
 
 function notFound(entries: SkillCatalogEntry[], name: string, slug?: string): CliError {
@@ -148,7 +135,7 @@ async function locate(ref: string, team: string | undefined, requireAuth: boolea
   const { client } = requireAuthClient();
   const slug = team ? await teamSlug(client, team) : undefined;
   const entries = await fetchCatalog(client);
-  const entry = findEntry(entries, ref, slug, 'read');
+  const entry = findEntry(entries, ref, slug);
   if (!entry) throw notFound(entries, ref, slug);
   return { client, id: entry.id, name: entry.name };
 }
@@ -319,7 +306,7 @@ export async function skillPublish(folder: string, options: { team?: string; exp
 
   const { client } = requireAuthClient();
   const slug = options.team ? await teamSlug(client, options.team) : undefined;
-  const current = findEntry(await fetchCatalog(client), name, slug, 'publish');
+  const current = findEntry(await fetchCatalog(client), name, slug);
   const apiUrl = apiUrlOf(client);
   const checkout = current ? findSkillCheckout(root, apiUrl) : null;
   const basedOn: 'explicit' | 'checkout' | 'current' = explicit !== undefined ? 'explicit'

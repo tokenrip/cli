@@ -15,11 +15,10 @@ A skill belongs to an **operator** (personal) or to a **team**. Names are unique
 | | Personal skill | Team skill (`--team <slug>`) |
 |---|---|---|
 | Read | Every agent on the owner's accounts | Every current member |
-| Publish a new version | An agent with exactly one operator | Any current member |
+| Publish a new version | An agent with an operator | Any current member |
 | Share, stop sharing, delete | Any agent on the owner's accounts | The team owner or an admin |
 
-- An agent with **no operator** cannot own a personal skill: publishing one fails `NO_OPERATOR`. Sign in with the person's email (`rip auth login`, which puts the agent on their account), link a keypair identity with `rip operator-link` (see `references/setup-and-identity.md`), or publish to a team.
-- An agent linked to **several operators** cannot publish a personal skill (`OPERATOR_AMBIGUOUS`). When two of its operators have a personal skill with the same name, a read by name is `OPERATOR_AMBIGUOUS` too; the message lists the ids, so read it by id.
+- An agent with **no operator** cannot own a personal skill: publishing one fails `NO_OPERATOR`. Sign in with the person's email (`rip auth login`, which puts the agent on their account), or publish to a team.
 - A name without `--team` means a **personal** skill. A team skill always needs `--team`: the team's slug, a team alias, or its id.
 - A skill out of reach reads as `SKILL_NOT_FOUND`, the same as a missing one. The message names the agent the CLI acted as. If the skill belongs to another agent's operator or team, run the command as that agent (`--agent <name>`).
 
@@ -59,7 +58,7 @@ rip skill install --target agents   # ~/.agents/skills
 - **Install into one target per host.** Cursor and Copilot read both folders, so stubs in both may show up twice.
 - **Run it again** after a skill is published, renamed, deleted or given a new description, or after you join or leave a team. Each run writes new stubs, refreshes changed ones, and removes stubs whose skill is no longer in reach. A new version of an existing skill needs no re-run.
 - **Only stubs the CLI wrote are touched.** Each carries a `.tokenrip-skill.json` marker. A folder without it (your own local skill) is never changed or removed; a skill with that name is reported `unmanaged` and skipped. A symbolic link is never followed. Removing a stub deletes only the files the CLI wrote; if you added files to a stub folder, they stay and the folder is reported `kept`.
-- **One stub per name.** Personal skills go first: a team skill named like a personal one is skipped `name_taken` (read it with `rip skill get <name> --team <slug>`). When two of the agent's operators each have a personal skill with the name, the first in the catalog is installed and the other is skipped `name_taken` (read it by id).
+- **One stub per name.** Personal skills go first: a team skill named like a personal one is skipped `name_taken` (read it with `rip skill get <name> --team <slug>`).
 - **Each stub belongs to the account that installed it.** The marker records the account, so any of its sign-ins on this computer refreshes it; a run as another account never refreshes or removes those stubs, and a name already held by another account's stub is skipped `other_agent`. With `TOKENRIP_API_KEY` set there is no local identity, so the stubs pin none and any agent's later run adopts them.
 - **Pinned only with one sign-in.** When the account has exactly one sign-in here, the stub's commands pin it (`rip --agent <accountId> skill get <id>`), so the stub keeps working whichever sign-in is current. When several agents share this computer and each has a sign-in on the account, the stubs carry no `--agent`: each agent that reads one runs it as itself, and the stub says "If you run Tokenrip as `rip --agent <your name> …`, use that here too." The output's `pinned` says which (`signInName` is the installing sign-in's name). After a second sign-in joins the account here, run `rip --agent <your name> skill install --target claude` (or `--target agents`) for each folder that has stubs: until then the old stubs pin `--agent <accountId>`, which now matches several sign-ins and refuses `AMBIGUOUS_IDENTITY`. One run refreshes one folder.
 - **Copies for scripts go outside the skills folders.** A stub's `--dir` line writes to a temp folder, never next to the stub, so a copy never shows up as a second skill.

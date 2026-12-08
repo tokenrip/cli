@@ -47,9 +47,9 @@ export async function authRotateKey(): Promise<void> {
  * `rip auth logout` — end this CLI's sign-in: revoke its key, then forget it locally. The revoke is
  * best-effort (an already-invalid key or an unreachable server must not trap the key on this
  * machine), and the result says whether it happened so a live key is never left silently. An
- * email sign-in is removed outright, even the last one; a keypair identity keeps its secret key
- * (the account is unrecoverable without it) and only loses the API key, which
- * `rip account recover-key` can replace.
+ * email sign-in is removed outright, even the last one; a sign-in made with a keypair keeps its
+ * keypair (`rip account export` and `import` use it) and only loses the API key: a new key comes
+ * from signing in with the person's email.
  */
 export async function authLogout(options: { keepKey?: boolean } = {}): Promise<void> {
   if (process.env.TOKENRIP_API_KEY) {

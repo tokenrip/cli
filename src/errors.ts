@@ -75,13 +75,15 @@ export interface DomainErrorDetails {
   owner?: { kind: 'personal' | 'team'; id: string; name: string | null };
   plan?: string;
   /**
-   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS` and `ROWS_TOO_LARGE`; on `RATE_LIMITED`,
+   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS`, `ROWS_TOO_LARGE` and a CSV import's bounds (`INVALID_CSV`); on `RATE_LIMITED`,
    * which limit refused.
    */
   limit?: number | CapacityLimit;
   used?: number;
   /** `TOO_MANY_ROWS` / `ROWS_TOO_LARGE`: the rows, or bytes of row values, the call sent. */
   actual?: number;
+  /** `INVALID_CSV` with `reason: row_too_large`: the 1-based data row over the bound. */
+  row?: number;
   /**
    * `STORAGE_LIMIT_REACHED`: the payer's bytes used, its plan's limit, what the write would have
    * added, and the plan. All four or none (a workspace's guest gets none).
@@ -329,7 +331,7 @@ const WAKE_MAIL_UNAVAILABLE_REASONS: ReadonlySet<unknown> = new Set(['mail-froze
 /** The server's CSV header rules (`csvColumnRefusal`, apps/backend/src/api/service/csv-parser.ts). */
 const CSV_COLUMN_RULES: ReadonlySet<string> = new Set(['column_name', 'duplicate_column']);
 /** The server's `INVALID_CSV` reasons (apps/backend/src/api/service/csv-parser.ts). */
-const CSV_REASONS: ReadonlySet<string> = new Set(['unbalanced_quote']);
+const CSV_REASONS: ReadonlySet<string> = new Set(['unbalanced_quote', 'too_many_cells', 'too_many_rows', 'row_too_large']);
 /** The server's `NOT_FOUND_RESOURCES` (apps/backend/src/execution/failure.ts). */
 const NOT_FOUND_RESOURCES: ReadonlySet<string> = new Set([
   'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'team', 'account', 'connection', 'message', 'output', 'definition',
@@ -375,6 +377,10 @@ function inputRefusalDetails(code: string, body: Record<string, unknown>): Domai
   if (typeof body.column === 'number' && Number.isSafeInteger(body.column) && body.column > 0) details.column = body.column;
   if (typeof body.rule === 'string' && CSV_COLUMN_RULES.has(body.rule)) details.rule = body.rule;
   if (typeof body.reason === 'string' && (CSV_REASONS.has(body.reason) || REVIEW_REFUSAL_REASONS.has(body.reason))) details.reason = body.reason;
+  // A CSV of more cells or rows than one import makes (security review CS-2): the bound, to import in parts.
+  if (code === 'INVALID_CSV' && (body.reason === 'too_many_cells' || body.reason === 'too_many_rows' || body.reason === 'row_too_large') && count(body.limit)) details.limit = body.limit;
+  // A row larger than one row holds: its 1-based place among the data rows.
+  if (code === 'INVALID_CSV' && body.reason === 'row_too_large' && count(body.row) && body.row > 0) details.row = body.row;
   if (code === 'INVALID_FIELD' && body.reason === 'tokenrip') details.reason = 'tokenrip';
   // A task's time refused (task scheduling plan M8): its reason, and with past the server's now.
   if (code === 'INVALID_FIELD' && SCHEDULE_REFUSAL_REASONS.has(body.reason)) {

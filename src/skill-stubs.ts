@@ -100,8 +100,8 @@ function yamlString(value: string): string {
 /**
  * The stub `SKILL.md`: the catalog's name and description (Unicode format characters such as
  * bidi overrides stripped, as in the MCP server instructions), then how to load the real skill.
- * Every command addresses the skill by id, so a name shared by two operators' personal skills
- * is never ambiguous, and pins `--agent` when given an account id (see `StubInstaller.pin`).
+ * Every command addresses the skill by id (a name alone would mean a personal skill), and pins
+ * `--agent` when given an account id (see `StubInstaller.pin`).
  * `unpinned` (several sign-ins of the account here) adds one line telling an agent that runs as
  * `rip --agent <its name>` to do so here too.
  */

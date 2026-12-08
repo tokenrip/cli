@@ -39,16 +39,6 @@ export function historyField(value: string | undefined): { history?: HistoryOpti
   return value === undefined ? {} : { history: parseHistoryOption(value) };
 }
 
-/** Parse a relative duration (`30s`, `5m`, `1h`, `7d`) into an absolute Unix timestamp in seconds. */
-export function parseDuration(s: string): number {
-  const match = s.match(/^(\d+)(s|m|h|d)$/);
-  if (!match) throw new CliError('INVALID_DURATION', `Invalid duration: ${s}. Use e.g. 1h, 7d, 30m`);
-  const n = parseInt(match[1], 10);
-  const unit = match[2];
-  const multipliers: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
-  return Math.floor(Date.now() / 1000) + n * multipliers[unit];
-}
-
 /**
  * Validate supplied create scope before dry runs, filesystem reads or routing: standalone sharing
  * fields beside `--workspace-id` are refused.

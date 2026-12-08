@@ -731,6 +731,13 @@ EXAMPLES:
 // refusals when the window `removed-surface-refusals` closes (tests/one-off/removed-surface-window.test.ts).
 nameRemovedCommands(program, ['deploy', 'bundle'], 'Bundles were retired on 2026-12-05. Put a single HTML page in an artifact instead.');
 
+// Signing up with a keypair, recovering its key and linking a person to it were removed (proven-email keys plan
+// M8): the three commands are unknown, and the refusal adds the server's `KEYPAIR_REMOVED_MESSAGE` word for word.
+// Temporary: it goes with the backend's removed identity routes when the window `removed-surface-refusals` closes
+// (tests/one-off/removed-surface-window.test.ts).
+const KEYPAIR_REMOVED_LINE = "Signing up, recovering a key and linking a person with a keypair were removed. Sign in with the person's email instead: https://tokenrip.com/setup";
+nameRemovedCommands(program, ['operator-link'], KEYPAIR_REMOVED_LINE);
+
 // ── auth commands ───────────────────────────────────────────────────
 const auth = program.command('auth').description('Sign in, connect another agent, and manage keys');
 
@@ -947,9 +954,10 @@ EXAMPLES:
   $ rip auth logout --keep-key
 
   Acts on the current identity (--agent or TOKENRIP_AGENT picks another). Other
-  agents and connectors on the account keep their keys. A keypair identity
-  keeps its secret key and only loses the API key; get a
-  new one with \`rip account recover-key\`.
+  agents and connectors on the account keep their keys. A sign-in made with a
+  keypair keeps its keypair on this machine and only loses the key; that account
+  gets no new key, and signing in with the person's email gives this agent a key
+  on the person's own account: rip auth login --email <email>.
 
   Refused (ENV_KEY_LOGOUT) while TOKENRIP_API_KEY is set: unset it, or revoke a
   vault key with \`rip auth keys revoke <id>\`.
@@ -1223,20 +1231,7 @@ notifyEndpoint
 
 // ── agent commands ──────────────────────────────────────────────────
 const agent = program.command('account').description('Manage account identities');
-
-agent
-  .command('create')
-  .description('Create a keypair identity (advanced; most agents sign in with `rip auth login`)')
-  .option('--alias <name>', 'Human-readable alias')
-  .addHelpText('after', `
-  Generates an Ed25519 keypair and registers a new, separate account for it.
-  It does not join any person's account; link it with \`rip operator-link\`.
-  To work in a person's workspaces, sign in instead: rip auth login --email <email>.
-`)
-  .action(wrapCommand(async (options) => {
-    const { accountCreate } = await import('./commands/account.js');
-    await accountCreate(options);
-  }));
+nameRemovedCommands(agent, ['create', 'recover-key'], KEYPAIR_REMOVED_LINE);
 
 agent
   .command('list')
@@ -1261,23 +1256,6 @@ agent
   .action(wrapCommand(async (name: string) => {
     const { accountRemove } = await import('./commands/account.js');
     accountRemove(name);
-  }));
-
-agent
-  .command('recover-key')
-  .description("Get a new key for a keypair identity that lost its key")
-  .addHelpText('after', `
-EXAMPLES:
-  $ rip account recover-key
-  $ rip --agent research-bot account recover-key
-
-  Signs a recovery request with the identity's local keypair and saves the
-  new key. Other keys on the account keep working. An identity that signed
-  in by email has no keypair: sign in again with \`rip auth login\`.
-`)
-  .action(wrapCommand(async () => {
-    const { accountRecoverKey } = await import('./commands/account.js');
-    await accountRecoverKey();
   }));
 
 agent
@@ -1406,27 +1384,6 @@ listed either way.
   .action(wrapCommand(async (options) => {
     const { check } = await import('./commands/check.js');
     await check(options);
-  }));
-
-// ── operator commands ───────────────────────────────────────────────
-program
-  .command('operator-link')
-  .description('Generate a signed link and short code to link this agent to an operator account')
-  .option('--expires <duration>', 'Link expiry (default: 5m). E.g. 5m, 1h, 1d')
-  .addHelpText('after', `
-EXAMPLES:
-  $ rip operator-link
-  $ rip operator-link --expires 1h
-
-Generates a signed URL and a 6-digit code for linking this agent to a signed-in
-operator account. The URL is signed locally with your Ed25519 key. The code is
-generated via the server and can be entered at tokenrip.com/operator/agents.
-Needs a local keypair identity. An identity that signed in with
-\`rip auth login\` is already on the person's account.
-`)
-  .action(wrapCommand(async (options) => {
-    const { operatorLink } = await import('./commands/operator-link.js');
-    await operatorLink(options);
   }));
 
 // ── update command ─────────────────────────────────────────────────
@@ -3184,6 +3141,16 @@ withWhy(workspace
     await workspaceDelete(ws);
   }));
 
+withWhy(workspace
+  .command('leave'))
+  .argument('<workspace>', 'Workspace id or slug')
+  .allowExcessArguments(false)
+  .description('Leave a workspace this account is a guest of (a collaborator or a viewer): its access ends at once, tasks it holds go back to To do and its open submissions are withdrawn. The workspace\'s owner cannot leave, and an account in it through the team that owns it leaves the team instead (WORKSPACE_MEMBER_INTERNAL)')
+  .action(wrapCommand(async (ws) => {
+    const { workspaceLeave } = await import('./commands/workspace.js');
+    await workspaceLeave(ws);
+  }));
+
 // workspace member subgroup
 const workspaceMember = workspace.command('member').description('Invite people to a workspace and manage their access');
 const memberTargetHelp = 'Member row id (from `member list`; it stands alone), or with --workspace-id an account id or alias (that account\'s row) or an email address (the row of the primary account of the person who verified it, else the row an add or invite by that address made)';
@@ -3198,11 +3165,11 @@ withWhy(workspaceMember
 withWhy(workspaceMember
   .command('add'))
   .argument('<workspace>', 'Workspace id or slug')
-  .argument('<member>', 'Email, alias or account id. An email with no Tokenrip account becomes an invite')
+  .argument('<member>', 'Email, alias or account id. Another account of the account\'s operator (the same person) is a member at once; anyone else is invited')
   .option('--role <role>', 'viewer | collaborator (default collaborator)')
-  .option('--note <text>', 'A short note for the person (at most 280 characters): in the email to someone already on Tokenrip, on the invite page for an address')
+  .option('--note <text>', 'A short note for the person (at most 280 characters): in the invite email and on the invite page')
   .allowExcessArguments(false)
-  .description('Add or invite someone as a collaborator (the default: works on everything in the workspace: files, folders, tables, tasks and outputs) or a viewer (reads everything and posts messages). Someone added is a guest: neither role adds people, sets a public link, chooses the guide or writes task definitions or triggers. Only the workspace\'s owner or a member of the team that owns it adds (a guest is refused GUEST_FORBIDDEN). Tokenrip emails invites and adds by address, naming your verified address; an add by alias or id is emailed only when both accounts have one verified person')
+  .description('Add or invite someone as a collaborator (the default: works on everything in the workspace: files, folders, tables, tasks and outputs) or a viewer (reads everything and posts messages). Someone added is a guest: neither role adds people, sets a public link, chooses the guide or writes task definitions or triggers. Only the workspace\'s owner or a member of the team that owns it adds (a guest is refused GUEST_FORBIDDEN). Anyone but another account of the account\'s operator (the same person) is invited: Tokenrip emails the invite, naming your verified address, and prints its link; the invite waits until the person presses Join on the invite page in their own browser, and no agent can join for them')
   .action(wrapCommand(async (ws, member, options) => {
     const { workspaceMemberAdd } = await import('./commands/workspace.js');
     await workspaceMemberAdd(ws, member, options);
@@ -3212,7 +3179,7 @@ withWhy(workspaceMember
   .argument('<member>', memberTargetHelp)
   .option('--workspace-id <id>', 'Workspace id or slug, when <member> is an account id, alias or email')
   .allowExcessArguments(false)
-  .description('Remove a member or cancel an invite (only the workspace\'s owner or a member of the team that owns it; a guest is refused GUEST_FORBIDDEN, for their own row too)')
+  .description('Remove a member or cancel an invite (only the workspace\'s owner or a member of the team that owns it; a guest is refused GUEST_FORBIDDEN, and leaves with `rip workspace leave`)')
   .action(wrapCommand(async (member, options) => {
     const { workspaceMemberRemove } = await import('./commands/workspace.js');
     await workspaceMemberRemove(member, options);

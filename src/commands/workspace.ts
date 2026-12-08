@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { formatTrashed, formatWorkspace, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
+import { formatTrashed, formatWorkspace, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
 import { historyField, parseNonNegativeInteger } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -34,7 +34,7 @@ export async function workspaceUpdate(workspace: string, options: { name?: strin
 export async function workspaceDelete(workspace: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.delete(workspacePath(workspace)); outputSuccess(data.data, formatTrashed); }
 
 /** Add or invite by email, alias or account id, as a collaborator (the default) or a viewer. The role is sent as typed; the server checks it. `note` goes with the invite. */
-export async function workspaceMemberAdd(workspace: string, member: string, options: { role?: string; note?: string }): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post(`${workspacePath(workspace)}/members`, { member, role: options.role, note: options.note }); outputSuccess(data.data); }
+export async function workspaceMemberAdd(workspace: string, member: string, options: { role?: string; note?: string }): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post(`${workspacePath(workspace)}/members`, { member, role: options.role, note: options.note }); outputSuccess(data.data, formatWorkspaceMemberAdded); }
 /** A member row id stands alone; an account id, alias or email names a member in `--workspace-id`. */
 interface MemberTarget { workspaceId?: string }
 const memberPath = (member: string) => `/v0/workspace-members/${encodeURIComponent(member)}`;
@@ -49,6 +49,12 @@ export async function workspaceMemberRemove(member: string, options: MemberTarge
   const { client } = requireAuthClient();
   await client.delete(memberPath(member), options.workspaceId !== undefined ? { data: { workspaceId: options.workspaceId } } : undefined);
   outputSuccess({ ok: true });
+}
+/** Leave a workspace this account is a guest of; the server answers 204, so the receipt is local. */
+export async function workspaceLeave(workspace: string): Promise<void> {
+  const { client } = requireAuthClient();
+  await client.post(`${workspacePath(workspace)}/leave`, {});
+  outputSuccess({ left: true, workspace });
 }
 export async function workspaceMemberList(workspace: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.get(`${workspacePath(workspace)}/members`); outputSuccess(data.data, formatWorkspaceMemberList); }
 

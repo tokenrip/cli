@@ -738,7 +738,7 @@ export const formatKeyRevoked: Formatter = (data) => {
 export const formatLoggedOut: Formatter = (data) => {
   const lines = [data.removed
     ? `Signed out ${data.accountId} on this machine.`
-    : `Signed out ${data.accountId}. Its keypair is kept; \`rip account recover-key\` gets a new key.`];
+    : `Signed out ${data.accountId}. Its keypair stays on this machine, and this account gets no new key; signing in with the person's email gives this agent a key on the person's own account.`];
   if (data.revoked === 'revoked') lines.push('  The key was revoked.');
   else if (data.revoked === 'already_invalid') lines.push('  The key had already stopped working.');
   else if (data.revoked === 'not_revoked') {
@@ -1189,6 +1189,25 @@ export const formatTeamMemberAdded = (member: string): Formatter => (data) => {
     'The link is safe to share: it signs nobody in. An address new to Tokenrip joins',
     'when it signs in with the emailed code; someone who already uses Tokenrip joins',
     'by pressing Join on the invite page in their own browser.',
+  ].join('\n');
+};
+
+/**
+ * `rip workspace member add`: the status and, for an invite, its link. Only another account of the
+ * caller's own person is a member at once; anyone else is invited and joins by pressing Join on the
+ * invite page in their own browser (proven-email keys plan M10).
+ */
+export const formatWorkspaceMemberAdded: Formatter = (data) => {
+  const name = data.alias ? `@${data.alias}` : ((data.email ?? data.accountId ?? 'the member') as string);
+  if (data.status !== 'invited') return [`${name} is a member, as ${data.role}.`, `  id: ${data.id}`].join('\n');
+  return [
+    `Invited ${name} as ${data.role}.`,
+    `  id: ${data.id}`,
+    `  Invite link: ${data.inviteUrl}`,
+    '',
+    'The link is safe to share: it signs nobody in. The invite waits until the person',
+    'presses Join on the invite page in their own browser (an address new to Tokenrip',
+    'joins when it signs in with the emailed code); until then they see nothing of it.',
   ].join('\n');
 };
 
@@ -2954,9 +2973,14 @@ function workspaceShellArgument(value: unknown): string {
   return /^[A-Za-z0-9_./:-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\"'\"'")}'`;
 }
 
-const HARNESS_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cli: 'CLI', cowork: 'Cowork' };
+const HARNESS_NAMES: Record<string, string> = {
+  'claude-code': 'Claude Code', codex: 'Codex', cli: 'CLI', cowork: 'Cowork', opencode: 'OpenCode',
+  grok: 'Grok', cursor: 'Cursor', antigravity: 'Antigravity', mcp: 'MCP',
+  // A harness not on the server's list is recorded as `other`.
+  other: 'another tool',
+};
 
-/** A harness slug as people say it; an unknown slug prints as is. */
+/** A harness slug as people say it; an unknown slug (one recorded before the list) prints as is. */
 function harnessName(slug: string): string {
   return HARNESS_NAMES[slug] ?? slug;
 }
