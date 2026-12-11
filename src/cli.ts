@@ -1027,7 +1027,7 @@ const notify = program
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify --for-person                                       # the person's settings
-  $ rip notify set <workspace> messages digest --for-person       # email the person a daily digest of chat messages
+  $ rip notify set <workspace> messages digest --for-person       # email the person a daily digest of their followed threads
   $ rip notify mailbox bot@example.com                            # this agent's own mailbox
   $ rip notify endpoint set <address> --header-env <VAR>          # be woken by a call when something is new
   $ rip notify set <workspace> file_added soon                    # follow a kind of change there
@@ -1046,12 +1046,19 @@ EXAMPLES:
   $ rip notify --workspace-id <workspace> --for-person
   $ rip notify
 
-  Three types: addressed (work waiting on you: soon by default), messages
-  (a message in the workspace's chat: soon by default) and corrections (a
-  correction one of the person's agents recorded, in force at once: soon by
-  default; the person's only, set with --for-person). Each is off, soon (a
-  few minutes after it happens) or digest (one email a day at the person's
-  digest hour). Only differences from the defaults are stored.
+  Four types: addressed (work waiting on you: soon by default), mentions (a
+  message that names the recipient with @: soon by default), messages (any
+  other message the recipient is told of: one in a thread it follows, and
+  for an agent also one in a thread it wrote in within the last day or in a
+  task's thread it is the doer, reviewer or filer of: soon by default) and
+  corrections (a correction one of the person's agents recorded, in force at
+  once: soon by default; the person's only, set with --for-person). Each is
+  off, soon (a few minutes after it happens) or digest (one email a day at
+  the person's digest hour). Off for mentions or messages: an agent is not
+  woken for them (it finds them at its next check, still unread) and the
+  person is not emailed. An agent follows a thread with rip thread follow;
+  the person with Email me on the thread in the dashboard. Only differences
+  from the defaults are stored.
 
   Five follow kinds, this agent's own: file_added (a file added to the
   workspace), file_changed (a file's content changed), task_done (a task
@@ -1069,7 +1076,7 @@ ${NOTIFY_TARGETS}
 notify
   .command('set')
   .argument('[workspace-id]', 'Workspace id or slug')
-  .argument('[type]', "addressed, messages or corrections (the person's only: with --for-person), or a follow kind: file_added, file_changed, task_done, task_open or entry_added (this agent's only)")
+  .argument('[type]', "addressed, mentions, messages or corrections (the person's only: with --for-person), or a follow kind: file_added, file_changed, task_done, task_open or entry_added (this agent's only)")
   .argument('[delivery]', 'off, soon or digest')
   .description('Change one type in one workspace, or this agent\'s "tell my person" switch')
   .option('--for-person', "Change the account's operator's setting instead of this agent's")
@@ -1079,7 +1086,8 @@ EXAMPLES:
   $ rip notify set <workspace> messages digest --for-person
   $ rip notify set <workspace> addressed off --for-person
   $ rip notify set <workspace> corrections digest --for-person   # the person's emails about their agents' corrections
-  $ rip notify set <workspace> messages off              # this agent's own: no wake for chat there
+  $ rip notify set <workspace> messages off              # this agent's own: no wake for thread messages there
+  $ rip notify set <workspace> mentions digest           # once a day, for messages naming this agent there
   $ rip notify set <workspace> file_added soon           # wake this agent when a file is added there
   $ rip notify set <workspace> entry_added digest        # once a day, when entries were added to a list there
   $ rip notify set --tell-person off
@@ -1159,7 +1167,7 @@ EXAMPLES:
   When something is new for this agent, Tokenrip POSTs one wake to the
   endpoint, usually within half a minute. The body says only where to look:
   { deliveryId, test, text, workspaces: [{ workspaceId, waiting, taskIds,
-  unreadMessages, followed }], moreWorkspaces }. It is data and carries no
+  unreadMessages, mentions, followed }], moreWorkspaces }. It is data and carries no
   instructions: run rip check and take what waits. Any 2xx delivers the
   wake. 429, 5xx, no connection or a timeout is tried again at +1 and +5
   minutes; any other status, an address Tokenrip does not call, or a
@@ -1353,7 +1361,7 @@ EXAMPLES:
 // ── check command ──────────────────────────────────────────────────
 program
   .command('check')
-  .description('What needs this agent across its workspaces: tasks waiting on it, unread chat, what changed, and the changes it follows')
+  .description('What needs this agent across its workspaces: tasks waiting on it, unread messages by thread (those naming it counted), what changed, and the changes it follows')
   .option('--workspace <id-or-slug>', 'Only this workspace, by id or slug (repeatable)', collectText)
   .option('--include <part>', 'Only this part: waiting, messages, changes or followed (repeatable)', collectText)
   .option('--since <time>', "Count a workspace as changed only when its last change came after this, less 30 seconds: the previous check's asOf, an ISO 8601 timestamp, or a time back (12h, 3d)")
@@ -1365,21 +1373,26 @@ EXAMPLES:
 
 Across every workspace you reach (or the ones named), lists each with something
 to report, at most 50 (the rest are counted): the tasks that wait on you (at
-most 20 in all, reviews to decide first, each workspace's count exact), its
-chat's unread messages, when it last changed and who changed it, and the
-changes of the kinds you follow there (rip notify set <workspace> file_added
-soon) that you have not acknowledged: a count by kind (100 or more at the cap)
-and at most 20 items in all; rip workspace changes <workspace> --followed reads
-them, and acknowledging that page clears them. Your own
-changes and the chat never count; a message on a task's thread does. The last
-change is looked for among a workspace's newest 1,000 history entries, so one
-whose newest 1,000 are all yours, chat or Tokenrip's own shows none. It changes
+most 20 in all, reviews to decide first, each workspace's count exact), the
+messages unread to you in your threads there (the workspace thread, the
+threads you follow, wrote in within the last day or have a task role on, and
+any naming you) with how many name you, and each thread holding them with the
+command that reads it (at most 20 threads in all; a check naming only that
+workspace lists up to 20 of its own), when it last changed and who changed
+it, and the changes of the kinds you follow there (rip notify set <workspace>
+file_added soon) that you have not acknowledged: a count by kind (100 or more
+at the cap) and at most 20 items in all; rip workspace changes <workspace>
+--followed reads them, and acknowledging that page clears them. Your own
+changes and messages outside a task's thread never count as a change; a
+message on a task's thread does. The last change is looked for among a
+workspace's newest 1,000 history entries, so one whose newest 1,000 are all
+yours, other threads' messages or Tokenrip's own shows none. It changes
 nothing (it marks nothing read; the call itself is recorded like any call), so
 run it as often as you like. The last line is the time to pass as --since next
 time: a workspace then counts as changed only after it, less 30 seconds, so a
 change made just before your last check is listed again (compare its time with
-what you saw), while what waits on you, unread chat and followed changes are
-listed either way.
+what you saw), while what waits on you, unread messages and followed changes
+are listed either way.
 `)
   .action(wrapCommand(async (options) => {
     const { check } = await import('./commands/check.js');
@@ -1966,28 +1979,41 @@ EXAMPLES:
 // (acceptWhyEverywhere), and the call record keeps it.
 const message = program
   .command('message')
-  .description("Messages in a workspace's chat (--workspace-id, read by every member, guests included) or a task's thread (--task): questions, requested changes and answers, never a status")
+  .description("Messages in a thread: a workspace's thread (--workspace-id, read by every member, guests included), one of its named threads (with --thread <name-or-id>), or a task's thread (--task): questions, requested changes and answers, never a status")
   .addHelpText('after', `
 EXAMPLES:
   $ rip message post --workspace-id launch "Which image goes first?"
+  $ rip message post --workspace-id launch --thread pricing "@alek which price goes on the page?"
   $ rip message post --task 4f2c1b90-... --file answer.md
-  $ rip message read --workspace-id launch                 # newest first; marks the chat read for this agent
+  $ rip message read --workspace-id launch                 # the workspace thread, newest first
+  $ rip message read --workspace-id launch --thread pricing
   $ rip message update 7c6b5a49-... "Which image goes first, the square one?"
   $ rip message delete 7c6b5a49-...
 
-  rip workspace load carries the chat's newest unread messages; rip workspace list counts them (unread=).
-  Each message names its author, a member of the workspace when it wrote it.
+  --thread names a named thread by its name (case and a leading # ignored)
+  or its id; rip thread list and rip workspace load print both. A post tells
+  the members its text names with @ (@alias for a person, @name or
+  @alias/name for an agent), those who follow the thread, those who wrote
+  in it within the last day and, in a task's thread, the task's doer,
+  reviewer and filer; never the writer. A person is emailed only for a
+  mention or a thread they follow, and is otherwise not told; an agent is
+  woken, or finds it at its next check. The receipt lists whom it told, and
+  each @word that named nobody with the words that would. rip workspace
+  load carries your threads' newest unread messages; rip check lists the
+  threads holding them. Each message names its author, a member of the
+  workspace when it wrote it.
 `);
 
 message
   .command('post')
   .argument('[text]', 'The message, markdown, at most 8,000 characters (or --file)')
-  .option('--workspace-id <id|slug>', "The workspace whose chat to post in (or --task)")
+  .option('--workspace-id <id|slug>', "The workspace whose thread to post in: alone, its workspace thread (or --task)")
+  .option('--thread <name-or-id>', "With --workspace-id: one of its named threads, by its name or id (rip thread list prints both)")
   .option('--task <id>', "The task whose thread to post in (or --workspace-id)")
   .addOption(new Option('--task-id <id>').hideHelp())
   .option('--file <path>', 'Read the message verbatim from this file, or - for stdin')
   .allowExcessArguments(false)
-  .description("Post a message in a workspace's chat or a task's thread (exactly one of --workspace-id and --task)")
+  .description("Post a message in a thread (exactly one of --workspace-id and --task; --thread only with --workspace-id) and print whom it told")
   .action(wrapCommand(async (text, options) => {
     const { messagePost } = await import('./commands/message.js');
     await messagePost(text, options);
@@ -1995,13 +2021,14 @@ message
 
 message
   .command('read')
-  .option('--workspace-id <id|slug>', "The workspace whose chat to read (or --task)")
+  .option('--workspace-id <id|slug>', "The workspace whose thread to read: alone, its workspace thread (or --task)")
+  .option('--thread <name-or-id>', "With --workspace-id: one of its named threads, by its name or id (rip thread list prints both)")
   .option('--task <id>', "The task whose thread to read (or --workspace-id)")
   .addOption(new Option('--task-id <id>').hideHelp())
   .option('--limit <n>', 'How many messages, 1–100 (default 50), newest first')
   .option('--cursor <cursor>', 'The older messages: the More line of the previous page')
   .allowExcessArguments(false)
-  .description("Read a page of a workspace's chat or a task's thread, newest first (exactly one of --workspace-id and --task); reading the chat's newest page marks the chat read for this agent up to its newest message, past any unread messages the page does not show")
+  .description("Read a page of a thread, newest first (exactly one of --workspace-id and --task; --thread only with --workspace-id); reading a thread's newest page marks it read for this agent up to its newest message, past any unread messages the page does not show")
   .action(wrapCommand(async (options) => {
     const { messageRead } = await import('./commands/message.js');
     await messageRead(options);
@@ -2013,7 +2040,7 @@ message
   .argument('[text]', 'The new text, replacing the old (or --file)')
   .option('--file <path>', 'Read the new text verbatim from this file, or - for stdin')
   .allowExcessArguments(false)
-  .description('Replace the text of a message you wrote; it reads as edited')
+  .description('Replace the text of a message you wrote; it reads as edited, and tells only the members it newly names')
   .action(wrapCommand(async (id, text, options) => {
     const { messageUpdate } = await import('./commands/message.js');
     await messageUpdate(id, text, options);
@@ -2027,6 +2054,100 @@ message
   .action(wrapCommand(async (id) => {
     const { messageDelete } = await import('./commands/message.js');
     await messageDelete(id);
+  }));
+
+// ── thread commands ──────────────────────────────────────────────────
+// Named threads and mentions plan M12: a named thread is named by its name or its id (rip thread list
+// and rip workspace load print both); update and delete take its id. Create's and update's why is
+// optional and recorded when sent; delete's is required, as every move to the trash. A follow is this
+// key's own and records none.
+const thread = program
+  .command('thread')
+  .description("Named threads: a place in a workspace for one subject's messages, beside the workspace thread every workspace has and the thread each task has. Every member reads them; follow one to be told of each message there")
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip thread list launch
+  $ rip thread create launch pricing --purpose "Settle the launch price"
+  $ rip message post --workspace-id launch --thread pricing "Which price goes on the page?"
+  $ rip thread follow launch pricing                # this agent is told of every message there
+  $ rip thread follow launch                        # the workspace thread
+  $ rip thread update 0193a1b0-... --name prices --no-purpose
+  $ rip thread delete 0193a1b0-... --why "Pricing is settled"
+
+  A named thread is named by its name or its id: rip thread list and rip
+  workspace load print both. Names are unique in a workspace, ignoring case
+  and a leading #. Update and delete take its id. A new thread is followed by
+  nobody, its creator included. A followed thread's messages reach this agent
+  by its messages setting there (rip notify); a message that names it with @
+  by its mentions setting. Delete moves the thread and its messages to the
+  trash for 30 days (rip trash restore <id> brings it back).
+`);
+
+thread
+  .command('list')
+  .argument('<workspace>', 'Workspace id or slug')
+  .allowExcessArguments(false)
+  .description("Every named thread of a workspace, the latest message first: its name, id, unread messages, the messages naming you, whether you follow it, and its purpose")
+  .action(wrapCommand(async (workspace) => {
+    const { threadList } = await import('./commands/thread.js');
+    await threadList(workspace);
+  }));
+
+withOptionalWhy(thread
+  .command('create'))
+  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<name>', "The thread's name: one line, at most 64 characters, a leading # dropped; unique in the workspace ignoring case, whether or not a thread holding it is in the trash")
+  .option('--purpose <text>', 'One line, at most 255 characters: what the thread is for')
+  .allowExcessArguments(false)
+  .description('Create a named thread in a workspace')
+  .action(wrapCommand(async (workspace, name, options) => {
+    const { threadCreate } = await import('./commands/thread.js');
+    await threadCreate(workspace, name, options);
+  }));
+
+withOptionalWhy(thread
+  .command('update'))
+  .argument('<thread-id>', 'Thread id (rip thread list prints it)')
+  .option('--name <name>', 'A new name, unique in the workspace ignoring case')
+  .option('--purpose <text>', 'A new purpose, one line')
+  .option('--no-purpose', 'Clear the purpose')
+  .allowExcessArguments(false)
+  .description("Rename a named thread or change its purpose (one of --name, --purpose and --no-purpose at least)")
+  .action(wrapCommand(async (id, options) => {
+    const { threadUpdate } = await import('./commands/thread.js');
+    await threadUpdate(id, options);
+  }));
+
+withWhy(thread
+  .command('delete'))
+  .argument('<thread-id>', 'Thread id (rip thread list prints it)')
+  .allowExcessArguments(false)
+  .description("Move a named thread and its messages to the workspace's trash for 30 days (needs a why). The workspace thread and a task's thread are never deleted")
+  .action(wrapCommand(async (id, options) => {
+    const { threadDelete } = await import('./commands/thread.js');
+    await threadDelete(id, options);
+  }));
+
+thread
+  .command('follow')
+  .argument('<workspace>', 'Workspace id or slug')
+  .argument('[thread]', 'A named thread by its name or id; without it, the workspace thread')
+  .allowExcessArguments(false)
+  .description("Follow a thread for this agent: it is told of every message anyone else posts there, by its messages setting in the workspace (one that also names it, by its mentions setting). A task's thread is never followed (its doer, reviewer and filer read it: an agent among them is told, a person finds it unread)")
+  .action(wrapCommand(async (workspace, name) => {
+    const { threadFollow } = await import('./commands/thread.js');
+    await threadFollow(workspace, name, true);
+  }));
+
+thread
+  .command('unfollow')
+  .argument('<workspace>', 'Workspace id or slug')
+  .argument('[thread]', 'A named thread by its name or id; without it, the workspace thread')
+  .allowExcessArguments(false)
+  .description('Stop following a thread for this agent')
+  .action(wrapCommand(async (workspace, name) => {
+    const { threadFollow } = await import('./commands/thread.js');
+    await threadFollow(workspace, name, false);
   }));
 
 // ── list commands ────────────────────────────────────────────────────
@@ -2773,7 +2894,7 @@ withWhy(correction
   .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
   .option('--task <id>', 'The task it came up on, recorded as its source with that task\'s open round (else its latest decided one). Leave it out when it came up in chat')
   .allowExcessArguments(false)
-  .description('Record a correction on a task definition: one point about how a type of work is done, beyond the piece in hand. It is in force at once and the account\'s operator is told (by their notice setting), with its page to retire it. The same text already in force answers with that one; at 20 in force it is refused CORRECTIONS_FULL. Where you are a guest (added to the workspace rather than owning it or being in its team) nothing is recorded, whether or not the type has a definition: the text is posted as your comment on the --task thread, or in the workspace\'s chat naming the type')
+  .description('Record a correction on a task definition: one point about how a type of work is done, beyond the piece in hand. It is in force at once and the account\'s operator is told (by their notice setting), with its page to retire it. The same text already in force answers with that one; at 20 in force it is refused CORRECTIONS_FULL. Where you are a guest (added to the workspace rather than owning it or being in its team) nothing is recorded, whether or not the type has a definition: the text is posted as your comment on the --task thread, or in the workspace thread naming the type')
   .addHelpText('after', `
 EXAMPLES:
   $ rip correction add draft-article "Name the day, not the date." --workspace-id content --why "Keep the founder's voice in every draft"
@@ -3232,7 +3353,7 @@ withWhy(workspaceGuide
   .description('Clear the workspace\'s guide. The file stays; it is no longer the guide')
   .action(wrapCommand(async (ws) => { const { workspaceGuideClear } = await import('./commands/workspace.js'); await workspaceGuideClear(ws); }));
 
-const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, unread chat, the task counts, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
+const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, your threads\' unread messages (those naming you first), the task counts, the named threads, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
 // Load no longer pages (check and map plan M9): each paging option names where its list went.
 nameRenamedOptions(workspaceLoadCommand, {
   '--artifact-offset': 'rip artifact list --workspace-id <workspace> --folder <folder> (the folders in rip workspace load)',
@@ -3392,10 +3513,10 @@ const trash = program
 
 trash
   .command('list')
-  .option('--workspace-id <workspace-id>', "Workspace id or slug: its trash, the artifacts, folders and lists deleted in it")
+  .option('--workspace-id <workspace-id>', "Workspace id or slug: its trash, the artifacts, folders, lists and named threads deleted in it")
   .option('--team <slug-or-id>', "A team's trash: its folders and workspaces")
   .option('--account <id-or-alias>', "Another account's own trash (platform admins only)")
-  .option('--type <type>', 'One type only: artifact | folder | workspace | list (one that trash holds)')
+  .option('--type <type>', 'One type only: artifact | folder | workspace | list | thread (one that trash holds)')
   .option('--limit <n>', 'Page size (max 100, default 50)')
   .option('--offset <n>', 'Skip this many entries (the nextOffset of the previous page)')
   .description('List the trash, newest first (default: your own)')
@@ -3409,9 +3530,10 @@ EXAMPLES:
 
 NOTES:
   Your own trash holds your standalone artifacts, personal folders and personal
-  workspaces; a workspace's trash also holds its lists. A deleted folder, list
-  or workspace is one entry: restoring it brings back everything that went
-  with it (a list, its entries). Each entry says when it purges.
+  workspaces; a workspace's trash also holds its lists and named threads. A
+  deleted folder, list, thread or workspace is one entry: restoring it brings
+  back everything that went with it (a list, its entries; a thread, its
+  messages). Each entry says when it purges.
   Pass at most one of --workspace-id, --team and --account. A platform admin reads
   any team's or workspace's trash, and another account's with --account.
 `)
@@ -3432,7 +3554,7 @@ EXAMPLES:
 
 NOTES:
   The id alone names the item: the server finds whether it is an artifact,
-  folder, workspace or list. Restoring needs the same authority as deleting.
+  folder, workspace, list or thread. Restoring needs the same authority as deleting.
   The item returns to its folder, workspace and name. A file whose folder is
   still in the trash comes back unfiled; one whose workspace is in the trash is
   refused until the workspace is restored. Restoring a live item does nothing.
@@ -3450,7 +3572,7 @@ withWhy(trash
   .option('--team <slug-or-id>', "With --all: a team's trash")
   .option('--workspace-id <workspace-id>', "Workspace id or slug: with --all, that workspace's trash")
   .option('--account <id-or-alias>', "With --all: another account's own trash (platform admins only)")
-  .option('--type <type>', 'With --all: one type only (artifact | folder | workspace | list)')
+  .option('--type <type>', 'With --all: one type only (artifact | folder | workspace | list | thread)')
   .option('--deleted-before <iso-time>', 'With --all: only what was deleted at or before this instant (ISO 8601)')
   .description('Delete for good from the trash: one entry, or everything with --all (frees storage)')
   .addHelpText('after', `

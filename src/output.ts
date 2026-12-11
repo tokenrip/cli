@@ -118,7 +118,13 @@ export function outputError(err: CliError): never {
       if (details.entryIds?.length) console.error(`${err.code === 'INVALID_FROM_ENTRIES' ? "Not entries of the task's workspace" : 'Not entries of this list'}: ${details.entryIds.join(', ')}`);
       for (const entry of details.entries ?? []) console.error(`Not open: ${entry.id}, ${entryRemovalWords(entry)}`);
       if (details.removedBy && details.removedAt) console.error(`Removed: ${entryRemovalWords({ removedBy: details.removedBy, removedAt: details.removedAt, taskId: details.taskId })}`);
-      if (details.inTrash && details.purgeAt) console.error(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
+      // Named threads and mentions plan M12: the thread holding a name, the workspace's named threads, the cap, and what a thread with no name belongs to.
+      if (err.code === 'THREAD_EXISTS' && details.id) {
+        console.error(`Held by: thread ${details.id}${details.inTrash && details.purgeAt ? `, in the trash until ${details.purgeAt}, when it is purged and the name is free` : ''}`);
+      } else if (details.inTrash && details.purgeAt) console.error(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
+      if (details.threads) console.error(`Threads: ${details.threads.length ? details.threads.join(', ') : '(none: the workspace has no named threads)'}`);
+      if (err.code === 'THREAD_LIMIT' && details.limit !== undefined) console.error(`Limit: ${details.limit} named threads in a workspace; one in the trash does not count`);
+      if (details.belongsTo) console.error(`Belongs to: ${details.belongsTo === 'task' ? (details.taskId ? `task ${details.taskId}` : 'a task') : 'the workspace: it is the workspace thread'}`);
       const reviewer = details.reviewer !== undefined || err.code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
       if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
       const status = details.status ?? answer?.status;
@@ -190,11 +196,19 @@ export const ACTIONS_GUEST_HINT = 'Nothing was changed. Reading still works.';
  */
 export const RATE_LIMITED_WAITLESS_HINT = 'That request changed nothing. The message says what to do next.';
 
+/**
+ * A `THREAD_NOT_FOUND` on `id` (named threads and mentions plan M12): `rip thread update`, `rip thread
+ * delete` or a restore named an id no thread the caller can read has. The code's own hint is for a
+ * thread named by name or id (`field: thread`: a message's --thread, a follow).
+ */
+export const THREAD_NOT_FOUND_ID_HINT = '`rip thread list <workspace>` lists the named threads by id; `rip trash list --workspace-id <workspace>` lists those in the trash.';
+
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
   if (err.code === 'ACTIONS_LIMIT_REACHED' && !err.details) return ACTIONS_GUEST_HINT;
   if (err.code === 'RATE_LIMITED' && (!err.details || Array.isArray(err.details) || err.details.retryAfterSeconds === undefined)) return RATE_LIMITED_WAITLESS_HINT;
+  if (err.code === 'THREAD_NOT_FOUND' && err.details && !Array.isArray(err.details) && err.details.field === 'id') return THREAD_NOT_FOUND_ID_HINT;
   return ERROR_HINTS[err.code];
 }
 
@@ -243,8 +257,8 @@ export const ERROR_HINTS: Record<string, string> = {
   TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). On your own submission, an approved round finishes the task (`rip task show <id>` says how it was decided); a sent-back one comes back to you with its comment, and `rip workspace load` lists it under Waiting on you; a cancelled one is over. `rip task stop <id>` withdraws your own submission (back to To do), and `rip task cancel <id>` cancels the task. Someone else\'s is decided by its reviewer.',
   TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. `rip task show <id>` shows where it stands.',
   REVIEW_NOT_YOURS: 'An agent decides only a review addressed to it, never its own submission: `rip task list --workspace-id <ws> --reviewer me` lists the reviews addressed to this agent. A person decides reviews in the dashboard.',
-  INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`). Reason says why this one was refused; Candidates lists whom you can name.',
-  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its type\'s task definition names, else to the account\'s operator.',
+  INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle). Reason says why this one was refused; Candidates lists whom you can name.',
+  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its type\'s task definition names, else to the account\'s operator.',
   TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
   TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`.',
@@ -284,5 +298,9 @@ export const ERROR_HINTS: Record<string, string> = {
   ENDPOINT_NOT_SET: 'This agent has no endpoint. Register one first: `rip notify endpoint set <address> --header-env <VAR>`; `rip notify` shows how this agent is reached.',
   ENDPOINT_ADDRESS_NOT_ALLOWED: 'Nothing was stored. Use a public https address whose name resolves to public addresses only, then set it again.',
   NO_TABLE_KEY: 'An upsert matches on the table\'s key, and this table has none: append without --upsert, or mark one column unique: true in its schema (rip artifact patch --metadata).',
+  THREAD_NOT_FOUND: '`rip thread list <workspace>` lists the named threads by name and id. The workspace thread is the one named by no thread at all: a message posted without --thread goes there, and `rip thread follow <workspace>` with no thread follows it.',
+  THREAD_EXISTS: 'A thread\'s name is unique in its workspace, ignoring case and a leading #. Held by names the thread holding it: post there with `rip message post --workspace-id <ws> --thread <id> "…"`, bring it back from the trash with `rip trash restore <id>`, or create the thread under another name.',
+  THREAD_LIMIT: 'Nothing was created. A thread in the trash does not count against the limit: `rip thread delete <id> --why "…"` moves one there, and `rip thread list <workspace>` lists them.',
+  THREAD_NOT_NAMED: 'The workspace thread and a task\'s thread are never renamed or deleted, and a task\'s thread is never followed (its doer, reviewer and filer read it: an agent among them is told of its messages, a person finds them unread). `rip thread list <workspace>` lists the named threads; `rip thread follow <workspace>` follows the workspace thread.',
   DUPLICATE_UNIQUE_VALUE: 'Nothing was written: the table\'s key column already holds this value, or the call repeats it. Change or remove the repeated value; to update a stored row instead, append with `--upsert` (it matches on the key).',
 };

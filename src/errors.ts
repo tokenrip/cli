@@ -146,8 +146,15 @@ export interface DomainErrorDetails {
   removedBy?: TaskPrincipalDetails;
   removedAt?: string;
   taskId?: string;
-  /** `LIST_EXISTS`: a list in the trash holds the name, until `purgeAt` (lists plan M6). */
+  /**
+   * `LIST_EXISTS`: a list in the trash holds the name, until `purgeAt` (lists plan M6). `THREAD_EXISTS`:
+   * the thread holding it (`id`) is in the trash (named threads and mentions plan M12).
+   */
   inTrash?: true;
+  /** `THREAD_NOT_FOUND` on `thread`: the names of the workspace's named threads, the newest first (none: it has none). */
+  threads?: string[];
+  /** `THREAD_NOT_NAMED`: the thread named is the workspace thread, or a task's (with `taskId`). */
+  belongsTo?: 'workspace' | 'task';
 }
 /** An entry that is not open, as `ENTRIES_NOT_OPEN` names it (the server's `entryRemoval` with the entry's id). */
 export interface EntryRemovalDetails {
@@ -176,7 +183,7 @@ export interface ItemCandidateDetails {
 }
 /**
  * One principal a refusal offers (agent call friction plan M8, the server's `PrincipalCandidate`): an
- * agent by handle (its name only for the caller's own), the caller's own key not recorded yet as
+ * agent here by handle and name (named threads plan P9), the caller's own key not recorded yet as
  * `me`, or a person by id and alias.
  */
 export type PrincipalCandidateDetails =
@@ -523,7 +530,8 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   } else if (code === 'LIST_EXISTS') {
     // A list in the trash holds the name: both or neither.
     if (body.inTrash === true && typeof body.purgeAt === 'string' && ISO_DATE.test(body.purgeAt)) Object.assign(details, { inTrash: true, purgeAt: body.purgeAt });
-  } else if (code === 'TRIGGER_EXISTS') {
+  } else if (THREAD_REFUSAL_CODES.has(code)) Object.assign(details, threadRefusalDetails(code, body));
+  else if (code === 'TRIGGER_EXISTS') {
     const held = body.trigger as Record<string, unknown> | undefined;
     if (held && typeof held === 'object' && typeof held.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(held.id) && typeof held.on === 'boolean') {
       details.trigger = { id: held.id, on: held.on };
@@ -537,6 +545,38 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   // The input it refuses, whatever the code; a code's own field check above wins.
   if (details.field === undefined) Object.assign(details, namedFieldDetails(body));
   return Object.keys(details).length ? details : undefined;
+}
+
+/** The thread refusals (named threads and mentions plan M12), each with its own details. */
+const THREAD_REFUSAL_CODES: ReadonlySet<string> = new Set(['THREAD_NOT_FOUND', 'THREAD_EXISTS', 'THREAD_LIMIT', 'THREAD_NOT_NAMED']);
+/** The server's `THREAD_NAME_MAX` (apps/backend/src/db/models/message-vocabulary.ts). */
+const THREAD_NAME_MAX = 64;
+/** A bound on the names `THREAD_NOT_FOUND` carries: the server's cap is a setting (default 50), so this only stops a runaway list. */
+const THREAD_NAMES_MAX = 1000;
+
+/**
+ * A thread refusal's details, as the server sends them (`thread.service.ts`), each checked: the names
+ * of the workspace's named threads (`THREAD_NOT_FOUND`; each one line within the name's bound, else none
+ * carried), the thread holding a name and, both or neither, that it is in the trash until when
+ * (`THREAD_EXISTS`; a malformed id carries none), the cap (`THREAD_LIMIT`), and what a thread with no
+ * name belongs to, with a task's id (`THREAD_NOT_NAMED`; a malformed task id is dropped alone).
+ */
+function threadRefusalDetails(code: string, body: Record<string, unknown>): DomainErrorDetails {
+  if (code === 'THREAD_NOT_FOUND') {
+    const names = body.threads;
+    return Array.isArray(names) && names.length <= THREAD_NAMES_MAX
+      && names.every((name) => typeof name === 'string' && name.length > 0 && [...name].length <= THREAD_NAME_MAX && !/[\n\r]/.test(name))
+      ? { threads: names as string[] } : {};
+  }
+  if (code === 'THREAD_EXISTS') {
+    if (typeof body.id !== 'string' || !ANY_UUID.test(body.id)) return {};
+    const inTrash = body.inTrash === true && typeof body.purgeAt === 'string' && ISO_DATE.test(body.purgeAt);
+    return inTrash ? { id: body.id, inTrash: true, purgeAt: body.purgeAt as string } : { id: body.id };
+  }
+  if (code === 'THREAD_LIMIT') return count(body.limit) && body.limit > 0 ? { limit: body.limit } : {};
+  if (body.belongsTo === 'workspace') return { belongsTo: 'workspace' };
+  if (body.belongsTo !== 'task') return {};
+  return typeof body.taskId === 'string' && ANY_UUID.test(body.taskId) ? { belongsTo: 'task', taskId: body.taskId } : { belongsTo: 'task' };
 }
 
 /** The server's `LIST_ENTRIES_PER_CALL` (apps/backend/src/db/models/list-vocabulary.ts): the most entries one call names. */
@@ -834,7 +874,7 @@ function workspaceRequiredCandidates(value: unknown): WorkspaceCandidateDetails[
 }
 
 /** The server's `TRASH_ITEM_TYPES` (apps/backend/src/api/service/trash-contract.ts). */
-const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'folder', 'workspace', 'list']);
+const TRASH_ITEM_TYPES: ReadonlySet<string> = new Set(['artifact', 'folder', 'workspace', 'list', 'thread']);
 const TRASH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 

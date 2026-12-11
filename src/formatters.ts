@@ -906,7 +906,7 @@ function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): str
 /**
  * Under an agent's overrides: when its own settings do nothing yet. Without `reach` (a server from before
  * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent woken by
- * its endpoint or mailbox is told itself, both types (wake and follows plan M4); one `paused` or `none`
+ * its endpoint or mailbox is told itself, every type (wake and follows plan M4); one `paused` or `none`
  * is not, and its work waits until it checks.
  */
 function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach: NoticeReach | undefined, overrides: NoticeSettingsView['overrides']): string | null {
@@ -1507,8 +1507,8 @@ export function taskHolderLine(holder: TaskHolderView): string {
 
 /**
  * A person or one agent in a task role, as the server projects it (feed, review and instructions plan
- * D3). `agent.id` is the handle anyone names as `agent:<handle>`; `agent.name` comes only for a key on
- * the reader's own account.
+ * D3). `agent.id` is the handle anyone names as `agent:<handle>`; `agent.name` comes for a key on the
+ * reader's own account, and for another account's agent with a handle in the workspace (named threads plan P9).
  */
 export interface TaskPrincipalView {
   account: ActorAccountView;
@@ -1524,7 +1524,8 @@ export interface TaskPrincipalView {
 
 /**
  * A principal in Activity's words, as holders read: `You` (the account's operator), `You · Grok (Claude Code)`
- * (one of your agents; `· this agent` when it is the caller), `~alek`, `~alek's agent · Codex`, and
+ * (one of your agents; `· this agent` when it is the caller), `~alek`, another person's agent by its name beside
+ * whose it is, `connie (~alek's agent) · Codex` (named threads plan D3), else `~alek's agent · Codex`, and
  * `Tokenrip` for Tokenrip itself.
  */
 export function principalWho(p: TaskPrincipalView): string {
@@ -1537,7 +1538,8 @@ export function principalWho(p: TaskPrincipalView): string {
   }
   const person = accountName(p.account);
   if (!p.agent) return person;
-  return `${person}'s agent${harness ? ` · ${harness}` : ''}`;
+  const agent = p.agent.name ? `${p.agent.name} (${person}'s agent)` : `${person}'s agent`;
+  return `${agent}${harness ? ` · ${harness}` : ''}`;
 }
 
 /** The principal's words, then the handle to name an agent by. */
@@ -1545,11 +1547,15 @@ function principalLine(p: TaskPrincipalView): string {
   return p.agent?.id ? `${principalWho(p)}  [agent:${p.agent.id}]` : principalWho(p);
 }
 
-/** Whose instructions approved a task on its own: "Grok's", "your" (the caller's own), "~alek's agent's". */
-function instructionsOwner(p: TaskPrincipalView): string {
-  if (p.mine && p.isCaller) return 'your';
-  if (p.mine) return p.agent?.name ? `${p.agent.name}'s` : "your agent's";
-  return `${accountName(p.account)}'s agent's`;
+/**
+ * Whose instructions approved a task on its own: "Grok's instructions", "your instructions" (the caller's own), "~alek's
+ * agent's instructions", and another person's agent by its name "the instructions of connie (~alek's agent)" (named threads
+ * plan D3, as the dashboard says it).
+ */
+function instructionsWords(p: TaskPrincipalView): string {
+  if (p.mine && p.isCaller) return 'your instructions';
+  if (p.mine) return `${p.agent?.name ? `${p.agent.name}'s` : "your agent's"} instructions`;
+  return p.agent?.name ? `the instructions of ${p.agent.name} (${accountName(p.account)}'s agent)` : `${accountName(p.account)}'s agent's instructions`;
 }
 
 /** A round's verdict in words; an open round (null) is in review. */
@@ -1579,7 +1585,7 @@ export function roundWords(round: { number: number; verdict?: string | null; out
  * round names no one (a replaced round).
  */
 function deciderWords(r: Record<string, any>): string {
-  if (r.byInstructions) return ` on its own: ${instructionsOwner(r.byInstructions.agent as TaskPrincipalView)} instructions v${r.byInstructions.version}`;
+  if (r.byInstructions) return ` on its own: ${instructionsWords(r.byInstructions.agent as TaskPrincipalView)} v${r.byInstructions.version}`;
   return r.decidedBy ? ` by ${principalWho(r.decidedBy as TaskPrincipalView)}` : '';
 }
 
@@ -1838,11 +1844,12 @@ function scheduleEntryWords(step: Record<string, any>, byMember: boolean): strin
  * the thread, who and its id (what an update or a delete takes), marked edited, then its text
  * indented whole; a deleted one is its marker alone.
  */
-function messageLines(at: string, message: Record<string, any>): string[] {
+function messageLines(at: string, message: Record<string, any>, where = ''): string[] {
   const who = principalWho(message.author as TaskPrincipalView);
-  if (message.deleted) return [`  ${at}  message #${message.position} deleted  ${who}  [${message.id}]`];
+  const place = where ? ` ${where}` : '';
+  if (message.deleted) return [`  ${at}  message #${message.position}${place} deleted  ${who}  [${message.id}]`];
   return [
-    `  ${at}  message #${message.position}  ${who}  [${message.id}]${message.editedAt ? ' (edited)' : ''}`,
+    `  ${at}  message #${message.position}${place}  ${who}  [${message.id}]${message.editedAt ? ' (edited)' : ''}`,
     ...String(message.body ?? '').replace(/\n+$/, '').split('\n').map((line) => `    ${line}`),
   ];
 }
@@ -1863,37 +1870,247 @@ export const formatTaskTimeline: Formatter = (data) => {
   return [`Timeline of ${name} (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}, newest first):`, ...entries.flatMap((entry) => timelineLines(entry, taskId))].join('\n');
 };
 
-/** A message write's reply (workspace threads plan M8): the message, its thread, its author and its text (or that it is deleted). */
+/** A reader a message names (named threads and mentions plan M5): the word as written, without its @, and who. */
+interface MessageMentionView {
+  word: string;
+  who: TaskPrincipalView;
+}
+
+/** One reader a write told (plan M7): who, its first reason, and how. */
+interface MessageToldView {
+  who: TaskPrincipalView;
+  because: 'mention' | 'follow' | 'wrote' | 'role';
+  by: 'wake' | 'email' | 'check';
+}
+
+/** An @word that named nobody (plan M5, P18): why, and the exact words that would name a member it may have meant. */
+interface MessageUnmatchedView {
+  word: string;
+  reason: 'unknown' | 'ambiguous' | 'limit';
+  could: string[];
+}
+
+/**
+ * A message write's reply: the message, its thread (named threads and mentions plan M3: a named
+ * thread's name, null for any other), and from plan M7 whom it told (at most 20, `toldMore` the rest)
+ * and the @words that named nobody. A server before named threads sends none of the last four.
+ */
+interface MessageReceiptView {
+  id: string;
+  position: number;
+  author: TaskPrincipalView;
+  body: string | null;
+  createdAt: string;
+  editedAt: string | null;
+  deleted: boolean;
+  mentions?: MessageMentionView[];
+  workspaceId: string;
+  taskId: string | null;
+  thread?: { id: string; name: string | null; purpose: string | null };
+  told?: MessageToldView[];
+  toldMore?: number;
+  unmatched?: MessageUnmatchedView[];
+}
+
+/** Why a reader was told, as the receipt says it. */
+const TOLD_BECAUSE_WORDS: Record<MessageToldView['because'], string> = {
+  mention: 'named in the text',
+  follow: 'follows this thread',
+  wrote: 'wrote here in the last day',
+  role: "the task's doer, reviewer or filer",
+};
+
+/**
+ * The route the rule chose for a reader when the message was written (design § 5.4), not an outcome:
+ * a mail's limits, the person reading it first, or the message's share can still delay or drop it.
+ */
+const TOLD_BY_WORDS: Record<MessageToldView['by'], string> = {
+  wake: 'by a wake',
+  email: 'by email',
+  check: 'at its next check',
+};
+
+/** Why an @word named nobody, as the receipt says it. */
+const UNMATCHED_WORDS: Record<MessageUnmatchedView['reason'], string> = {
+  unknown: 'names no member',
+  ambiguous: 'names more than one member',
+  limit: 'past the most readers one message names',
+};
+
+/** Where a message is: on a task, in a named thread by its name and id, or in the workspace thread. */
+function messageWhere(m: MessageReceiptView): string {
+  if (m.taskId) return `on task ${m.taskId}`;
+  if (m.thread?.name) return `in thread ${m.thread.name} [${m.thread.id}] of workspace ${m.workspaceId}`;
+  return `in the workspace thread of workspace ${m.workspaceId}`;
+}
+
+/**
+ * Whom a write told (named threads and mentions plan M7), one line each with why and the route chosen,
+ * then how many more; none told says so: on an edit, that an edit tells only the readers it newly names;
+ * on a post that names nobody, how a member is named; on a post that names someone, that their own
+ * settings left them untold, and on a task's thread that or a step's note, which tells no reader either
+ * (the reply does not say which). No lines when the reply carries no `told` (an older server).
+ */
+function toldLines(m: MessageReceiptView): string[] {
+  if (!Array.isArray(m.told)) return [];
+  const more = Number(m.toldMore) || 0;
+  if (!m.told.length && !more) {
+    if (m.editedAt) return ['Told:    nobody new (an edit tells only the readers it newly names)'];
+    if (!m.mentions?.length) return ['Told:    nobody: the message told no one. @alias names a person and @name or @alias/name an agent (rip workspace load lists them).'];
+    return [m.taskId
+      ? "Told:    nobody: the message told no one. Those it names were not told because of their own settings (a person whose mentions setting there is off is not emailed), or because a step's note tells nobody."
+      : 'Told:    nobody: the message told no one. Those it names were not told because of their own settings: a person whose mentions setting there is off is not emailed.'];
+  }
+  return [
+    `Told (${m.told.length + more}):`,
+    ...m.told.map((reader) => `  ${principalWho(reader.who)}: ${TOLD_BECAUSE_WORDS[reader.because] ?? reader.because}; ${TOLD_BY_WORDS[reader.by] ?? reader.by}`),
+    ...(more ? [`  … and ${more} more`] : []),
+  ];
+}
+
+/**
+ * A message write's reply (workspace threads plan M8; named threads and mentions plan M12): the message,
+ * its thread, its author, whom its text names, whom it told with why and how, each @word that named
+ * nobody with the words that would; then its text as sent (or that it is deleted, with no receipt lines).
+ */
 export const formatMessage: Formatter = (data) => {
-  const m = data as Record<string, any>;
-  const where = m.taskId ? `on task ${m.taskId}` : `in the chat of workspace ${m.workspaceId}`;
+  const m = data as unknown as MessageReceiptView;
   const lines = [
-    `Message #${m.position} [${m.id}] ${where}${m.deleted ? ' (deleted)' : m.editedAt ? ' (edited)' : ''}`,
-    `By:      ${principalWho(m.author as TaskPrincipalView)}`,
+    `Message #${m.position} [${m.id}] ${messageWhere(m)}${m.deleted ? ' (deleted)' : m.editedAt ? ' (edited)' : ''}`,
+    `By:      ${principalWho(m.author)}`,
     `Written: ${m.createdAt}${m.editedAt ? `, edited ${m.editedAt}` : ''}`,
   ];
-  if (!m.deleted) lines.push('', ...String(m.body ?? '').replace(/\n+$/, '').split('\n').map((line) => `  ${line}`));
+  if (m.deleted) return lines.join('\n');
+  if (m.mentions?.length) lines.push(`Names:   ${m.mentions.map((mention) => `@${mention.word} (${principalWho(mention.who)})`).join(', ')}`);
+  lines.push(...toldLines(m));
+  if (m.unmatched?.length) {
+    lines.push('Not matched (the message was posted all the same):');
+    for (const word of m.unmatched) {
+      const could = word.could?.length ? `; could be ${word.could.map((form) => `@${form}`).join(', ')}` : '';
+      lines.push(`  @${word.word}: ${UNMATCHED_WORDS[word.reason] ?? word.reason}${could}`);
+    }
+  }
+  lines.push('', ...String(m.body ?? '').replace(/\n+$/, '').split('\n').map((line) => `  ${line}`));
   return lines.join('\n');
 };
 
-/** `rip message read`: a page of a thread, newest first, then the command that reads the older ones. */
+/**
+ * `rip message read`: a page of a thread, newest first, then the command that reads the older ones.
+ * The heading names the thread (named threads and mentions plan M12): a task's, a named thread by its
+ * name and id with its purpose and whether the reader follows it, or the workspace thread.
+ */
 export const formatMessagePage: Formatter = (data) => {
   const thread = (data.thread ?? {}) as Record<string, any>;
   const messages: Array<Record<string, any>> = Array.isArray(data.messages) ? data.messages : [];
-  const name = thread.taskId ? `Thread of task ${thread.taskId}` : `Chat of workspace ${thread.workspaceId}`;
-  if (!messages.length && !data.nextCursor) return `${name}: no messages.`;
+  const name = thread.taskId
+    ? `Thread of task ${thread.taskId}`
+    : thread.name ? `Thread ${thread.name} [${thread.id}] of workspace ${thread.workspaceId}` : `Workspace thread of workspace ${thread.workspaceId}`;
+  const purpose = !thread.taskId && thread.name && thread.purpose ? [`Purpose: ${thread.purpose}`] : [];
+  if (!messages.length && !data.nextCursor) return [`${name}: no messages.`, ...purpose].join('\n');
   const lines = [
-    `${name} (${messages.length} ${messages.length === 1 ? 'message' : 'messages'}, newest first):`,
+    `${name}${thread.follows ? ', which you follow' : ''} (${messages.length} ${messages.length === 1 ? 'message' : 'messages'}, newest first):`,
+    ...purpose,
     ...messages.flatMap((message) => messageLines(String(message.createdAt), message)),
   ];
   if (data.nextCursor) {
-    const flag = thread.taskId ? `--task ${workspaceShellArgument(thread.taskId)}` : `--workspace-id ${workspaceShellArgument(thread.workspaceId)}`;
+    const ws = `--workspace-id ${workspaceShellArgument(thread.workspaceId)}`;
+    const flag = thread.taskId ? `--task ${workspaceShellArgument(thread.taskId)}` : thread.name ? `${ws} --thread ${workspaceShellArgument(thread.id)}` : ws;
     lines.push(`More: rip message read ${flag} --cursor ${workspaceShellArgument(data.nextCursor)}`);
   }
   if (messages.some((message) => !message.author?.mine && message.body !== null)) {
     lines.push('Each message names its author, a member of the workspace when it wrote it.');
   }
   return lines.join('\n');
+};
+
+// ── Named threads (named threads and mentions plan M12) ──────────────────────────────────────────
+
+/** A named thread as the thread routes answer it (`ThreadView`); a list entry adds its unread and mentions. */
+interface ThreadView {
+  id: string;
+  workspaceId: string;
+  name: string;
+  purpose?: string;
+  createdBy: TaskPrincipalView;
+  createdAt: string;
+  lastMessageAt: string | null;
+  follows: boolean;
+  unreadMessages?: number;
+  unreadMessagesTruncated?: boolean;
+  mentions?: number;
+}
+
+/**
+ * `rip thread create|update`: the thread by its name and id, its purpose, who made it and when, its
+ * last message, whether this key follows it (and the command that does), and the command that posts there.
+ */
+export const formatThread: Formatter = (data) => {
+  const t = data as unknown as ThreadView;
+  const ws = workspaceShellArgument(t.workspaceId);
+  const id = workspaceShellArgument(t.id);
+  return [
+    `Thread ${t.name} [${t.id}] in workspace ${t.workspaceId}`,
+    `Purpose:      ${t.purpose ?? 'none'}`,
+    `Created:      ${t.createdAt} by ${principalWho(t.createdBy)}`,
+    `Last message: ${t.lastMessageAt ?? 'none yet'}`,
+    `Following:    ${t.follows ? 'yes' : `no (rip thread follow ${ws} ${id} follows it)`}`,
+    `Post:         rip message post --workspace-id ${ws} --thread ${id} "…"`,
+  ].join('\n');
+};
+
+/**
+ * `rip thread list <workspace>`: every live named thread, the latest message first, one line each with
+ * its id, its unread count (`or more` past the server's cap), the messages naming this key, whether it
+ * follows the thread, and its purpose; then how to read and post to one. None: where a message goes instead.
+ */
+export function formatThreadList(workspace: string): Formatter {
+  return (data) => {
+    const threads: ThreadView[] = Array.isArray(data.threads) ? data.threads : [];
+    const ws = workspaceShellArgument(workspace);
+    if (!threads.length) {
+      return `No named threads in workspace ${workspace}. A message without --thread goes to the workspace thread; rip thread create ${ws} <name> makes one.`;
+    }
+    const lines = [`${counted(threads.length, 'named thread', 'named threads')} in workspace ${workspace}, the latest message first:`];
+    for (const thread of threads) {
+      const unread = Number(thread.unreadMessages) || 0;
+      const parts = [
+        `${unread}${thread.unreadMessagesTruncated ? ' or more' : ''} unread`,
+        ...(Number(thread.mentions) > 0 ? [`${thread.mentions} naming you`] : []),
+        ...(thread.follows ? ['following'] : []),
+      ];
+      lines.push(`  ${thread.name}  [${thread.id}]  ${parts.join(', ')}${thread.purpose ? ` — ${thread.purpose}` : ''}`);
+    }
+    lines.push(`rip message read --workspace-id ${ws} --thread <name> reads one; rip message post --workspace-id ${ws} --thread <name> "…" posts to one.`);
+    return lines.join('\n');
+  };
+}
+
+/** How a followed thread's messages reach this agent (the follow's `reachedBy`), after "and". */
+const FOLLOW_REACH_WORDS: Record<string, string> = {
+  endpoint: 'it is woken by a call to its endpoint',
+  mailbox: 'it is woken by a mail to its mailbox',
+  paused: 'its wake channel is paused, so it finds them at its next check',
+  none: 'nothing wakes it, so it finds them at its next check',
+};
+
+/**
+ * `rip thread follow|unfollow`: whether this key follows the thread now and whether the call changed
+ * that; while it follows, how the thread's messages reach it: its `messages` setting in the workspace
+ * (off: only a message naming it tells it, by its `mentions` setting, and the rest stay unread, with the
+ * command that turns it on) and the channel that wakes it.
+ */
+export const formatThreadFollow: Formatter = (data) => {
+  const thread = (data.thread ?? {}) as Record<string, any>;
+  const which = thread.name ? `thread ${thread.name} [${thread.id}] of workspace ${thread.workspaceId}` : `the workspace thread of workspace ${thread.workspaceId}`;
+  const head = data.follows
+    ? (data.changed ? `Now following ${which}.` : `Already following ${which}; nothing changed.`)
+    : (data.changed ? `Stopped following ${which}.` : `Was not following ${which}; nothing changed.`);
+  if (!data.follows) return head;
+  if (data.delivery === 'off') {
+    return `${head}\nIts messages setting there is off: a message there that names this agent still tells it, by its mentions setting, and the others stay unread until it reads them (rip notify set ${workspaceShellArgument(thread.workspaceId)} messages soon turns it on).`;
+  }
+  const reach = typeof data.reachedBy === 'string' ? `, and ${FOLLOW_REACH_WORDS[data.reachedBy] ?? `it is reached by ${data.reachedBy}`}` : '';
+  return `${head}\nEach message anyone else posts there tells this agent: its messages setting there is ${data.delivery}${reach}.`;
 };
 
 // ── Lists (lists plan M10) ───────────────────────────────────────────────────────────────────────
@@ -2690,7 +2907,7 @@ export const formatTrashList: Formatter = (data) => {
     const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
     lines.push(`  ${item.type}  ${item.id}  ${item.title ?? '(untitled)'}`);
     lines.push(`    deleted ${item.deletedAt} by ${by}; purges ${item.purgeAt}`);
-    // A list has no revision (lists plan P3): its entry names the workspace alone.
+    // A list and a named thread have no revision (lists plan P3): their entry names the workspace alone.
     if (item.workspaceId) lines.push(`    workspace ${item.workspaceId}${item.workspaceRevision === undefined ? '' : `, revision ${item.workspaceRevision}`}`);
   }
   if (d.nextOffset !== null && d.nextOffset !== undefined) lines.push('', `More: rip trash list --offset ${d.nextOffset}`);
@@ -2780,13 +2997,15 @@ export const formatWorkspace: Formatter = (data) => {
 
 /**
  * One row per workspace; `needsYou` is how much waits on you (this key) there: reviews addressed
- * to it, To do tasks naming it. `unread` is the chat's messages this key
- * has not been shown, never its own (`100+` past the server's cap; workspace threads plan M8).
+ * to it, To do tasks naming it. `unread` is the messages in this key's threads there it has not
+ * been shown, never its own (`100+` past the server's cap; workspace threads plan M8, named threads
+ * and mentions plan M9), and `mentions`, beside it when above 0, those of them that name this key
+ * (named threads and mentions plan M12).
  */
 export const formatWorkspaceList: Formatter = (data) => {
   const rows = data as unknown as Array<Record<string, any>>;
   if (!rows.length) return 'No workspaces.';
-  return rows.map(w => `${w.name}  ${accessWords(w)}  [${w.id}]  slug=${w.slug}  home=${w.ownerAccountId ?? (w.teamId ? `team ${w.teamId}` : '-')}  can=${capabilityList(w.capabilities) || '-'}${typeof w.needsYou === 'number' ? `  needsYou=${w.needsYou}` : ''}${typeof w.unreadMessages === 'number' ? `  unread=${w.unreadMessages}${w.unreadMessagesTruncated ? '+' : ''}` : ''}`).join('\n');
+  return rows.map(w => `${w.name}  ${accessWords(w)}  [${w.id}]  slug=${w.slug}  home=${w.ownerAccountId ?? (w.teamId ? `team ${w.teamId}` : '-')}  can=${capabilityList(w.capabilities) || '-'}${typeof w.needsYou === 'number' ? `  needsYou=${w.needsYou}` : ''}${typeof w.unreadMessages === 'number' ? `  unread=${w.unreadMessages}${w.unreadMessagesTruncated ? '+' : ''}` : ''}${Number(w.mentions) > 0 ? `  mentions=${w.mentions}` : ''}`).join('\n');
 };
 
 /**
@@ -2835,8 +3054,20 @@ interface CheckWorkspaceView {
   slug: string;
   name: string;
   waiting?: { count: number; items: Array<{ id: string; title: string; type: string | null; to: 'do' | 'decide' }>; hasMore: boolean };
+  /** The messages in the key's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
+  /** The key's open mentions here: messages naming it, past its position, not deleted. */
+  mentions?: number;
+  /** Its threads with something unread, the latest message first: a thread by id and name (null: the workspace thread), or a task's by its task. */
+  threads?: Array<{
+    thread?: { id: string; name: string | null };
+    task?: { id: string; title: string };
+    unreadMessages: number;
+    mentions: number;
+    follows: boolean;
+  }>;
+  threadsMore?: boolean;
   lastChange?: { at: string; by: { account: { id: string; alias: string | null; former?: true }; agent: { name: string } | null; surface: string | null; inBrowser: boolean; mine: boolean } } | null;
   /** The changes the agent follows here (wake and follows plan M6): a count by kind, each capped (`countCapped`), and the items the reply's twenty reached. */
   followed?: {
@@ -2893,11 +3124,12 @@ function checkSummaryLine(d: CheckView): string {
   const cut = d.workspaces.some((entry) => entry.unreadMessagesTruncated);
   const followedIn = d.workspaces.filter((entry) => followedSum(entry) > 0);
   const followed = followedIn.reduce((sum, entry) => sum + followedSum(entry), 0);
+  const mentions = d.workspaces.reduce((sum, entry) => sum + (Number(entry.mentions) || 0), 0);
   const parts = [
     ...(d.waiting === undefined ? [] : [d.waiting
       ? `${counted(d.waiting, 'task waits', 'tasks wait')} on you in ${counted(waitingIn, 'workspace', 'workspaces')}`
       : 'Nothing waits on you']),
-    ...(d.unreadMessages ? [unreadWords(d.unreadMessages, cut)] : []),
+    ...(d.unreadMessages ? [`${unreadWords(d.unreadMessages, cut)}${mentions ? `, ${mentions} naming you` : ''}`] : []),
     ...(followed ? [`${followedWords(followed, followedIn.some((entry) => entry.followed?.countCapped))} in ${counted(followedIn.length, 'workspace', 'workspaces')}`] : []),
     ...(changed ? [`${counted(changed, 'workspace', 'workspaces')} changed`] : []),
     ...(d.moreWorkspaces ? [`${counted(d.moreWorkspaces, 'more workspace', 'more workspaces')} not listed (at most 50 are)`] : []),
@@ -2906,9 +3138,44 @@ function checkSummaryLine(d: CheckView): string {
 }
 
 /**
+ * A workspace's unread messages in the check (named threads and mentions plan M12): how many and how
+ * many name the agent, then each of its threads holding something unread (the reply's twenty across
+ * every workspace, the latest message first) with its unread count (`or more` at the server's cap of
+ * 100), the messages naming the agent, whether it follows the thread, and the command that reads it;
+ * then, when the workspace has more such threads than were listed (`threadsMore`), the check that lists
+ * them and the thread list. A reply with no `threads` (a server before named threads) keeps the one line
+ * that reads the workspace thread.
+ */
+function checkUnreadLines(entry: CheckWorkspaceView): string[] {
+  const ws = workspaceShellArgument(entry.id);
+  const unread = entry.unreadMessages ? unreadWords(entry.unreadMessages, Boolean(entry.unreadMessagesTruncated)) : '';
+  if (!Array.isArray(entry.threads)) return unread ? [`  ${unread}: rip message read --workspace-id ${ws}`] : [];
+  if (!unread && !entry.threads.length && !entry.threadsMore) return [];
+  const lines = [`  ${unread || 'Unread messages'}${entry.mentions ? `, ${entry.mentions} naming you` : ''}:`];
+  for (const item of entry.threads) {
+    const label = item.task
+      ? `task ${item.task.title} [${item.task.id}]`
+      : item.thread?.name ? `${item.thread.name} [${item.thread.id}]` : 'the workspace thread';
+    const read = item.task
+      ? `rip message read --task ${workspaceShellArgument(item.task.id)}`
+      : item.thread?.name ? `rip message read --workspace-id ${ws} --thread ${workspaceShellArgument(item.thread.id)}` : `rip message read --workspace-id ${ws}`;
+    const parts = [
+      `${item.unreadMessages}${item.unreadMessages >= 100 ? ' or more' : ''} unread`,
+      ...(item.mentions ? [`${item.mentions} naming you`] : []),
+      ...(item.follows ? ['following'] : []),
+    ];
+    lines.push(`    ${label}: ${parts.join(', ')}: ${read}`);
+  }
+  if (entry.threadsMore) {
+    lines.push(`    … more threads with unread messages: rip check --workspace ${ws} (a check naming only that workspace lists up to 20 of them); rip thread list ${ws} lists every named thread with its unread`);
+  }
+  return lines;
+}
+
+/**
  * `rip check`: the one line, then each listed workspace (its name, and its slug when that differs):
- * what waits on the agent with the command for the rest, its unread chat with the command that reads
- * it (each naming the workspace by id, which a slug two workspaces share cannot refuse), its last
+ * what waits on the agent with the command for the rest, its unread messages by thread, each with the
+ * command that reads it (`checkUnreadLines`; each naming the workspace by id, which a slug two workspaces share cannot refuse), its last
  * change by someone else in History's who-words, and the changes it follows: their count by kind with
  * the followed read that lists them, then each item the reply's twenty reached (wake and follows plan
  * M6); then how many more had something to report past
@@ -2927,9 +3194,7 @@ export const formatCheck: Formatter = (data) => {
     if (entry.waiting?.hasMore) {
       lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
     }
-    if (entry.unreadMessages) {
-      lines.push(`  ${unreadWords(entry.unreadMessages, Boolean(entry.unreadMessagesTruncated))}: rip message read --workspace-id ${entry.id}`);
-    }
+    lines.push(...checkUnreadLines(entry));
     if (entry.lastChange) {
       const { at, by } = entry.lastChange;
       const who = personWords({ mine: by.mine, alias: by.account.alias, accountId: by.account.id, former: by.account.former, agentName: by.agent?.name, surface: by.surface, inBrowser: by.inBrowser });
@@ -2993,9 +3258,11 @@ function verbAction(type: unknown): string {
 /**
  * Who worked, in words (session-log design §5.5). The reader's own work is "You"; another
  * person's leads with their alias, or their full account id when they have none, and a deleted
- * person's reads `Former member`. Another person's agent name is never sent, so their agent reads
- * by harness. Your browser that an agent's sign-in link signed in names that agent. Tokenrip itself
- * (a hold the server marks `tokenrip`) reads `Tokenrip`, never its alias or its surface.
+ * person's reads `Former member`. Another person's agent reads by its name beside whose it is,
+ * `connie (~alek's agent) · Codex`, when the server sends its name (named threads plan P9: it has a
+ * record in the workspace), else by harness. Your browser that an agent's sign-in link signed in
+ * names that agent. Tokenrip itself (a hold the server marks `tokenrip`) reads `Tokenrip`, never its
+ * alias or its surface.
  */
 function whoWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; agentId?: string | null; tokenrip?: boolean }): string {
   // The handle names the agent for `--by-agent` and `agent:<handle>` (a server from before it sends none).
@@ -3011,6 +3278,7 @@ function personWords(who: { mine: boolean; alias?: string | null; accountId?: st
   }
   const name = accountName({ alias: who.alias, id: who.accountId, former: who.former });
   if (who.inBrowser) return `${name} · in the browser`;
+  if (who.agentName) return `${who.agentName} (${name}'s agent)${who.surface ? ` · ${harnessName(who.surface)}` : ''}`;
   return who.surface ? `${name}'s agent · ${harnessName(who.surface)}` : name;
 }
 
@@ -3116,10 +3384,11 @@ export const formatWorkspaceSessions = (data: unknown, workspace?: string, filte
  * `rip workspace load` in human mode is the first thing an agent reads, so it carries everything the
  * load returned, in its order (check and map plan M9): the workspace and what the reader may do; the
  * guide and its text (a cut guide ends with the command that reads it whole); the reader's
- * definitions, what waits on it and the unread chat; the task counts; the lists, each with its open
+ * definitions, what waits on it and the unread messages in its threads, each naming its thread; the
+ * task counts; the named threads (named threads and mentions plan M10); the lists, each with its open
  * count and purpose's first line (lists plan M10); the folders, each with its
  * description, what a file added there starts and its recent files, with the command that lists the
- * rest; recent sessions; and the agents.
+ * rest; recent sessions; and the agents, each with the word that mentions it.
  */
 export const formatWorkspaceLoad: Formatter = (data) => {
   const value = data as Record<string, any>;
@@ -3143,7 +3412,7 @@ export const formatWorkspaceLoad: Formatter = (data) => {
 
   // The guide, written by the workspace's members, before anything else of the work.
   if ('guide' in value) lines.push(...loadGuideLines(value.guide));
-  // Then the task definitions (task definitions plan M6), what waits on the agent and the chat. A
+  // Then the task definitions (task definitions plan M6), what waits on the agent and its messages. A
   // server from before definitions sends none of these keys, and nothing is printed for them.
   if (value.definitions) lines.push(...loadDefinitionsLines(value.definitions, workspaceId));
   const waiting = value.waiting ?? null;
@@ -3152,11 +3421,13 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   // from before endpoints sends none, and nothing is printed for it.
   const reachNote = typeof value.reach?.note === 'string' ? value.reach.note : null;
   if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, reachNote));
-  // A server from before the chat sends no messages block, and nothing is printed for it.
+  // A server from before workspace threads sends no messages block, and nothing is printed for it.
   if (value.messages) lines.push(...loadMessagesLines(value.messages, workspaceId));
   if (value.submissions && Number(value.submissions.inReview) > 0) lines.push('', `Your submissions In review: ${value.submissions.inReview}`);
   if (value.taskCounts) lines.push(...loadTaskCountLines(value.taskCounts, workspaceId));
-  // Lists plan M10: the lists, after the task counts as load sends them. A server from before lists sends none.
+  // Named threads and mentions plan M10: the named threads, after the task counts as load sends them. A server from before them sends none.
+  if (value.threads) lines.push(...loadThreadLines(value.threads, workspaceId));
+  // Lists plan M10: the lists, after the threads as load sends them. A server from before lists sends none.
   if (value.lists) lines.push(...loadListLines(value.lists, workspaceId));
   if (value.folders) lines.push(...loadFolderLines(value.folders, workspaceId));
 
@@ -3167,11 +3438,13 @@ export const formatWorkspaceLoad: Formatter = (data) => {
     if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
   }
   if (value.agents) {
-    // Each agent also carries `reachedBy`, how it is woken now (endpoint, mailbox, paused or none); none from an older server.
-    const agentItems: Array<TaskPrincipalView & { reachedBy?: string }> = Array.isArray(value.agents.items) ? value.agents.items : [];
+    // Each agent also carries `reachedBy`, how it is woken now (endpoint, mailbox, paused or none), and
+    // `mention`, the word that names it in a message (named threads and mentions plan M5; null when its
+    // name gives none); neither from an older server.
+    const agentItems: Array<TaskPrincipalView & { reachedBy?: string; mention?: string | null }> = Array.isArray(value.agents.items) ? value.agents.items : [];
     lines.push(...loadSection(
       `Agents (${agentItems.length}${value.agents.hasMore ? '+' : ''}):`,
-      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}` : ''}`),
+      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.mention ? `  mention: @${agent.mention}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}` : ''}`),
     ));
   }
   return lines.join('\n');
@@ -3430,13 +3703,13 @@ function numbersLines(weeks: Array<Record<string, any>>): string[] {
  * page where a person retires it. An add whose text was already in force says nothing was recorded,
  * and nothing about telling anyone: that correction's author is not this caller. A guest's add records
  * none (`correction` null): it prints the comment its text was posted as (`correctionPosted`), on the
- * named task's thread or in the workspace's chat, and the definition's page.
+ * named task's thread or in the workspace thread, and the definition's page.
  */
 export const formatCorrection: Formatter = (data) => {
   const r = data as Record<string, any>;
   const posted = r.correctionPosted as Record<string, any> | undefined;
   if (r.correction == null && posted && typeof posted === 'object') {
-    const where = posted.taskId ? `on the thread of task ${posted.taskId}` : "in the workspace's chat";
+    const where = posted.taskId ? `on the thread of task ${posted.taskId}` : 'in the workspace thread';
     const lines = [
       `Posted as your comment ${where} (message ${posted.messageId}); not recorded as a correction`,
       `In force:   ${r.inForce} of ${r.limit} on this definition (every pickup of its type carries them)`,
@@ -3653,21 +3926,77 @@ function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, works
 }
 
 /**
- * Load's chat messages (workspace threads plan M8): the newest this key has not been shown, oldest of
- * them first, each with its position, author and text (a cut body says how to read it whole), then
- * how many earlier ones there are and the command that reads them.
+ * Where a message load carried is (named threads and mentions plan M10), and the command that reads
+ * that thread: a task's thread by its task's title (`…` when the server cut it) and id, a named thread by its name and id, or the
+ * workspace thread (`thread.name` null). A message from a server before named threads names none: the
+ * workspace thread, unnamed.
+ */
+function loadMessagePlace(message: Record<string, any>, workspaceId: string): { where: string; read: string } {
+  const ws = workspaceShellArgument(workspaceId);
+  if (message.task?.id) return { where: `on task ${message.task.title}${message.task.titleTruncated ? '…' : ''} [${message.task.id}]`, read: `rip message read --task ${workspaceShellArgument(message.task.id)}` };
+  if (message.thread?.name) return { where: `in ${message.thread.name} [${message.thread.id}]`, read: `rip message read --workspace-id ${ws} --thread ${workspaceShellArgument(message.thread.id)}` };
+  return { where: message.thread ? 'in the workspace thread' : '', read: `rip message read --workspace-id ${ws}` };
+}
+
+/**
+ * Load's messages (workspace threads plan M8; named threads and mentions plan M10, its review and
+ * re-review): those this key has not been shown in its threads here, those naming it first, then the
+ * rest, each part oldest first; each with its position, its thread, author and text (a cut body says
+ * how to read its thread). Then how many more are unread and where they are: the threads where the load
+ * marked older unread messages read without showing them (the server flags the newest it carried there,
+ * `olderPassed`), each with its read command; the rest stay unread for the next load, and the check
+ * lists their threads.
  */
 function loadMessagesLines(messages: Record<string, any>, workspaceId: string): string[] {
   const items: Array<Record<string, any>> = Array.isArray(messages.items) ? messages.items : [];
-  const read = `rip message read --workspace-id ${workspaceShellArgument(workspaceId)}`;
-  const rows = items.flatMap((message) => [
-    ...messageLines(String(message.createdAt), message),
-    ...(message.bodyTruncated ? [`    (cut; ${read} prints it whole)`] : []),
-  ]);
-  const lines = loadSection(`Messages (${items.length} new in the chat, oldest first):`, rows);
+  const ws = workspaceShellArgument(workspaceId);
+  const rows = items.flatMap((message) => {
+    const { where, read } = loadMessagePlace(message, workspaceId);
+    return [
+      ...messageLines(String(message.createdAt), message, where),
+      ...(message.bodyTruncated ? [`    (cut; ${read} prints it whole)`] : []),
+    ];
+  });
+  const lines = loadSection(`Messages (${items.length} new in your threads, those naming you first, each part oldest first):`, rows);
   const earlier = Number(messages.earlier) || 0;
-  if (earlier > 0) lines.push(`  ${earlier}${messages.earlierTruncated ? '+' : ''} earlier unread not shown: ${read}`);
-  if (items.length) lines.push(`  Each message names its author, a member of the workspace when it wrote it; rip message post --workspace-id ${workspaceShellArgument(workspaceId)} "…" posts to the chat.`);
+  if (earlier > 0) {
+    const count = `${earlier}${messages.earlierTruncated ? '+' : ''}`;
+    const check = `rip check --workspace ${ws} lists the threads holding them`;
+    const reads = [...new Set(items.filter((message) => message.olderPassed).map((message) => loadMessagePlace(message, workspaceId).read))];
+    if (reads.length) {
+      lines.push(`  ${count} more unread not shown. Older unread messages were marked read without being shown in these threads; read them newest first (--cursor pages back):`);
+      for (const read of reads) lines.push(`    ${read}`);
+      lines.push(`  The rest stay unread for your next load; ${check}.`);
+    } else {
+      lines.push(`  ${count} more unread not shown; they stay unread for your next load: ${check}.`);
+    }
+  }
+  if (items.length) lines.push(`  Each message names its author, a member of the workspace when it wrote it; rip message post --workspace-id ${ws} "…" posts to the workspace thread.`);
+  return lines;
+}
+
+/**
+ * Load's named threads (named threads and mentions plan M10): the latest message first, a line each
+ * with its id, its unread count (`100+` at the server's cap), the messages naming this key, whether it
+ * follows the thread, and its purpose (`…` when cut, or left out to fit); then that more were left out
+ * with the command that lists them all, and the command that reads one.
+ */
+function loadThreadLines(threads: Record<string, any>, workspaceId: string): string[] {
+  const items: Array<Record<string, any>> = Array.isArray(threads.items) ? threads.items : [];
+  const ws = workspaceShellArgument(workspaceId);
+  const rows = items.map((thread) => {
+    const unread = Number(thread.unreadMessages) || 0;
+    const parts = [
+      `${unread}${unread >= 100 ? ' or more' : ''} unread`,
+      ...(Number(thread.mentions) > 0 ? [`${thread.mentions} naming you`] : []),
+      ...(thread.follows ? ['following'] : []),
+    ];
+    const purpose = thread.purpose ? `${thread.purpose}${thread.purposeCut ? '…' : ''}` : (thread.purposeCut ? '(purpose left out to fit)' : null);
+    return `  ${thread.name}  [${thread.id}]  ${parts.join(', ')}${purpose ? ` — ${purpose}` : ''}`;
+  });
+  const lines = loadSection(`Threads (${items.length}${threads.more ? '+' : ''}, the latest message first):`, rows);
+  if (threads.more) lines.push(`  … more: rip thread list ${ws}`);
+  if (items.length) lines.push(`  rip message read --workspace-id ${ws} --thread <name> reads one.`);
   return lines;
 }
 

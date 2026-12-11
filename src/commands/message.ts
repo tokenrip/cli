@@ -5,15 +5,19 @@ import { formatMessage, formatMessagePage } from '../formatters.js';
 import { textFrom } from '../text-input.js';
 
 /**
- * `rip message post|read|update|delete` (workspace threads plan M8) over `/v0/messages`: a message
- * in a workspace's chat (`--workspace-id`, read by every member, guests included) or in a task's thread
- * (`--task`; `--task-id` is its hidden older spelling). A message records no why (it is its own reason);
- * a why given with `--why` or `TOKENRIP_WHY` rides on the request (`client.ts`), accepted and not recorded.
+ * `rip message post|read|update|delete` (workspace threads plan M8; named threads and mentions plan
+ * M12) over `/v0/messages`: a message in a thread of a workspace (`--workspace-id`, read by every
+ * member, guests included): its workspace thread, or with `--thread` a named thread by its name or id;
+ * or in a task's thread (`--task`; `--task-id` is its hidden older spelling). A message records no why
+ * (it is its own reason); a why given with `--why` or `TOKENRIP_WHY` rides on the request
+ * (`client.ts`), accepted and not recorded.
  */
 
 export interface MessageThreadOptions {
-  /** `--workspace-id`: the workspace whose chat this is, by id or slug. */
+  /** `--workspace-id`: the workspace the thread is in, by id or slug. Alone: its workspace thread. */
   workspaceId?: string;
+  /** `--thread`: with `--workspace-id`, one of its threads by its name (case and a leading # ignored) or id. */
+  thread?: string;
   /** `--task`: the task whose thread this is. */
   task?: string;
   /** `--task-id`: `--task`'s older spelling, accepted and out of help (call friction sweep plan P7). */
@@ -33,13 +37,20 @@ function taskOf(options: MessageThreadOptions): string | undefined {
   return options.task ?? options.taskId;
 }
 
-/** The thread, named once: `--workspace-id` or `--task`, exactly one, checked before any request. */
-function threadOf(options: MessageThreadOptions): { workspaceId: string } | { taskId: string } {
+/**
+ * The thread, named once, checked before any request: `--workspace-id` (with `--thread` for one of its
+ * threads by name or id) or `--task`, exactly one; `--thread` only beside `--workspace-id`.
+ */
+function threadOf(options: MessageThreadOptions): { workspaceId: string; thread?: string } | { taskId: string } {
   const task = taskOf(options);
   if ((options.workspaceId === undefined) === (task === undefined)) {
-    throw new CliError('INVALID_ARGS', 'Name one thread: --workspace-id <id|slug> for the workspace chat, or --task <id> for a task\'s thread.');
+    throw new CliError('INVALID_ARGS', 'Name one thread: --workspace-id <id|slug> for the workspace thread (with --thread <name-or-id> for a named thread), or --task <id> for a task\'s thread.');
   }
-  return options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : { taskId: task! };
+  if (task !== undefined) {
+    if (options.thread !== undefined) throw new CliError('INVALID_ARGS', '--thread names a thread of a workspace and goes with --workspace-id; a task\'s thread is named by --task alone.');
+    return { taskId: task };
+  }
+  return options.thread !== undefined ? { workspaceId: options.workspaceId!, thread: options.thread } : { workspaceId: options.workspaceId! };
 }
 
 /** The text: the argument or `--file` (a path, or `-` for stdin), exactly one, checked before any request. */

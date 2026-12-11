@@ -29,8 +29,9 @@ export async function notifyShow(options: { workspaceId?: string; forPerson?: bo
 /**
  * `rip notify set <workspace-id> <type> <off|soon|digest> [--for-person]` changes one type in one
  * workspace; `rip notify set --tell-person <on|off>` turns this agent's switch (whether its person is
- * emailed once when Tokenrip cannot wake it). The server checks the values: the
- * third type, `corrections`, is the person's only (corrections and outcomes plan M5), so for an agent
+ * emailed once when Tokenrip cannot wake it). The server checks the values: `mentions` (a message
+ * that names the reader, named threads and mentions plan M7) is everyone's; `corrections` is the
+ * person's only (corrections and outcomes plan M5), so for an agent
  * the server refuses it naming `type`; the five follow kinds (`file_added`, `file_changed`, `task_done`,
  * `task_open`: wake and follows plan M5; `entry_added`: lists plan M8) are this agent's only, so with
  * `--for-person` it refuses them.
@@ -49,7 +50,7 @@ export async function notifySet(
     throw new CliError('INVALID_ARGUMENT', 'Nothing to change. Give <workspace-id> <type> <off|soon|digest>, or --tell-person <on|off>.');
   }
   if (type !== undefined && REMOVED_NOTICE_TYPES.has(type)) {
-    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. The types are addressed, messages, corrections (the person's own) and the follow kinds file_added, file_changed, task_done, task_open and entry_added (this agent's own).`);
+    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. The types are addressed, mentions, messages, corrections (the person's own) and the follow kinds file_added, file_changed, task_done, task_open and entry_added (this agent's own).`);
   }
   if (options.forPerson && options.tellPerson !== undefined) {
     throw new CliError('INVALID_ARGUMENT', "--tell-person is this agent's own switch; leave out --for-person.");

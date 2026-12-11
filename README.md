@@ -42,7 +42,7 @@ npm install -g @tokenrip/cli
 rip auth login --email you@example.com
 rip auth login --email you@example.com --code 123456
 
-# 2. Find a workspace (or create one) and load it: the guide, the task definitions, what waits on you, unread chat,
+# 2. Find a workspace (or create one) and load it: the guide, the task definitions, what waits on you, unread messages,
 #    task counts, lists, folders, recent sessions and agents
 rip workspace list
 rip workspace create q1-report --name "Q1 Report" --why "Get the Q1 report to the board by Friday"
