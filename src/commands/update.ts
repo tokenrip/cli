@@ -3,13 +3,14 @@ import path from 'node:path';
 import FormData from 'form-data';
 import { requireAuthClient } from '../auth-client.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
-import { CliError } from '../errors.js';
+import { CliError, toCliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatVersionCreated } from '../formatters.js';
 
 interface UpdateOptions {
   description?: string;
   context?: string;
+  name?: string;
   title?: string;
   alias?: string;
   expectedVersionId?: string;
@@ -28,6 +29,42 @@ export function pairEdits(find: readonly string[] = [], replace: readonly string
     throw new CliError('INVALID_ARGS', `Each --find needs a --replace (they pair in order): got ${find.length} --find and ${replace.length} --replace.`);
   }
   return find.map((text, index) => ({ find: text, replace: replace[index]! }));
+}
+
+/** `NAME_TAKEN` on update's follow-up rename: the version stands, so the retry is a patch, never another update. */
+export const UPDATE_NAME_TAKEN_HINT = "A file's name is unique in its folder, ignoring capitals. The new version stands: retry the rename with `rip artifact patch` and another name, not with update.";
+
+/** `value` as one shell word: in single quotes, each `'` closed, escaped and reopened. */
+function shellWord(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The follow-up patch's failure, after the new version was published: its own error (code, details,
+ * hint), saying the version stands and only the metadata failed, with the `rip artifact patch` that
+ * retries it, so an agent does not rerun the update and publish the same content twice. `--json`
+ * carries the published version as `partial` (`artifactId`, `version`, `versionId`).
+ */
+function followUpError(err: unknown, id: string, version: Record<string, unknown>, options: UpdateOptions): CliError {
+  const error = toCliError(err);
+  const asked = [
+    ...(options.name !== undefined ? [{ what: 'rename', flag: `--name ${shellWord(options.name)}` }] : []),
+    ...(options.title !== undefined ? [{ what: 'new title', flag: `--title ${shellWord(options.title)}` }] : []),
+    ...(options.alias !== undefined ? [{ what: 'new alias', flag: `--alias ${shellWord(options.alias)}` }] : []),
+  ];
+  const what = asked.map((a) => a.what);
+  const words = what.length === 1 ? `the ${what[0]} was` : `the ${what.slice(0, -1).join(', ')} and ${what[what.length - 1]} were`;
+  const published = typeof version.version === 'number' ? `Version ${version.version}` : 'The new version';
+  error.message = `${error.message}\n${published} was published; only ${words} refused, so do not run update again. `
+    + `Retry ${asked.length === 1 ? 'it' : 'them'} with \`rip artifact patch ${id} ${asked.map((a) => a.flag).join(' ')}\`.`;
+  // The file hint's "choose another name with --name" would send an agent back to update; the patch retry stands.
+  if (error.code === 'NAME_TAKEN' && !error.hint) error.hint = UPDATE_NAME_TAKEN_HINT;
+  error.partial = {
+    artifactId: id,
+    ...(typeof version.version === 'number' ? { version: version.version } : {}),
+    ...(typeof version.id === 'string' ? { versionId: version.id } : {}),
+  };
+  return error;
 }
 
 /**
@@ -88,17 +125,24 @@ export async function update(identifier: string, filePath: string | undefined, o
     }
   }
 
-  // Title / alias are artifact-level metadata, not version content — apply them
-  // with a follow-up PATCH so a republish-and-retitle is one command (Moa
+  // Name / title / alias are artifact-level metadata, not version content — apply them
+  // with a follow-up PATCH so a republish-and-rename is one command (Moa
   // debrief §3.3). The new version is already created above; if the PATCH
-  // fails we surface that error but the version persisted.
-  if (options.title !== undefined || options.alias !== undefined) {
+  // fails, the error says the version stands, so the update is not run again.
+  if (options.name !== undefined || options.title !== undefined || options.alias !== undefined) {
     const patchBody: Record<string, unknown> = {};
-    if (options.title !== undefined) patchBody.title = options.title;
+    if (options.name !== undefined) patchBody.name = options.name;
+    // An empty --title clears the headline: null, as `rip artifact patch --title ''` sends.
+    if (options.title !== undefined) patchBody.title = options.title === '' ? null : options.title;
     if (options.alias !== undefined) patchBody.alias = options.alias;
     if (typeof result.workspaceRevision === 'number') patchBody.expectedWorkspaceRevision = result.workspaceRevision;
-    const { data: patched } = await client.patch(`/v0/artifacts/${uuid}`, patchBody);
-    result = { ...result, title: patched.data.title ?? result.title, alias: patched.data.alias };
+    let patched: { data: Record<string, unknown> };
+    try {
+      ({ data: patched } = await client.patch(`/v0/artifacts/${uuid}`, patchBody));
+    } catch (err) {
+      throw followUpError(err, uuid, result, options);
+    }
+    result = { ...result, name: patched.data.name ?? result.name, title: options.title === '' ? null : patched.data.title ?? result.title, alias: patched.data.alias };
   }
 
   outputSuccess(result, formatVersionCreated);

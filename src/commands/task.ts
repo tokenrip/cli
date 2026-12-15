@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { CliError } from '../errors.js';
+import { CliError, type DomainErrorDetails } from '../errors.js';
 import { parseRevision } from '../input.js';
 import { textFrom } from '../text-input.js';
 import { formatDecision, formatTask, formatTaskList, formatTaskStarted, formatTaskTimeline } from '../formatters.js';
@@ -459,10 +459,13 @@ export async function taskFail(id: string, options: { result?: string; resultFil
   outputSuccess(data.data, formatTask);
 }
 
-/** The fields only a new task takes; on an existing task each is refused before any request. */
-function newTaskFields(id: string | undefined, options: Record<string, unknown>, fields: Record<string, string>, verb: string): void {
+/**
+ * The fields only a new task takes; on an existing task each is refused before any request. `noun`
+ * names the new thing and `verb` what is done on an existing task (`question`, `ask`); `verb` is `noun` unless given.
+ */
+function newTaskFields(id: string | undefined, options: Record<string, unknown>, fields: Record<string, string>, noun: string, verb = noun): void {
   if (id === undefined) {
-    if (!options.title) throw invalid(`A new ${verb} needs --title; to ${verb} on an existing task, pass its id.`);
+    if (!options.title) throw invalid(`A new ${noun} needs --title; to ${verb} on an existing task, pass its id.`);
     return;
   }
   const given = Object.entries(fields).filter(([key]) => options[key] !== undefined).map(([, flag]) => flag);
@@ -552,6 +555,48 @@ export async function taskSubmit(id: string | undefined, options: TaskSubmitOpti
   outputSuccess(data.data, formatTask);
 }
 
+export interface TaskAskOptions {
+  /** A new question: the workspace and the parent, each when given (the server derives the rest), and the title. */
+  workspaceId?: string;
+  parentId?: string;
+  title?: string;
+  /** The question, inline or read from a file (`-`: stdin); exactly one of the two. */
+  question?: string;
+  questionFile?: string;
+  /** `--option <label>`, repeatable: the choices, in the order given, each one label (a comma stays in it). */
+  option?: string[];
+  /** What kind of work it is; on an existing task, set only when it has none. */
+  type?: string;
+  /** Who answers; the account's operator when neither you nor the task names one, never you. */
+  reviewer?: string;
+}
+
+/**
+ * Ask a question only the task's reviewer can answer (agent requests to a person plan M6): a new task
+ * In review, or a new round on a task that is free or yours. The task waits In review for the answer,
+ * which gives it back To do with the answer on its latest round. The server checks the choices (how
+ * many, how long, none twice); the question's text and the new task's title are checked here first.
+ */
+export async function taskAsk(id: string | undefined, options: TaskAskOptions): Promise<void> {
+  if (options.question === undefined && options.questionFile === undefined) {
+    throw invalid('A question needs its text: --question <text>, or --question-file <path> (- for stdin).');
+  }
+  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id' }, 'question', 'ask');
+  const question = textFrom(options.question, options.questionFile, { inline: '--question', file: '--question-file' });
+  const body: Record<string, unknown> = {};
+  if (id === undefined) {
+    Object.assign(body, home(options));
+    body.title = options.title;
+  }
+  body.question = question;
+  if (options.option?.length) body.options = options.option;
+  if (options.type !== undefined) body.type = options.type;
+  if (options.reviewer !== undefined) body.reviewer = options.reviewer;
+  const { client } = requireAuthClient();
+  const { data } = await client.post(taskPath(id, 'ask'), body);
+  outputSuccess(data.data, formatTask);
+}
+
 export interface TaskReportOptions extends TaskResultOptions {
   /** A new report: the workspace and the parent, each when given (the server derives the rest), and the title. */
   workspaceId?: string;
@@ -590,12 +635,15 @@ export async function taskReport(id: string | undefined, options: TaskReportOpti
 }
 
 export interface TaskDecideOptions {
-  /** Exactly one of the two choices (a no is `rip task cancel`, plan D22). */
+  /** Exactly one of the three decisions (a no is `rip task cancel`, plan D22): a draft's two, or a question's answer. */
   approve?: boolean;
   sendBack?: boolean;
+  answer?: boolean;
+  /** With `--answer`: the choice that answers the question, by its number (1-based), as `rip task show` lists them. */
+  option?: string | string[];
   /** The revision you read: a draft replaced since is refused `CONFLICT`. */
   expectedRevision: string;
-  /** Posted with the decision; a send back needs one (what to change). */
+  /** Posted with the decision; a send back needs one (what to change); an answer's words. */
   comment?: string;
   /** `--comment-file`: the comment from a file, verbatim (`-`: stdin). */
   commentFile?: string;
@@ -605,23 +653,61 @@ export interface TaskDecideOptions {
   editArtifact?: string[];
   /** Approve only: what starts when it is done, replacing the task's list in the same write (`false`: nothing). */
   thenStart?: string[] | false;
-  /** Either choice: one correction recorded on the type's definition in the same write, this round its source (corrections and outcomes plan M12). */
+  /** Any decision: one correction recorded on the type's definition in the same write, this round its source (corrections and outcomes plan M12). */
   correction?: string;
 }
 
-const DECISIONS = [['approve', 'approve'], ['sendBack', 'send_back']] as const;
+const DECISIONS = [['approve', 'approve'], ['sendBack', 'send_back'], ['answer', 'answer']] as const;
+
+/** A choice's number on `--option`: a whole number of at least 1, in plain digits. */
+const OPTION_NUMBER = /^[1-9][0-9]*$/;
 
 /**
- * Decide a review addressed to you: approve (optionally with edits), which finishes the task, or send it back with a
- * comment. A no is `rip task cancel` (plan D22). Every flag rule is checked before the edits file is read.
+ * What a decision the open round does not take is told (agent requests to a person plan M6), in the
+ * CLI's flags: what the round takes, and `rip task show`, which prints its question and numbered
+ * choices, or its draft. The server's message names its contract's fields.
+ */
+function roundRefusalHint(id: string, details: DomainErrorDetails): string | undefined {
+  const show = `rip task show ${id}`;
+  switch (details.reason) {
+    case 'round_asks_answer':
+      return `This round asks a question: decide it with --answer and --option <n> (one of its choices, by its number), --comment "…" (the answer in words), or both. ${show} prints the question and its numbered choices.`;
+    case 'round_asks_approval':
+      return `This round asks for approval of a draft: decide it with --approve, or --send-back with --comment "…" saying what to change; --answer replies to a question. ${show} prints the draft.`;
+    case 'no_options':
+      return `This question offers no choices: answer it in words with --answer --comment "…", and leave --option out. ${show} prints the question.`;
+    case 'option_not_listed': {
+      const range = details.options?.length ? `, from 1 to ${details.options.length}` : '';
+      return `--option is the number of one of the question's choices${range}. ${show} prints the question and its numbered choices.`;
+    }
+    default: return undefined;
+  }
+}
+
+/**
+ * Decide a review addressed to you: approve (optionally with edits), which finishes the task, send it back with a
+ * comment, or answer the question its round asks (by a choice's number, in words, or both), which gives the task
+ * back To do. A no is `rip task cancel` (plan D22). Every flag rule is checked before the edits file is read.
  */
 export async function taskDecide(id: string, options: TaskDecideOptions): Promise<void> {
   const chosen = DECISIONS.filter(([flag]) => options[flag]);
-  if (chosen.length !== 1) throw invalid('Give exactly one of --approve and --send-back. To say no, cancel the task: rip task cancel <id> [--reason <text>].');
+  if (chosen.length !== 1) throw invalid('Give exactly one of --approve, --send-back and --answer. To say no, cancel the task: rip task cancel <id> [--reason <text>].');
   const decision = chosen[0]![1];
+  const worded = options.comment !== undefined || options.commentFile !== undefined;
+  // --option repeats on `rip task ask`; here it names one choice, so a second is refused, never dropped.
+  const picks = options.option === undefined ? [] : [options.option].flat();
+  if (picks.length > 1) throw invalid('--option names one choice here: give it once, the number of the choice that answers the question.');
+  const option = picks[0];
+  if (decision !== 'answer' && option !== undefined) throw invalid('--option goes with --answer: the number of the choice that answers the question.');
+  if (decision === 'answer' && option === undefined && !worded) {
+    throw invalid('An answer needs --option <n> (one of the question\'s choices, by its number), --comment (the answer in words), or both.');
+  }
+  if (option !== undefined && !(OPTION_NUMBER.test(option) && Number.isSafeInteger(Number(option)))) {
+    throw invalid('--option must be a whole number of at least 1: a choice\'s number, as rip task show <id> lists them.');
+  }
   if (decision !== 'approve' && options.editedDraftFile !== undefined) throw invalid('An edited draft goes with --approve: it is the text then approved.');
   if (decision !== 'approve' && options.editArtifact?.length) throw invalid('--edit-artifact goes with --approve: it names the version of a draft artifact then approved.');
-  if (decision === 'send_back' && options.comment === undefined && options.commentFile === undefined) throw invalid('A send back needs --comment (or --comment-file): what to change before the next round.');
+  if (decision === 'send_back' && !worded) throw invalid('A send back needs --comment (or --comment-file): what to change before the next round.');
   if (decision !== 'approve' && options.thenStart !== undefined) throw invalid('--then-start and --no-then-start go with --approve: what the approval starts.');
   const thenStart = thenStartBody(options.thenStart);
   const expectedRevision = parseRevision(options.expectedRevision);
@@ -630,6 +716,7 @@ export async function taskDecide(id: string, options: TaskDecideOptions): Promis
   const comment = textFrom(options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' });
   const edited = textFrom(undefined, options.editedDraftFile, { inline: '--edited-draft-file', file: '--edited-draft-file' });
   const body: Record<string, unknown> = { expectedRevision, decision };
+  if (option !== undefined) body.option = Number(option);
   if (comment !== undefined) body.comment = comment;
   if (thenStart !== undefined) body.thenStart = thenStart;
   if (options.correction !== undefined) body.correction = options.correction;
@@ -637,6 +724,15 @@ export async function taskDecide(id: string, options: TaskDecideOptions): Promis
     body.edits = { ...(edited !== undefined ? { text: edited } : {}), ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
   }
   const { client } = requireAuthClient();
-  const { data } = await client.post(taskPath(id, 'decide'), body);
-  outputSuccess(data.data, formatDecision);
+  try {
+    const { data } = await client.post(taskPath(id, 'decide'), body);
+    outputSuccess(data.data, formatDecision);
+  } catch (err) {
+    // A decision the round does not take: the hint says, in flags, what it takes and where its choices are.
+    if (err instanceof CliError && err.code === 'INVALID_FIELD' && err.details && !Array.isArray(err.details)) {
+      const hint = roundRefusalHint(id, err.details as DomainErrorDetails);
+      if (hint) err.hint = hint;
+    }
+    throw err;
+  }
 }

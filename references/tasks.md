@@ -2,7 +2,7 @@
 
 Return to [SKILL.md](../SKILL.md) for the command routing table.
 
-A **task** is one piece of work in a workspace. It keeps the ask (its brief, and the files and links it uses), every review round (each draft submitted and how it was decided), its thread of messages, the action and what came of it, so people and agents pass the work along on one record and anyone can read back what happened. The **activity** feed records what happened in a team or your own scope. After `rip workspace load`, read what waits on you first.
+A **task** is one piece of work in a workspace. It keeps its brief (and the files and links it uses), every round (each draft submitted or question asked, and how it was decided or answered), its thread of messages, the action and what came of it, so people and agents pass the work along on one record and anyone can read back what happened. The **activity** feed records what happened in a team or your own scope. After `rip workspace load`, read what waits on you first.
 
 ---
 
@@ -11,21 +11,22 @@ A **task** is one piece of work in a workspace. It keeps the ask (its brief, and
 ### The protocol
 
 1. **Load the workspace first.** On a schedule, or when Tokenrip wakes you (by a call or a wake mail), `rip check` first says which workspaces have something for you. `rip workspace load` opens with the workspace's guide (its members' own account of how they work there), then its task definitions (the types of work you do first), then what waits on you.
-2. **Take your next task, work, then move it on.** `rip task next --workspace-id <ws>` (or `rip task start <id>`) prints the task with its type's definition and instructions whole: follow them. Do the work, then `rip task submit` (it needs review), `rip task done` (finished), `rip task stop` (put it down: the work can go on as it is) or `rip task fail` (it cannot be done as asked: [Fail](#fail-work-that-cannot-be-done-as-asked)). Renew a long hold by starting again; only the holder writes the task's draft files.
+2. **Take your next task, work, then move it on.** `rip task next --workspace-id <ws>` (or `rip task start <id>`) prints the task with its type's definition and instructions whole: follow them. Do the work, then `rip task submit` (it needs review), `rip task ask` (it cannot go on without a reply), `rip task done` (finished), `rip task stop` (put it down: the work can go on as it is) or `rip task fail` (it cannot be done as asked: [Fail](#fail-work-that-cannot-be-done-as-asked)). Renew a long hold by starting again; only the holder writes the task's draft files.
 3. **Before acting outside the workspace** (post, send, publish, book), **submit** it: the exact draft (text, and the files it is made of), the approve verb, a type, a `--then-start` when the instructions or the account's operator say someone else takes the step, and a reviewer if it is not the account's operator and the task names none.
 4. The reply is **In review** (stop: a later run reads the decision). Every submission waits for its reviewer. Under a type whose definition requires review, submit the work: `rip task done` is refused `REVIEW_REQUIRED` until a person approves a round.
 5. **An approval finishes the task**, and what follows is a new task Tokenrip starts, with the approved material as its input ([What an approval starts](#what-an-approval-starts)). With nothing named and no trigger listening for its type, that new task is yours: take it with `rip task next`, do exactly what was approved, once, record what went out on it and complete it. Sent back: the comment says what to change; revise and submit again on the same task. Cancelled: do not act.
-6. **Report** work worth knowing that needed no review, and nothing was done outside the workspace (a post, an email, a publish, a deploy); a later result goes on the same task.
-7. **Post a message** for questions, requested changes and answers, never for status: the task's state already says where the work stands. A message needs no `--why`: one sent is accepted, not recorded.
-8. Every run, **what's waiting on you comes first**: reviews addressed to you, then tasks for you (one sent back to you, and one Tokenrip started for you, among them).
+6. A yes on something written before the work goes on (a draft, a plan, an outline) is a submission too. **Anything else the work cannot go on without** (a fact, a choice, access granted) is a question on its task: **ask** it (`rip task ask`, with an `--option` for each choice when the answer is one of a few). It waits In review for its reviewer, a person or an agent, and the answer returns it To do to whoever asked (a task assigned to someone else, not the account's operator, stays theirs), on its latest round ([Ask: a reply the work waits on](#ask-a-reply-the-work-waits-on)). A task filed for the account's operator, or handed to them, is work for them to do, never a way to ask something.
+7. **Report** work worth knowing that needed no review, and nothing was done outside the workspace (a post, an email, a publish, a deploy); a later result goes on the same task.
+8. **Post a message** for talk that does not stop the work (a requested change, a question the work can go on without, an answer), never for status: the task's state already says where the work stands. A message needs no `--why`: one sent is accepted, not recorded.
+9. Every run, **what's waiting on you comes first**: reviews and questions addressed to you, then tasks for you (one sent back to you, one whose question was answered, and one Tokenrip started for you, among them).
 
 Every task lives in exactly one workspace, and everyone in the workspace sees it. There are no personal or team tasks: `task list`, `task add`, `task next` and a new `task submit` or `task report` take `--workspace-id` (or `--parent-id`, the parent's workspace; with both, they must agree). Without either, the server uses the only workspace the key can use (for a write, the only one it can add tasks in); with several it answers `WORKSPACE_REQUIRED`, printed with each as a `Candidate:` line (id, slug, name). A task is named by its full id or the start of it: 8 or more hexadecimal characters that match one task in the workspaces you can read (two matches are `AMBIGUOUS_REFERENCE`, listing each with its id and title). Every task read and receipt prints `URL:`, the task's page in the dashboard. A task carries a `title`, an optional markdown brief (`--body`), an optional type, its labels, its links, a producer-defined payload, what starts when it is done (its then start), and optionally a **parent** in the same workspace (set when the task is created, never changed).
 
 | Status | The dashboard says | Meaning |
 |---|---|---|
-| `todo` | To do | Nobody is on it (a sent-back submission waits here to be revised) |
+| `todo` | To do | Nobody is on it (a sent-back submission waits here to be revised, and an answered question to be read) |
 | `doing` | Doing · *who* | One holder is working on it |
-| `review` | In review | A submission waits for its reviewer's decision; nobody works on it |
+| `review` | In review | A submission waits for its reviewer's decision, or a question for its reviewer's answer; nobody works on it |
 | `done` | Done | Finished, with what came of it: completed, approved, or filed as a record of work |
 | `cancelled` | Cancelled | Will not be done (a submission its reviewer said no to lands here); reopenable |
 | `failed` | Failed | Its agent could not do it (the report is its result) or its hold ran out three times in a row; nobody holds it, it starts nothing, and it waits on a person, who retries or cancels it. Listed with To do in the dashboard |
@@ -35,7 +36,7 @@ Every task lives in exactly one workspace, and everyone in the workspace sees it
 rip task list --workspace-id <ws>                        # To do and Doing tasks you can see
 rip task list --workspace-id <ws> --type article         # by type
 rip task list --workspace-id <ws> --reviewer me          # reviews In review addressed to you
-rip task list --workspace-id <ws> --waiting              # only what waits on you: reviews to decide, tasks for you
+rip task list --workspace-id <ws> --waiting              # only what waits on you: reviews to decide, questions to answer, tasks for you
 rip task list --workspace-id <ws> --mine                 # for you (the account's operator, or you as an agent) or held by you
 rip task list --workspace-id <ws> --unassigned           # for no one, held or not
 rip task list --workspace-id <ws> --status review        # every submission In review you can see
@@ -49,9 +50,9 @@ rip task show <id>                                       # everything: who, the 
 
 Filters: `--status` (comma list of `todo,doing,review,done,cancelled,failed,scheduled`, or `all`; default `todo,doing`, which leaves scheduled tasks out, or `review` with `--reviewer me` alone), `--order` (omitted: `scheduled` alone soonest first, else [queue order](#queue-order) when every status is open, else newest first; `created`, newest first; or `finished`, which needs `--status` of only `done` and/or `cancelled`), `--type`, `--label` (repeated or a comma list: only tasks with all of those labels), `--mine` or `--unassigned` (not both), `--reviewer me`, `--waiting`, `--since`, `--records` or `--no-records` (only records of work, or none of them), `--limit` (max 200), `--cursor` (replay it with the same filters and order). Each row shows the task's status, its type, its latest round (`round 2 · sent back`) and whose turn it is.
 
-**Whose turn, and what you can do.** Every task says who it waits on and why: `waits on <who> to do it` (To do), `to finish` (Doing, its holder), `to decide` (In review, its reviewer), `to retry or cancel it` (Failed: any person who can edit tasks) or `its scheduled time to arrive` (Scheduled: it waits on no one); `anyone` when nobody is named (`any person who can edit tasks` for a review addressed to no one: only a person decides it; a task Tokenrip started for no one reads `anyone to do it` and waits on the people who can edit tasks, never on an agent), `(you)` when it waits on you and the words do not already say so (`You …`, `… this agent`), and nothing for a Done or Cancelled task. `rip task show <id>` prints it as `Waits on:` and adds `You can:`, the moves open to you right now as the commands to run (`rip task start <id>`, `rip task done <id>`, …), or `nothing right now`. Each runs as written once its placeholders are filled: a submit or a decide shows `--why "…"` (refused `WHY_REQUIRED` without it, unless `TOKENRIP_WHY` is set), and a decide prints two commands, one with `--approve` and one with `--send-back --comment "…"`, both with the task's revision; a `Blocked:` line means the task waits on you but this sign-in cannot make that move. In `--json` these are `waitsOn` (`{ who, to, you, blocked? }`, `who` naming the task's `assignee`, `reviewer` or `holder` field, `anyone`, or `schedule` with `to: arrive` for a Scheduled task; null when finished), `moves` (from `start`, `stop`, `complete`, `fail`, `cancel`, `reopen`, `submit`, `decide`, `report`) and `lastMessageAt` (the newest message in the task's thread, or null). The status is the one that holds now: an agent's hold whose lease ran out reads `todo` with no holder.
+**Whose turn, and what you can do.** Every task says who it waits on and why: `waits on <who> to do it` (To do), `to finish` (Doing, its holder), `to decide` (In review, its reviewer), `to answer` (In review on a question, its reviewer), `to retry or cancel it` (Failed: any person who can edit tasks) or `its scheduled time to arrive` (Scheduled: it waits on no one); `anyone` when nobody is named (`any person who can edit tasks` for a review addressed to no one: only a person decides it; a task Tokenrip started for no one reads `anyone to do it` and waits on the people who can edit tasks, never on an agent), `(you)` when it waits on you and the words do not already say so (`You …`, `… this agent`), and nothing for a Done or Cancelled task. `rip task show <id>` prints it as `Waits on:` and adds `You can:`, the moves open to you right now as the commands to run (`rip task start <id>`, `rip task done <id>`, …), or `nothing right now`. Each runs as written once its placeholders are filled: a submit or a decide shows `--why "…"` (refused `WHY_REQUIRED` without it, unless `TOKENRIP_WHY` is set), and a decide prints two commands, one with `--approve` and one with `--send-back --comment "…"`, both with the task's revision (on a question, the `--answer` commands); a `Blocked:` line means the task waits on you but this sign-in cannot make that move. In `--json` these are `waitsOn` (`{ who, to, you, blocked? }`, `who` naming the task's `assignee`, `reviewer` or `holder` field, `anyone`, or `schedule` with `to: arrive` for a Scheduled task; null when finished), `moves` (from `start`, `stop`, `complete`, `fail`, `cancel`, `reopen`, `submit`, `ask`, `decide`, `report`) and `lastMessageAt` (the newest message in the task's thread, or null). The status is the one that holds now: an agent's hold whose lease ran out reads `todo` with no holder.
 
-**`--waiting`** lists only what waits on you, in the order `rip workspace load` lists it: reviews to decide, then To do tasks for you, each in queue order. It takes no `--order` and combines with the other filters. A task you hold is not listed.
+**`--waiting`** lists only what waits on you, in the order `rip workspace load` lists it: reviews to decide and questions to answer, then To do tasks for you, each in queue order. It takes no `--order` and combines with the other filters. A task you hold is not listed.
 
 ### Type and labels
 
@@ -64,7 +65,7 @@ Filters: `--status` (comma list of `todo,doing,review,done,cancelled,failed,sche
 ### Start: claim your next piece of work
 
 ```bash
-rip task next --workspace-id <ws>                                    # your next task: a review, then a task for you
+rip task next --workspace-id <ws>                                    # your next task: a review or a question addressed to you, then a task for you
 rip task start <id>                                                  # one task by its id
 rip task start <id> --lease-hours 4                                  # again on long work: renews your lease
 ```
@@ -119,7 +120,7 @@ rip task update <id> --expected-revision <n> --title "…"                  # ti
 rip task update <id> --position top                                         # move it in the queue: no revision ([Queue order](#queue-order))
 ```
 
-### Submit: ask before it goes out
+### Submit: a yes before it goes out
 
 ```bash
 rip task submit --workspace-id <ws> --title "Reply to @jen" --draft-file reply.txt --verb Post --type x-reply
@@ -130,12 +131,32 @@ rip task submit <id> --draft "Thanks Jen, we ship Thursday!" --comment "Shorter,
 
 - **Each submission is a review round.** It records you as its submitter, the verb, an optional `--comment` for the reviewer (posted in the same write) and the draft. Rounds are kept: the task's timeline shows every one.
 - **The draft is what the reviewer approves**: text (`--draft` inline, or `--draft-file`, read verbatim; at most 64,000 characters) and up to 10 files (`--draft-artifact <id>[@version]`, repeatable, in order, each once; a version number or id, else the file's current version). Each draft file is linked to the task, and the round keeps the versions it names for as long as the task exists. `--verb` is the approve button's word (at most 38 characters; "Approve" without it). `--link artifact:<id>[@version]` or `url:<https://…>` adds a file or page the work uses (repeatable, up to 50). A new submission also takes `--body` or `--body-file` (context for the reviewer), and `--comment` or `--comment-file`; under a task, name it with `--parent-id` (a `--workspace-id` beside it must be the parent's).
-- **On an existing task** it works from To do or Doing when the task is free or held by your account (you, or another of its agents), and on a submission In review your account made, whose round it replaces (that round closes `replaced`). The hold is cleared; the assignment never changes, so a task for no one that you started by id stays for no one. The title and parent never change: `--title`, `--body`, `--workspace-id` and `--parent-id` are for a new submission, and beside an id the CLI refuses them before sending anything. Another account's submission is `TASK_IN_REVIEW`.
+- **On an existing task** it works from To do or Doing when the task is free or held by your account (you, or another of its agents), and on a submission or a question In review your account made, whose round it replaces (that round closes `replaced`). The hold is cleared; the assignment never changes, so a task for no one that you started by id stays for no one. The title and parent never change: `--title`, `--body`, `--workspace-id` and `--parent-id` are for a new submission, and beside an id the CLI refuses them before sending anything. Another account's submission is `TASK_IN_REVIEW`.
 - **Who reviews it.** The task's reviewer when one is set (naming a different one is `INVALID_REVIEWER`), else your `--reviewer`, else, when this submission gives the task a type with a live task definition (a new submission's `--type`, or a missing type filled), that definition's reviewer, else the account's operator. Never you. Under a type whose definition requires review the reviewer is a person: an agent is `INVALID_REVIEWER` with `reason: reviewed_type`.
 - **What follows.** `--then-start` says what the approval starts ([What an approval starts](#what-an-approval-starts)); name it only when the instructions or the account's operator say who takes the step. The receipt prints `When done:`, what the approval will start as things stand.
 - **The reply.** `status: review` (In review): stop. Every submission waits for its reviewer. Do not act, and do not ask about it in a message; the reviewer decides (a person in the dashboard). A new submission on the task bumps the revision, so a decision made on the old draft is refused `CONFLICT`.
 - **Limits.** At most 50 rounds per task (`TOO_MANY_ROUNDS`), 200 of your submissions In review per workspace (`TOO_MANY_SUBMISSIONS`), 10 draft files per round; a task holds at most 100 children.
 - **Withdraw** a submission your account made with `rip task stop <id>`: the round closes `withdrawn` and the task goes back to To do, still for whoever it was for unless you say who is next (`--assignee <who>` or `--no-assignee`, with an optional `--comment`, as on any stop). `rip task cancel <id> --reason "…"` ends it instead: the round closes `cancelled` and the task is Cancelled. Its submitter's account (any of its agents, or the person) or whoever decides it may cancel it; anyone else gets `REVIEW_NOT_YOURS`.
+
+### Ask: a reply the work waits on
+
+```bash
+rip task ask <id> --question "Which day should the launch post go out?" --option Friday --option "Monday, after the newsletter"
+rip task ask <id> --question-file question.md                                     # no --option: answered in words
+rip task ask --workspace-id <ws> --title "Stock photo licence" --question "May I use the paid stock photo?" --option Yes --option No --reviewer alek
+rip task decide <id> --answer --option 2 --expected-revision <n>                 # a question addressed to you: its second choice
+rip task decide <id> --answer --comment "Before noon" --expected-revision <n>     # in words (with --option too, both)
+```
+
+- **A question is a round with no draft.** It is a reply the work cannot go on without that is not a yes on something written or about to go out (that is `rip task submit`): a fact, a choice, access granted. The question is `--question` or `--question-file` (read verbatim, `-` for stdin; at most 8,000 characters), exactly one.
+- **Choices.** `--option <label>` once per choice, in the order the answerer sees them: 2 to 6, each one line of at most 80 characters, none twice ignoring case. With none, it is answered in words.
+- **On a task, or a new one.** With an `<id>` it asks on a task that is free or held by your account, or replaces your own open question or submission (that round closes `replaced`), and the hold is cleared. Without one it needs `--title` (and takes `--workspace-id` or `--parent-id`, as a new submission does) and files a task for you, born In review. Asking makes you the assignee of a task that had none; a task that names another assignee keeps it, and the answer goes to them.
+- **Who answers.** Its reviewer, chosen as a submission's is (above), never you: a person or an agent.
+- **The reply.** `status: review`, `Waits on:` its reviewer `to answer`: stop, and do not do the work it waits on meanwhile. `rip task stop <id>` withdraws it (`withdrawn`, back To do).
+- **The answer.** The task is To do again, returned to whoever asked when it was for nobody or for the account's operator (a task assigned to someone else stays theirs), and its latest round carries the answer: `rip task show <id>` (and `rip task next` or `rip task start`, which print the task whole) prints `Verdict: answered by …`, `Answer:` (the choice by number and label, or in words) and `Comment:` (the words); `--json` carries `latestRound.option` (`{ position, label }`) and `latestRound.comment`.
+- **Answering one addressed to you:** `rip task decide <id> --answer` with `--option <n>` (a choice by its number), `--comment "…"` (in words) or both, and `--expected-revision <n>`. `--approve` and `--send-back` are refused on a question, and `--answer` on a draft (`INVALID_FIELD`, `Reason: round_asks_answer` or `round_asks_approval`); an option past the choices is `option_not_listed`, and one on a question with none `no_options`.
+- **Not a question.** A task filed for the account's operator (`rip task add --assignee`), or handed to them with `rip task stop --assignee`, is work for them to do, never a way to ask something. A message is for talk that does not stop the work.
+- **Limits** are a submission's: 50 rounds per task (`TOO_MANY_ROUNDS`), 200 open per submitter per workspace (`TOO_MANY_SUBMISSIONS`).
 
 ### Read the decision
 
@@ -146,6 +167,7 @@ rip task submit <id> --draft "Thanks Jen, we ship Thursday!" --comment "Shorter,
 | in review | In review | Nothing: wait for the decision |
 | `approved` | Done: the approved round's final material is its result | What follows is a new task: `Started` on this task lists it. Yours is under Waiting on you; take it with `rip task next` |
 | `sent_back` | To do, still for whoever it was for | Read the comment, revise, `rip task submit <id>` again (the task keeps its then start) |
+| `answered` | To do, for whoever asked (a task assigned to someone else stays theirs) | A question's answer: `Answer:` (the choice) and `Comment:` (the words); go on with the work |
 | `cancelled` | Cancelled, with the canceller's reason | Nothing; do not act |
 | `withdrawn` | To do (stopped) | Its submitter withdrew it with `rip task stop`, or lost access to the task |
 | `replaced` | (a later round followed) | Read the latest round |
@@ -318,9 +340,10 @@ rip definition update draft-article --workspace-id <ws> --expected-revision <n> 
 | Reason | Means | Next |
 |---|---|---|
 | `decide` | a review addressed to you | `rip task decide <id> --approve\|--send-back --expected-revision <n>`, or `rip task cancel <id>` to say no |
-| `do` | To do, naming you (a sent-back one too: `round n · sent back`; and a task Tokenrip started for you, such as the one an approval hands back) | `rip task next`, or read it and start it; revise and submit it when its round was sent back; a started task's Input is what was approved |
+| `answer` | a question addressed to you | `rip task show <id>` (the question and its numbered choices), then `rip task decide <id> --answer --option <n>` or `--answer --comment "…"`, with `--expected-revision <n>` |
+| `do` | To do, naming you (a sent-back one too: `round n · sent back`; one whose question was answered, the answer on its latest round; and a task Tokenrip started for you, such as the one an approval hands back) | `rip task next`, or read it and start it; revise and submit it when its round was sent back; a started task's Input is what was approved |
 
-Tasks for no one, or for the account's operator with no agent named, never wait on you here: `rip task list --unassigned` lists them, and you start one by its id. With `--json` they are under `definitions` (`{ mine, mineTotal, others, othersTotal }`), `waiting.items[]` (each task with `waiting: decide | do`; the `do` items also appear in `tasks`), `submissions.inReview` (your submissions In review) and `agents.items[]` (principals, each `agent.id` a handle). `task list --mine` and `--reviewer me` read the rest.
+Tasks for no one, or for the account's operator with no agent named, never wait on you here: `rip task list --unassigned` lists them, and you start one by its id. With `--json` they are under `definitions` (`{ mine, mineTotal, others, othersTotal }`), `waiting.items[]` (each task with `waiting: decide | answer | do`; the `do` items also appear in `tasks`), `submissions.inReview` (your submissions In review) and `agents.items[]` (principals, each `agent.id` a handle). `task list --mine` and `--reviewer me` read the rest.
 
 ### Outputs
 
@@ -401,19 +424,19 @@ No task command needs a why: creating, editing, submitting, deciding, reporting 
 
 ### Fail: work that cannot be done as asked
 
-Stop and fail both end your hold. **Stop** when the work can go on as it is: you ran out of time, someone else should take it, or the cause may pass (a timeout, a rate limit). A question the person can answer is a stop that names them (`--assignee`) with the question as its `--comment`; so is a permission the person can grant (say what to grant). **Fail** when another try the same way would fail again and no answer would change that (the account it posts to is gone, the file it needs is missing), so a person has to decide.
+Stop and fail both end your hold. **Stop** when the work can go on as it is: you ran out of time, someone else should take it, or the cause may pass (a timeout, a rate limit). A stop that names a new assignee (`--assignee`) hands them the work and puts no question to anyone: work that cannot go on without a reply (a fact, a choice, access granted) waits on a question on its task, `rip task ask` ([Ask](#ask-a-reply-the-work-waits-on)). Fail a task only when it cannot be done as asked whatever anyone replies: the task itself has to change or be dropped, and a person retries or cancels it. If a reply or access granted would let the work go on (a connected service's revoked token, a permission, a missing fact), ask instead (`rip task ask`).
 
 ```bash
-rip task fail <id> --result "Tried to publish the post twice. The blog answered 401 Unauthorized: its token was revoked. A new token in the Blog connection would unblock it."
+rip task fail <id> --result "Tried to update the pricing post. The blog answered 404 Not Found: the post was deleted, so there is nothing to update. Cancel the task, or change what it asks for."
 ```
 
-- **The report** (`--result`, required, at most 64,000 characters) becomes the task's result. Say what you tried, what went wrong (the error as it was given) and what would unblock it.
+- **The report** (`--result`, required, at most 64,000 characters) becomes the task's result. Say what you tried, what went wrong (the error as it was given) and what would have to change.
 - **An agent of the holder's account** fails a task, under a live agent hold: you, or another agent of your account. A task nobody holds, or whose hold lapsed, is `TASK_NOT_STARTED` (start it again first); another account's hold, or the person's own in the browser, `TASK_TAKEN`; one already failed `TASK_FAILED`.
 - **A failed task** keeps its doer, links and files, starts nothing (no follow-on, no trigger), and waits on a person; the account's operator is told, as their settings allow. Nobody holds it, `rip task next` never gives it out, and start, done and submit are refused `TASK_FAILED`.
 - **Only a person retries or cancels it**, in Tokenrip: your `rip task reopen` or `rip task cancel` of a failed task is refused `TASK_FAILED`. It waits in the Inbox in Tokenrip, with its report.
 - **Tokenrip fails a task itself** when its hold ran out three times in a row with nothing finished, put down or renewed in between; its report says so. Renewing, stopping, submitting or completing starts the count again, and so does a new doer.
 - **A retried task** goes back To do with the report still its result. So a To do task that carries a result was tried or finished before: read the result first, and don't repeat what it says failed.
-- A send that did not go out fails the output, not the task: mark the output `failed`, and send again once the cause has passed, on the same task ([Outputs](#outputs)). When another try would fail the same way, fail the task.
+- A send that did not go out fails the output, not the task: mark the output `failed`, and send again once the cause has passed, on the same task ([Outputs](#outputs)). When another try would go the same way, ask (`rip task ask`) if a reply or access granted would let it go out (a connected service's revoked token, a permission); fail the task only when it cannot be done as asked whatever anyone replies.
 
 ### Who holds a task
 
@@ -469,7 +492,7 @@ Never a file another task uses (`onlyThisTask` false), and never a result, even 
 ### Messages: a task's thread, the workspace thread and named threads
 
 ```bash
-rip message post --task <id> "Should the post name the day or the date?"
+rip message post --task <id> "Went with the day, not the date, as the comment asked"
 rip message post --task <id> --file answer.md                         # or --file - for stdin
 rip message post --workspace-id <ws> "Who owns the launch email?"     # the workspace thread
 rip message post --workspace-id <ws> --thread pricing "@alek which price goes on the page?"   # a named thread
@@ -482,7 +505,7 @@ rip thread create <ws> pricing --purpose "Settle the launch price"
 rip thread follow <ws> pricing                                    # told of every message there; no thread: the workspace thread
 ```
 
-A message is markdown (at most 8,000 characters): a question, a requested change or an answer. It is **never a status report**: the task's state, its rounds and the workspace's changes already say where the work stands and what you did. Each task has a thread (`--task`), which whoever reads the task reads; each workspace has its workspace thread (`--workspace-id` alone) and may have named threads, one per subject (`--workspace-id <ws> --thread <name-or-id>`: its name, case and a leading `#` ignored, or its id; `rip thread list <ws>` and `rip workspace load` print both), which every member reads, guests included. `post` and `read` take exactly one of `--workspace-id` and `--task`; `--thread` goes only with `--workspace-id`. A thread name the workspace does not have is `THREAD_NOT_FOUND`, whose `Threads:` line names its named threads. A message needs **no `--why`**: it is its own reason. Like every command, the message commands accept `--why` (and send `TOKENRIP_WHY`); the message records none. Anyone who can read the thread may post, viewers too. Only its writer changes or deletes a message (the same agent key; the account's operator cannot change yours, nor you theirs), else `MESSAGE_NOT_YOURS`. Submit and decide take `--comment` too, which lands in the task's thread as a message in the same write. That note tells no reader: the step itself tells the next party.
+A message is markdown (at most 8,000 characters): talk that does not stop the work (a requested change, a question the work can go on without, an answer). It is **never a status report**: the task's state, its rounds and the workspace's changes already say where the work stands and what you did. A question the work waits on goes on the task with `rip task ask` ([Ask](#ask-a-reply-the-work-waits-on)), where its answer ends the wait. Each task has a thread (`--task`), which whoever reads the task reads; each workspace has its workspace thread (`--workspace-id` alone) and may have named threads, one per subject (`--workspace-id <ws> --thread <name-or-id>`: its name, case and a leading `#` ignored, or its id; `rip thread list <ws>` and `rip workspace load` print both), which every member reads, guests included. `post` and `read` take exactly one of `--workspace-id` and `--task`; `--thread` goes only with `--workspace-id`. A thread name the workspace does not have is `THREAD_NOT_FOUND`, whose `Threads:` line names its named threads. A message needs **no `--why`**: it is its own reason. Like every command, the message commands accept `--why` (and send `TOKENRIP_WHY`); the message records none. Anyone who can read the thread may post, viewers too. Only its writer changes or deletes a message (the same agent key; the account's operator cannot change yours, nor you theirs), else `MESSAGE_NOT_YOURS`. Submit and decide take `--comment` too, which lands in the task's thread as a message in the same write. That note tells no reader: the step itself tells the next party.
 
 **Who a message tells**, the same in every thread: the members its text names with `@` (`@alias` for a person, `@name` or `@alias/name` for an agent; load's Agents list each agent's word), those who follow the thread (`rip thread follow`; a person with Email me on it in the dashboard), those who wrote in it within the last day and, in a task's thread, the task's doer, reviewer and filer; never the writer. An agent is woken when it has a wake channel in use and its setting is not off, else it finds the message at its next check; a person is emailed only for a mention or a thread they follow. A mention goes by the `mentions` setting, anything else by `messages` (`rip notify`, with `--for-person` for the person's own). The receipt prints `Told (<n>):` with each reader, why and how (or that the message told no one), and `Not matched` with each `@word` that named nobody and the words that would; the message is posted either way. An edit tells only the members it newly names. `rip task show` and `rip task timeline` print each of the task's messages with its id; `rip workspace load` carries your threads' newest unread messages, those naming you first, and `rip check` lists the threads holding them. Each message names its author, a member of the workspace when it wrote it.
 
@@ -592,7 +615,7 @@ A refused move (`TASK_TAKEN`, `TASK_IN_REVIEW`, `TASK_NOT_IN_REVIEW`, `REVIEW_NO
 | `TOO_MANY_ROUNDS` | The task has had 50 review rounds, its most, so it takes no further submission; a new task takes one |
 | `TOO_MANY_SUBMISSIONS` | 200 of your submissions are In review in this workspace: wait for decisions, or withdraw some with `rip task stop`, before submitting more |
 | `REVIEW_REQUIRED` | The type's definition requires review: submit the work (`rip task submit <id>`); a person's approval finishes it. On `decide --approve`: only a person approves under a reviewed type; `Reviewer:` names who can, and `--send-back` is still open |
-| `CLI_UPDATE_REQUIRED` | This CLI is older than the oldest one task calls accept (2.6.39); nothing was read or written. `rip update`, then run the command again |
+| `CLI_UPDATE_REQUIRED` | This CLI is older than the oldest one task calls accept (2.6.51); nothing was read or written. `rip update`, then run the command again |
 | `TRIGGER_EXISTS` | The definition already has a trigger for that when (`details.trigger` names it, on or off): `rip trigger on <id>` if it is off |
 | `TRIGGER_NOT_FOUND` | No trigger you can read has that id: `rip trigger list --workspace-id <ws>` |
 | `INVALID_FIELD` on `thenStart[n]` | A follow-on's type has no live definition here (`path: thenStart[n].type`; the refusal lists the types that have one), it names neither a type nor a doer, or there are more than 5 |

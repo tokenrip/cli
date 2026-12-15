@@ -13,6 +13,7 @@ export async function forkArtifact(
   identifier: string | undefined,
   options: {
     versionId?: string;
+    name?: string;
     title?: string;
     folder?: string;
     team?: string;
@@ -28,6 +29,7 @@ export async function forkArtifact(
   const body: Record<string, string> = options.versionId
     ? { versionId: options.versionId }
     : { id: parseArtifactId(identifier!) };
+  if (options.name) body.name = options.name;
   if (options.title) body.title = options.title;
   if (options.folder) body.folder = options.folder;
   if (options.team) body.team = resolveTeam(options.team);

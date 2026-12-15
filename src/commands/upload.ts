@@ -8,9 +8,10 @@ import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatArtifactCreated } from '../formatters.js';
 import { getFrontendUrl } from '../config.js';
-import { addHomeFields, describedFields } from './publish.js';
+import { defaultFileName } from '../file-name.js';
+import { addHomeFields, describedFields, namedFields } from './publish.js';
 
-export async function upload(filePath: string, options: { title?: string; description?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
+export async function upload(filePath: string, options: { name?: string; title?: string; description?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
   assertWorkspaceCreationScope(options);
   const absPath = path.resolve(filePath);
   if (!fs.existsSync(absPath)) {
@@ -18,11 +19,13 @@ export async function upload(filePath: string, options: { title?: string; descri
   }
 
   const mimeType = mime.lookup(absPath) || 'application/octet-stream';
-  const title = options.title || path.basename(absPath);
+  // The file's own name, cleaned as the server cleans one, is its name in lists and lookups, unless
+  // --name gives another; the title is only the headline --title sets (file names design § 5.4).
+  const name = options.name || defaultFileName(absPath);
   const size = fs.statSync(absPath).size;
 
   if (options.dryRun) {
-    outputSuccess({ dryRun: true, action: 'would upload', file: absPath, title, mimeType, size }, formatArtifactCreated);
+    outputSuccess({ dryRun: true, action: 'would upload', file: absPath, name, title: options.title, mimeType, size }, formatArtifactCreated);
     return;
   }
 
@@ -30,7 +33,9 @@ export async function upload(filePath: string, options: { title?: string; descri
 
   const form = new FormData();
   form.append('file', fs.createReadStream(absPath));
-  form.append('title', title);
+  // A base name nothing of which survives the cleanup sends no name: the server works one out.
+  if (name) form.append('name', name);
+  if (options.title) form.append('title', options.title);
   // An empty description is not sent: it would store nothing.
   if (options.description) form.append('description', options.description);
 
@@ -65,6 +70,7 @@ export async function upload(filePath: string, options: { title?: string; descri
     id: data.data.id,
     url,
     rawUrl: data.data.rawUrl ?? null,
+    ...namedFields(data.data),
     title: data.data.title,
     ...describedFields(data.data),
     type: data.data.type,

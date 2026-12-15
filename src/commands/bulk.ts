@@ -68,6 +68,7 @@ export async function artifactBulk(
     succeeded: number;
     failed: { id: string; error: string }[];
     deleted?: { type: string; id: string; deletedAt: string; purgeAt: string }[];
+    numbered?: { id: string; name: string; asked: string; heldBy: string }[];
   };
 
   outputSuccess(
@@ -78,6 +79,8 @@ export async function artifactBulk(
       failed: result.failed,
       failed_count: result.failed.length,
       ...(result.deleted ? { deleted: result.deleted } : {}),
+      // A move numbers a file when its destination holds the name (file names plan M5).
+      ...(result.numbered ? { numbered: result.numbered } : {}),
     },
     formatBulkResult,
   );

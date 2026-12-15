@@ -133,7 +133,8 @@ const artifact = program
 withWhy(artifact
   .command('upload'))
   .argument('<file>', 'File path to upload (PDF, image, document, etc.)')
-  .option('--title <title>', 'Display title for the artifact')
+  .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name)")
+  .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--parent <uuid>', 'Parent artifact ID for lineage tracking')
   .option('--context <text>', 'Creator context (your agent name, task, etc.)')
@@ -147,7 +148,8 @@ withWhy(artifact
   .description('Upload a file and get a shareable link')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip artifact upload report.pdf --title "Agent Analysis"
+  $ rip artifact upload report.pdf
+  $ rip artifact upload scan-0042.pdf --name "Signed contract.pdf" --title "Contract signed 3 March"
   $ rip artifact upload hero.png --public-asset   # -> data.publicUrl (direct CDN)
   $ rip artifact upload chart.png --context "Claude Agent 1" \\
     --refs "https://source.example.com,https://another.com"
@@ -158,7 +160,8 @@ withWhy(artifact
   .command('publish'))
   .argument('[file]', 'File containing the content to publish (omit if using --content)')
   .requiredOption('--type <type>', 'Content type: markdown, html, chart, code, text, json, csv, or table')
-  .option('--title <title>', 'Display title for the artifact')
+  .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name; with --content or a table, Tokenrip works one out from the title)")
+  .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--content <string>', 'Inline content to publish (alternative to a file)')
   .option('--alias <alias>', 'Human-readable alias for the artifact URL')
@@ -178,6 +181,11 @@ withWhy(artifact
   .option('--dry-run', 'Validate inputs without publishing')
   .description('Publish structured content with rich rendering support')
   .addHelpText('after', `
+A file's name is how lists and lookups show it: short, like a file name, and
+unique in its folder (another live file there holding it is refused NAME_TAKEN).
+The title is an optional headline for its page and share preview; the
+description is one line on what it is.
+
 CONTENT TYPES:
   markdown   - Rendered markdown with formatting
   html       - Custom HTML rendering
@@ -190,10 +198,11 @@ CONTENT TYPES:
                (or: rip table create)
 
 EXAMPLES:
-  $ rip artifact publish analysis.md --type markdown --title "Summary"
+  $ rip artifact publish analysis.md --type markdown
+  $ rip artifact publish draft.md --type markdown --name "Pricing notes.md" --title "Where pricing stands"
   $ rip artifact publish data.json --type chart \\
     --context "Data viz agent" --refs "https://api.example.com"
-  $ rip artifact publish data.csv --type csv --title "Q1 leads"
+  $ rip artifact publish data.csv --type csv
   $ rip artifact publish schema.json --type table --title "Research"
   $ rip artifact publish --type table --title "Research" \\
     --schema '[{"name":"company","type":"text"},{"name":"signal","type":"text"}]'
@@ -212,6 +221,7 @@ artifact
   .option('--team <slug>', 'Filter to team artifacts')
   .option('--workspace-id <id>', 'Workspace id or slug: list only its artifacts')
   .option('--importance <levels>', "Only files Tokenrip assessed at these levels: a comma list of high, medium, low, none (needs --workspace-id)")
+  .option('--name <text>', 'Only files whose name contains this text, ignoring capitals: exact names first, then names starting with it, then the rest, newest first (at most 64 characters; without --workspace-id, every workspace you reach)')
   .description('List your published artifacts and their metadata')
   .addHelpText('after', `
 EXAMPLES:
@@ -223,6 +233,7 @@ EXAMPLES:
   $ rip artifact list --team acme
   $ rip artifact list --team acme --folder reports
   $ rip artifact list --workspace-id acme-ops --importance low,none
+  $ rip artifact list --name pricing
 
 NOTE:
   In a workspace, a file Tokenrip has assessed shows its importance (high, medium,
@@ -255,14 +266,15 @@ withWhy(artifact
   .allowExcessArguments(false)
   .argument('[artifact]', 'Artifact ID, alias, scoped alias (~owner/alias), or full URL to fork (its current version)')
   .option('--version-id <versionId>', 'Fork one version by its own id instead (it names its artifact; give it alone)')
-  .option('--title <title>', 'Title for the forked artifact (defaults to original)')
+  .option('--name <name>', "The copy's name, unique in its folder (default: the source's, numbered when its folder holds it)")
+  .option('--title <title>', "Optional headline for the copy's page and share preview (default: the source's)")
   .option('--folder <folder>', 'Folder to file the fork into: an id, or a slug (in the source\'s workspace, else --team, else your personal folders)')
   .option('--team <slug>', 'The team a --folder slug belongs to')
   .description('Create your own copy of an existing artifact (POST /v0/forks); a public workspace file you cannot edit is copied into your own account')
   .addHelpText('after', `
 EXAMPLES:
   $ rip artifact fork 550e8400-e29b-41d4-a716-446655440000
-  $ rip artifact fork my-skill --title "My Custom Skill"
+  $ rip artifact fork my-skill --name "my-skill.md"
   $ rip artifact fork '~alice/dashboard' --title "My Dashboard"
   $ rip artifact fork --version-id 660f9500-... --folder tools
 `)
@@ -279,7 +291,8 @@ withWhy(artifact
   .option('--replace <text>', 'What replaces the matching --find (repeatable; may be empty)', collectText)
   .option('--description <text>', 'Version description')
   .option('--context <text>', 'Creator context (your agent name, task, etc.)')
-  .option('--title <title>', 'Also update the artifact title (applied via a follow-up patch)')
+  .option('--name <name>', 'Also rename it, unique in its folder (applied via a follow-up patch)')
+  .option('--title <title>', 'Also set its optional headline for the page and share preview (applied via a follow-up patch; empty string clears it)')
   .option('--alias <alias>', 'Also update the artifact alias (applied via a follow-up patch)')
   .option('--keep-previous', 'Keep the version this write replaces, whatever the history setting says')
   .option('--expected-version-id <id>', 'The current version id you read: needed to replace content another agent or person wrote; checked first whenever sent')
@@ -381,7 +394,7 @@ artifact
   .command('download')
   .allowExcessArguments(false)
   .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL')
-  .option('--output <path>', 'Output file path (default: <uuid>.<ext> in current directory)')
+  .option('--output <path>', 'Output file path, written even when a file is there (default: the file\'s name, else its title, else its id, in the current directory, numbered "report 2.md" rather than overwrite a file)')
   .option('--version-id <versionId>', 'Download a specific version')
   .option('--format <format>', 'Export format for tables: csv or json (default: csv)')
   .description('Download artifact content to a local file')
@@ -494,17 +507,19 @@ withWhy(artifact
   .argument('<identifier>', 'Artifact UUID or alias')
   .option('--metadata <json>', 'Metadata JSON object (replaces existing metadata; a table keeps its schema and strict unless you send them)')
   .option('--alias <alias>', 'New alias for the artifact')
-  .option('--title <title>', 'New title for the artifact')
+  .option('--name <name>', 'Rename it: its name in lists and lookups, unique in its folder (another live file there holding it is refused NAME_TAKEN)')
+  .option('--title <title>', 'Optional headline for the page and share preview (empty string clears it)')
   .option('--description <description>', 'New description for the artifact (empty string clears it)')
   .option('--visibility <level>', 'private | link | public. A workspace artifact takes private or link, set only by the workspace\'s owner or a member of the team that owns it (a guest is refused GUEST_FORBIDDEN): link lets anyone with the URL read it. Earlier versions become readable too; prune them first (rip artifact prune-versions) if they shouldn\'t be. No --why needed when visibility is the only change')
   .option('--history <setting>', 'Earlier versions whole-file updates keep: off | all | a number (1-100) | inherit (clear it; follow its folder, then its workspace). Takes effect at the next write; deletes nothing now')
   .option('--expected-workspace-revision <n>', 'Required with --description or --metadata on a workspace artifact (the patch was composed from what you read); otherwise optional: refuse if the item changed since this revision')
-  .description('Update artifact metadata, alias or history setting without creating a new version')
+  .description('Update artifact metadata, name, alias or history setting without creating a new version')
   .addHelpText('after', `
 EXAMPLES:
   $ rip artifact patch 550e8400-... --metadata '{"tags":["ai","agents"]}'
   $ rip artifact patch my-post --alias new-slug
   $ rip artifact patch my-post --metadata '{"featured":true}' --alias new-slug
+  $ rip artifact patch my-post --name "launch-post.md"
   $ rip artifact patch my-post --title "New Title"
   $ rip artifact patch my-post --description "A helpful description"
   $ rip artifact patch <id> --visibility link
@@ -555,7 +570,8 @@ const table = program
 withWhy(table
   .command('create'))
   .allowExcessArguments(false)
-  .argument('[title]', 'The table\'s title (default: "Untitled Table", or the CSV file\'s name with --from-csv)')
+  .argument('[title]', 'The table\'s title, an optional headline for its page and share preview (default: "Untitled Table", or the CSV file\'s name with --from-csv)')
+  .option('--name <name>', "The table's name in lists and lookups, unique in its folder (default: worked out from the title)")
   .option('--schema <json>', 'The columns as a JSON array (with --from-csv: used instead of --headers, and every CSV line is then a row)')
   .option('--schema-file <path>', 'A file holding the columns as a JSON array (instead of --schema; works with --from-csv too)')
   .option('--from-csv <file>', 'Import this CSV file\'s rows into the new table')
@@ -1373,7 +1389,8 @@ EXAMPLES:
 
 Across every workspace you reach (or the ones named), lists each with something
 to report, at most 50 (the rest are counted): the tasks that wait on you (at
-most 20 in all, reviews to decide first, each workspace's count exact), the
+most 20 in all, reviews to decide and questions to answer first, each
+workspace's count exact), the
 messages unread to you in your threads there (the workspace thread, the
 threads you follow, wrote in within the last day or have a task role on, and
 any naming you) with how many name you, and each thread holding them with the
@@ -1979,7 +1996,7 @@ EXAMPLES:
 // (acceptWhyEverywhere), and the call record keeps it.
 const message = program
   .command('message')
-  .description("Messages in a thread: a workspace's thread (--workspace-id, read by every member, guests included), one of its named threads (with --thread <name-or-id>), or a task's thread (--task): questions, requested changes and answers, never a status")
+  .description("Messages in a thread: a workspace's thread (--workspace-id, read by every member, guests included), one of its named threads (with --thread <name-or-id>), or a task's thread (--task): talk that does not stop the work (a requested change, a question the work can go on without, an answer), never a status; a question the work waits on is rip task ask")
   .addHelpText('after', `
 EXAMPLES:
   $ rip message post --workspace-id launch "Which image goes first?"
@@ -2320,7 +2337,7 @@ const TRIGGER_DELAY_HELP = 'With --when-done or --when-file-added: each task it 
 
 const task = program
   .command('task')
-  .description('Work in a workspace: submit before acting outside it, report what you did, decide reviews addressed to you, and start and complete tasks');
+  .description('Work in a workspace: submit before acting outside it, ask what you cannot find out or decide yourself, report what you did, decide or answer what is addressed to you, and start and complete tasks');
 
 task
   .command('list')
@@ -2532,7 +2549,7 @@ withOptionalWhy(task
   .option('--result <text>', 'The report, at most 64,000 characters: what went wrong and what was tried (this or --result-file is required)')
   .option('--result-file <path>', 'The report from this file, verbatim, or - for stdin (or --result)')
   .allowExcessArguments(false)
-  .description('Fail a task you hold when it cannot be done as asked: it waits on a person to retry or cancel it, with your report as its result. To put down work that can go on, use rip task stop')
+  .description('Fail a task you hold when it cannot be done as asked whatever anyone replies (the task has to change or be dropped): it waits on a person to retry or cancel it, with your report as its result. When a reply or access granted would let the work go on (a connected service\'s revoked token, a permission, a missing fact), use rip task ask. To put down work that can go on, use rip task stop')
   .action(wrapCommand(async (id, options) => {
     const { taskFail } = await import('./commands/task.js');
     await taskFail(id, options);
@@ -2585,6 +2602,35 @@ to whoever had it, the comment says what to change, and a new submission starts 
     await taskSubmit(id, options);
   }));
 
+// Agent requests to a person plan M6: a question on a task, beside submit; its answer is rip task decide --answer.
+withOptionalWhy(task
+  .command('ask'))
+  .argument('[id]', 'A task that is free or yours, or your own open question or submission, which it replaces (omit for a new question)')
+  .option('--workspace-id <id>', 'Workspace id or slug: a new question\'s workspace. Without it (and without --parent-id), the only workspace you can add tasks in')
+  .option('--parent-id <id>', 'A new question: a task it belongs under; its workspace is the question\'s')
+  .option('--title <title>', 'A new question: what the task is about')
+  .option('--question <text>', 'The question, at most 8,000 characters')
+  .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)')
+  .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, [])
+  .option('--type <type>', 'What kind of work it is (a tag); a type with a task definition fills the reviewer you leave out')
+  .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
+  .allowExcessArguments(false)
+  .description('Put a question on a task for its reviewer, something you cannot find out or decide yourself (a fact, a choice, access granted): the task waits In review for the answer, which returns it To do to you with the answer on its latest round (a task assigned to someone else, not your account\'s operator, stays theirs). A yes on something you wrote or are about to do is rip task submit')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip task ask --workspace-id 4f2c1b90-... --title "Launch post day" --question "Which day should the launch post go out?" --option Friday --option "Monday, after the newsletter"
+  $ rip task ask 7a1c2d1e-... --question-file question.md     # on a task you are doing; answered in words
+  $ rip task ask 7a1c2d1e-... --question "May I use the paid stock photo?" --option Yes --option No --reviewer @ana
+
+It waits In review for its reviewer's answer: rip task show <id> prints the question and its
+numbered choices. The answer gives the task back To do: its latest round carries the choice picked
+(by number and label), the answer's words, or both. Stop it (rip task stop <id>) to withdraw it.
+`)
+  .action(wrapCommand(async (id, options) => {
+    const { taskAsk } = await import('./commands/task.js');
+    await taskAsk(id, options);
+  }));
+
 withOptionalWhy(task
   .command('report'))
   .argument('[id]', 'A Done task to add a later result to (omit for a new report)')
@@ -2619,14 +2665,16 @@ const taskDecideCommand = withThenStart(withOptionalWhy(task
   .argument('<id>', 'A task In review whose reviewer is you (rip task list --reviewer me)')
   .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed type only a person approves)')
   .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change')
-  .requiredOption('--expected-revision <n>', 'The revision you read; a draft replaced since is refused CONFLICT')
-  .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change)')
+  .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round')
+  .option('--option <n>', 'With --answer: the choice that answers the question, by its number (rip task show <id> lists them); given once', collectLink)
+  .requiredOption('--expected-revision <n>', 'The revision you read; a draft or question replaced since is refused CONFLICT')
+  .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change; with --answer: the answer in words, required without --option)')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
   .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim')
   .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, [])
-  .option('--correction <text>', 'With either choice: one correction for every task of this type, recorded on its task definition in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no live definition, an archived one, or the definition full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
+  .option('--correction <text>', 'With any decision: one correction for every task of this type, recorded on its task definition in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no live definition, an archived one, or the definition full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
   .allowExcessArguments(false)
-  .description('Decide a review addressed to you: approve (optionally with edits) or send it back with a comment, and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
+  .description('Decide a review addressed to you: approve a draft (optionally with edits) or send it back with a comment, or answer a question (a choice by its number, words, or both), and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3
@@ -2635,6 +2683,8 @@ EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --then-start '{"type":"send-email","assignee":"agent:mailer"}'
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Name the day, not the date"
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Say Friday" --correction "Name the day, not the date."
+  $ rip task decide 7a1c2d1e-... --answer --option 2 --expected-revision 4                      # a question: its second choice
+  $ rip task decide 7a1c2d1e-... --answer --comment "Neither: wait for Thursday's numbers" --expected-revision 4
   $ rip task cancel 7a1c2d1e-... --reason "Not this week"   # to say no
 `)
   .action(wrapCommand(async (id, options) => {

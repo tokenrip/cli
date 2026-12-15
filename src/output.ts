@@ -1,5 +1,5 @@
 import { CliError, toCliError, type EntryRemovalDetails, type ItemCandidateDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
-import { formatReadable, principalWho, taskAnswerLines, taskHolderLine, verdictWords, type Formatter } from './formatters.js';
+import { choiceWords, formatReadable, principalWho, taskAnswerLines, taskHolderLine, verdictWords, type Formatter } from './formatters.js';
 
 let forceJson = false;
 let configHuman = false;
@@ -95,6 +95,10 @@ export function outputError(err: CliError): never {
       if (err.code === 'INVALID_SCOPE' && details.field === 'workspaceId') console.error(`Required field: ${details.field}. Supply the workspace identity or omit workspace-only fields.`);
       if (details.fields?.length) console.error(`Omit incompatible fields: ${details.fields.join(', ')}. ${err.code === 'INELIGIBLE_STORAGE' ? 'Workspace content cannot use independently public storage.' : 'To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link'}`);
       if (details.reason) console.error(`Reason: ${details.reason}`);
+      // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the
+      // question's choices numbered as --option takes them, printed without their control characters.
+      if (details.asks) console.error(`Round asks: ${details.asks === 'answer' ? 'an answer to a question' : 'approval of a draft'}`);
+      if (details.options) console.error(details.options.length ? ['Choices:', ...details.options.map((option) => `  ${choiceWords(option)}`)].join('\n') : 'Choices: none');
       // A time not after now (task scheduling plan M8): the server's clock it was compared with.
       if (details.now) console.error(`Now: ${details.now}`);
       if (err.code === 'VERSION_IN_USE' && details.task) console.error(`In use by: task ${details.task}, round ${details.round}`);
@@ -122,6 +126,8 @@ export function outputError(err: CliError): never {
       if (err.code === 'THREAD_EXISTS' && details.id) {
         console.error(`Held by: thread ${details.id}${details.inTrash && details.purgeAt ? `, in the trash until ${details.purgeAt}, when it is purged and the name is free` : ''}`);
       } else if (details.inTrash && details.purgeAt) console.error(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
+      // File names plan M5: the file holding a name, by its name and id (by its id alone when its name did not cross).
+      if (err.code === 'NAME_TAKEN' && details.id) console.error(`Held by: ${details.name ? `${details.name}  [${details.id}]` : `file ${details.id}`}`);
       if (details.threads) console.error(`Threads: ${details.threads.length ? details.threads.join(', ') : '(none: the workspace has no named threads)'}`);
       if (err.code === 'THREAD_LIMIT' && details.limit !== undefined) console.error(`Limit: ${details.limit} named threads in a workspace; one in the trash does not count`);
       if (details.belongsTo) console.error(`Belongs to: ${details.belongsTo === 'task' ? (details.taskId ? `task ${details.taskId}` : 'a task') : 'the workspace: it is the workspace thread'}`);
@@ -142,7 +148,7 @@ export function outputError(err: CliError): never {
       } else {
         for (const candidate of (details.candidates ?? []) as Array<WorkspaceCandidateDetails | ItemCandidateDetails>) {
           if (!('slug' in candidate)) {
-            console.error(`Candidate: ${candidate.id}  ${candidate.title ?? '(untitled)'}`);
+            console.error(`Candidate: ${candidate.id}  ${candidate.title ?? 'Untitled'}`);
             continue;
           }
           // An ambiguous slug's workspaces say whose each is; a WORKSPACE_REQUIRED's give the slug to send.
@@ -203,12 +209,22 @@ export const RATE_LIMITED_WAITLESS_HINT = 'That request changed nothing. The mes
  */
 export const THREAD_NOT_FOUND_ID_HINT = '`rip thread list <workspace>` lists the named threads by id; `rip trash list --workspace-id <workspace>` lists those in the trash.';
 
+/**
+ * The server's `NAME_TAKEN` (file names plan M5): a file's name its folder holds, refused on `field: 'name'`
+ * when the caller gave the name, or with no field when Tokenrip chose it and every numbered name after it
+ * is held too; either way its details name the holder. The CLI's own `NAME_TAKEN` (a sign-in name here)
+ * never has details, and keeps `ERROR_HINTS.NAME_TAKEN`. Said without `Held by`, which a malformed holder
+ * leaves out.
+ */
+export const FILE_NAME_TAKEN_HINT = "A file's name is unique in its folder, ignoring capitals. Update the file that holds it (`rip artifact update <id> <file>`), or choose another name with --name.";
+
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
   if (err.code === 'ACTIONS_LIMIT_REACHED' && !err.details) return ACTIONS_GUEST_HINT;
   if (err.code === 'RATE_LIMITED' && (!err.details || Array.isArray(err.details) || err.details.retryAfterSeconds === undefined)) return RATE_LIMITED_WAITLESS_HINT;
   if (err.code === 'THREAD_NOT_FOUND' && err.details && !Array.isArray(err.details) && err.details.field === 'id') return THREAD_NOT_FOUND_ID_HINT;
+  if (err.code === 'NAME_TAKEN' && err.details && !Array.isArray(err.details) && (err.details.field === 'name' || err.details.id || err.details.name)) return FILE_NAME_TAKEN_HINT;
   return ERROR_HINTS[err.code];
 }
 
@@ -236,6 +252,7 @@ export const ERROR_HINTS: Record<string, string> = {
   NETWORK_ERROR: 'Check your connection. Run `rip config show` to verify the API URL.',
   TIMEOUT: 'Inspect the operation outcome before repeating a write; the server may have committed it.',
   FILE_NOT_FOUND: 'Check the file path and try again.',
+  FILE_EXISTS: 'Give the path to save to with --output (`rip artifact download <id> --output <path>`).',
   INVALID_TYPE: 'Valid types depend on the command; for artifacts they include markdown, html, chart, code, text, json, csv, and table.',
   INVALID_JSON: 'Check quoting and make sure the value is valid JSON.',
   INVALID_REF: 'Use a full URL or an artifact UUID.',

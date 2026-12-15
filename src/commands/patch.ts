@@ -12,6 +12,7 @@ export async function patch(
   options: {
     metadata?: string;
     alias?: string;
+    name?: string;
     title?: string;
     description?: string;
     visibility?: string;
@@ -22,6 +23,7 @@ export async function patch(
   if (
     !options.metadata &&
     !options.alias &&
+    options.name === undefined &&
     options.title === undefined &&
     options.description === undefined &&
     options.visibility === undefined &&
@@ -29,7 +31,7 @@ export async function patch(
   ) {
     throw new CliError(
       'INVALID_ARGS',
-      'Provide at least one of --title, --description, --metadata, --alias, --visibility, or --history.',
+      'Provide at least one of --name, --title, --description, --metadata, --alias, --visibility, or --history.',
     );
   }
 
@@ -40,8 +42,12 @@ export async function patch(
   if (options.alias) {
     body.alias = options.alias;
   }
+  if (options.name !== undefined) {
+    body.name = options.name;
+  }
   if (options.title !== undefined) {
-    body.title = options.title;
+    // An empty --title clears the headline: the contract's null (file names plan M6).
+    body.title = options.title === '' ? null : options.title;
   }
   if (options.description !== undefined) {
     body.description = options.description;

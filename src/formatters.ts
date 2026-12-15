@@ -76,8 +76,34 @@ function forkSourceLine(value: unknown): string | null {
   return `  Forked from: ${artifactId} v${version}${typeof versionId === 'string' && UUID.test(versionId) ? ` (${versionId})` : ''}`;
 }
 
+/**
+ * How a file is labelled (file names plan M5): its name, else its title (an old file the server has not
+ * named yet, or an older server), else `Untitled`, as the server's reads label it (`shownName`). A field
+ * that labels a task, folder, list or file under one `title` key (trash entries, change subjects) reads
+ * the same way: the server puts a file's name there.
+ */
+export function fileLabel(file: { name?: unknown; title?: unknown } | null | undefined): string {
+  if (typeof file?.name === 'string' && file.name) return file.name;
+  if (typeof file?.title === 'string' && file.title) return file.title;
+  return 'Untitled';
+}
+
+/**
+ * A write Tokenrip named otherwise than asked, because a live file of the folder held the name
+ * (`numbered: { asked, heldBy }`, the holder by id): `Named <name> (<asked> is taken by <heldBy>)`.
+ * Nothing for a receipt without one, or with another shape.
+ */
+function numberedLine(name: unknown, numbered: unknown): string | null {
+  if (!numbered || typeof numbered !== 'object' || typeof name !== 'string') return null;
+  const { asked, heldBy } = numbered as Record<string, unknown>;
+  if (typeof asked !== 'string' || typeof heldBy !== 'string') return null;
+  return `Named ${name} (${asked} is taken by ${heldBy})`;
+}
+
 export const formatArtifactCreated: Formatter = (data) => {
-  const lines = [`Created: ${data.title || '(untitled)'}`];
+  const lines = [`Created: ${fileLabel(data)}`];
+  const named = numberedLine(data.name, data.numbered);
+  if (named) lines.push(`  ${named}`);
   // The artifact's id, and its alias so a caller that just set one can confirm it.
   if (data.id) lines.push(`  ID:      ${data.id}`);
   if (data.alias) lines.push(`  Alias:   ${data.alias}`);
@@ -100,6 +126,10 @@ export const formatArtifactCreated: Formatter = (data) => {
 
 export const formatArtifactPatched: Formatter = (data) => {
   const lines = [`Patched: ${data.id}`];
+  if (data.name) lines.push(`  Name:       ${data.name}`);
+  // A move (`rip artifact move` patches the folder) Tokenrip numbered.
+  const named = numberedLine(data.name, data.numbered);
+  if (named) lines.push(`  ${named}`);
   if (data.title) lines.push(`  Title:      ${data.title}`);
   if (data.description) lines.push(`  Desc:       ${data.description}`);
   if (data.alias) lines.push(`  Alias:      ${data.alias}`);
@@ -114,7 +144,7 @@ export const formatArtifactPatched: Formatter = (data) => {
 /**
  * `rip artifact list` — one row per file: its type, its importance when the page holds an assessed file
  * (file assessments and cleanup plan M12: Tokenrip's level, `-` for a file with none, the count line
- * naming the column), title, id and alias, then its URL and its description's first line, or Tokenrip's
+ * naming the column), name, id and alias, then its URL and its description's first line, or Tokenrip's
  * summary for a file with no description. `note` is what the reply says beside its rows (an empty
  * importance-filtered page in a workspace with no assessment), printed last.
  */
@@ -130,7 +160,7 @@ export function formatArtifactList(data: unknown, note?: unknown): string {
     ? `${artifacts.length} artifact(s); the column after the type is Tokenrip's importance (- not assessed):\n`
     : `${artifacts.length} artifact(s):\n`];
   for (const a of artifacts) {
-    const title = a.title || '(untitled)';
+    const title = fileLabel(a);
     const type = a.type || '';
     const id = a.id || '';
     const aliasLabel = a.alias ? `  alias: ${a.alias}` : '';
@@ -261,7 +291,7 @@ export const formatStorageUsage: Formatter = (data) => {
   lines.push('Largest artifacts:');
   for (const a of largest) {
     const home = a.workspaceId ? `; workspace ${a.workspaceId}, revision ${a.workspaceRevision}` : '';
-    lines.push(`  ${formatDecimalBytes(a.currentBytes + a.historyBytes)}  ${a.type}  ${a.title ?? '(untitled)'}  (${a.id})`);
+    lines.push(`  ${formatDecimalBytes(a.currentBytes + a.historyBytes)}  ${a.type}  ${fileLabel(a)}  (${a.id})`);
     lines.push(`    current ${formatDecimalBytes(a.currentBytes)}, history ${formatDecimalBytes(a.historyBytes)}, ${a.versionCount} version${a.versionCount === 1 ? '' : 's'}${home}`);
     if (a.url) lines.push(`    ${a.url}`);
   }
@@ -449,7 +479,10 @@ function assessmentLines(assessment: FileAssessmentView | null | undefined, kept
 }
 
 export const formatArtifactMetadata: Formatter = (data) => {
-  const lines = [data.title || '(untitled)'];
+  // Its name labels it; its title is the headline of its page and share preview, when it has one.
+  const lines = [fileLabel(data)];
+  if (data.name) lines.push(`  Name:        ${data.name}`);
+  if (data.title) lines.push(`  Title:       ${data.title}`);
   if (data.id) lines.push(`  ID:          ${data.id}`);
   if (data.url) lines.push(`  URL:         ${data.url}`);
   if (data.rawUrl) lines.push(`  Raw:         ${data.rawUrl}`);
@@ -1097,7 +1130,8 @@ export const formatSearchResults: Formatter = (data) => {
   const lines: string[] = [`${total} result(s):\n`];
   if (status.length) lines.push(...status, '');
   for (const r of results) {
-    const title = r.title || '(untitled)';
+    // An entry's first line; a file's name (file names plan M5).
+    const title = r.type === 'entry' ? String(r.title ?? '') : fileLabel(r);
     const ago = formatTimeAgo(new Date(r.updated_at));
     if (r.type === 'entry') {
       // A list entry (lists plan M12): its first line, its list, and what became of it when removed.
@@ -1560,7 +1594,7 @@ function instructionsWords(p: TaskPrincipalView): string {
 
 /** A round's verdict in words; an open round (null) is in review. */
 const ROUND_VERDICT_WORDS: Record<string, string> = {
-  approved: 'approved', sent_back: 'sent back', cancelled: 'cancelled', withdrawn: 'withdrawn', replaced: 'replaced',
+  approved: 'approved', sent_back: 'sent back', cancelled: 'cancelled', withdrawn: 'withdrawn', replaced: 'replaced', answered: 'answered',
 };
 export function verdictWords(verdict: string | null | undefined): string {
   return verdict ? (ROUND_VERDICT_WORDS[verdict] ?? verdict) : 'in review';
@@ -1590,7 +1624,9 @@ function deciderWords(r: Record<string, any>): string {
 }
 
 /** `waitsOn.to` in words, after "to". */
-const WAITS_ON_TO_WORDS: Record<string, string> = { do: 'do it', decide: 'decide', finish: 'finish', retry: 'retry or cancel it', arrive: 'arrive' };
+const WAITS_ON_TO_WORDS: Record<string, string> = {
+  do: 'do it', decide: 'decide', answer: 'answer', finish: 'finish', retry: 'retry or cancel it', arrive: 'arrive',
+};
 
 /**
  * Who a task waits on and why, from the server's `waitsOn` (task turns plan M7): "~alek to decide",
@@ -1604,7 +1640,7 @@ export function waitsOnWords(t: Record<string, any>): string | null {
   const waits = t.waitsOn;
   if (!waits || typeof waits !== 'object') return null;
   let who: string;
-  if (waits.who === 'anyone') who = waits.to === 'decide' || waits.to === 'retry' ? 'any person who can edit tasks' : 'anyone';
+  if (waits.who === 'anyone') who = waits.to === 'decide' || waits.to === 'answer' || waits.to === 'retry' ? 'any person who can edit tasks' : 'anyone';
   else if (waits.who === 'holder' && t.holder) who = holderWho(t.holder as TaskHolderView);
   else if ((waits.who === 'assignee' || waits.who === 'reviewer') && t[waits.who]) who = principalWho(t[waits.who] as TaskPrincipalView);
   // A Scheduled task waits on its time, not on anyone (task scheduling plan M8).
@@ -1615,13 +1651,25 @@ export function waitsOnWords(t: Record<string, any>): string | null {
 }
 
 /**
+ * Whether the task waits on an answer to a question (agent requests to a person plan M6): its `waitsOn`
+ * says so, or, from a reply without one, its latest round asks a question and is open.
+ */
+function waitsForAnswer(t: Record<string, any>): boolean {
+  if (t.waitsOn && typeof t.waitsOn === 'object') return t.waitsOn.to === 'answer';
+  const r = t.latestRound;
+  return Boolean(r) && r.asks === 'answer' && verdictOf(r) === null;
+}
+
+/**
  * The commands that make each move the server lists in `moves`, each one runnable as written once
  * its placeholders are filled (no task move needs a why: call friction sweep plan M2), and decide prints its two choices as two
- * commands, never joined by `|`, which a shell reads as a pipe. A refused move's answer carries no
- * revision, so decide then shows `<revision>`: the task's read supplies it. A move this CLI does
- * not know prints as its word.
+ * commands, never joined by `|`, which a shell reads as a pipe. A question's decide is its answer
+ * (agent requests to a person plan M6): by a choice's number, unless the round offers none, or in words.
+ * A refused move's answer carries no revision, so decide then shows `<revision>`: the task's read
+ * supplies it. A move this CLI does not know prints as its word.
  */
-function moveCommands(move: string, id: string, revision: unknown): string[] {
+function moveCommands(move: string, t: Record<string, any>): string[] {
+  const id = t.id ?? '<id>';
   switch (move) {
     case 'start': return [`rip task start ${id}`];
     case 'stop': return [`rip task stop ${id}`];
@@ -1630,8 +1678,14 @@ function moveCommands(move: string, id: string, revision: unknown): string[] {
     case 'cancel': return [`rip task cancel ${id}`];
     case 'reopen': return [`rip task reopen ${id}`];
     case 'submit': return [`rip task submit ${id} --draft-file <path>`];
+    case 'ask': return [`rip task ask ${id} --question "…"`];
     case 'decide': {
-      const expected = `--expected-revision ${revision ?? '<revision>'}`;
+      const expected = `--expected-revision ${t.revision ?? '<revision>'}`;
+      if (waitsForAnswer(t)) {
+        const options = t.latestRound?.question?.options;
+        const words = `rip task decide ${id} --answer --comment "…" ${expected}`;
+        return Array.isArray(options) && options.length === 0 ? [words] : [`rip task decide ${id} --answer --option <n> ${expected}`, words];
+      }
       return [`rip task decide ${id} --approve ${expected}`, `rip task decide ${id} --send-back --comment "…" ${expected}`];
     }
     case 'report': return [`rip task report ${id} --result "…"`];
@@ -1652,7 +1706,7 @@ export function taskAnswerLines(t: Record<string, any>): string[] {
   if (waits && t.waitsOn.blocked) lines.push(`Blocked:    this sign-in cannot make that move (${t.waitsOn.blocked})`);
   if (Array.isArray(t.moves)) {
     const moves = t.moves as string[];
-    if (moves.length) lines.push('You can:', ...moves.flatMap((move) => moveCommands(move, t.id ?? '<id>', t.revision)).map((command) => `  ${command}`));
+    if (moves.length) lines.push('You can:', ...moves.flatMap((move) => moveCommands(move, t)).map((command) => `  ${command}`));
     else lines.push('You can:    nothing right now');
   }
   return lines;
@@ -1728,7 +1782,7 @@ function versionWords(version: { id: string; number: number } | null | undefined
 
 /**
  * A round's draft files (task rounds plan M7), one per part in the submitter's order: the file by
- * title and id at its version, the approver's edit, whether the file changed since (and its current
+ * name and id at its version, the approver's edit, whether the file changed since (and its current
  * version), and the command that diffs it against its base (the same file in the latest earlier
  * round of the task that has it). A purged file, or one the task's readers may not open, reads as such.
  */
@@ -1742,7 +1796,7 @@ function draftFileLines(parts: Array<Record<string, any>>): string[] {
     }
     const edit = part.editedVersion ? `, edited to ${versionWords(part.editedVersion)}` : '';
     const changed = part.changedSince ? `, changed since: now ${versionWords(part.current)}` : part.current ? '' : ', in the trash';
-    lines.push(`    ${part.position}. ${part.artifact.title ?? 'Untitled'}  [${part.artifact.id}]  ${versionWords(part.version)}${edit}${changed}`);
+    lines.push(`    ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}${edit}${changed}`);
     const shown = part.editedVersion ?? part.version;
     if (part.base && shown) {
       lines.push(`       changes since round ${part.base.round}: rip artifact diff --version-id ${shown.id} --base ${part.base.versionId}`);
@@ -1751,10 +1805,10 @@ function draftFileLines(parts: Array<Record<string, any>>): string[] {
   return lines;
 }
 
-/** A round's verdict with who closed it and when: "sent back by ~ana at …", "in review (waiting for a decision)". */
+/** A round's verdict with who closed it and when: "sent back by ~ana at …", "in review (waiting for a decision)" (a question's: "… for an answer"). */
 function roundVerdictLine(r: Record<string, any>): string {
   const verdict = verdictOf(r);
-  if (!verdict) return 'in review (waiting for a decision)';
+  if (!verdict) return r.asks === 'answer' ? 'in review (waiting for an answer)' : 'in review (waiting for a decision)';
   return `${verdictWords(verdict)}${deciderWords(r)} at ${r.decidedAt}${r.edits?.text != null ? ', with an edit' : ''}`;
 }
 
@@ -1765,6 +1819,7 @@ function roundVerdictLine(r: Record<string, any>): string {
  * is that text, and the edit always is.
  */
 function roundLines(heading: string, r: Record<string, any>, approvedNumber: number | null, taskId: string): string[] {
+  if (r.asks === 'answer') return questionRoundLines(heading, r);
   const approved = r.number === approvedNumber;
   const lines = [
     '', `${heading}:`,
@@ -1772,10 +1827,7 @@ function roundLines(heading: string, r: Record<string, any>, approvedNumber: num
   ];
   if (r.approveVerb) lines.push(`  Approve:   ${r.approveVerb}`);
   lines.push(`  Verdict:   ${roundVerdictLine(r)}`);
-  if (r.comment) {
-    lines.push(`  Comment:   [${r.comment.id}]${r.comment.body == null ? ' (deleted)' : ''}`);
-    if (r.comment.body != null) lines.push(...indented(String(r.comment.body).replace(/\n+$/, ''), '    '));
-  }
+  lines.push(...roundCommentLines(r));
   const draft = r.draft?.text;
   if (draft != null && !(approved && r.edits?.text == null)) {
     lines.push(`  Draft:${r.draft?.textBase ? ` (changes since round ${r.draft.textBase}: rip task show ${taskId} --round ${r.draft.textBase})` : ''}`, ...indented(draft, '    '));
@@ -1790,6 +1842,69 @@ function roundLines(heading: string, r: Record<string, any>, approvedNumber: num
   return lines;
 }
 
+/** A round's decision comment: its id, then its text indented, or that it was deleted. */
+function roundCommentLines(r: Record<string, any>): string[] {
+  if (!r.comment) return [];
+  const lines = [`  Comment:   [${r.comment.id}]${r.comment.body == null ? ' (deleted)' : ''}`];
+  if (r.comment.body != null) lines.push(...indented(String(r.comment.body).replace(/\n+$/, ''), '    '));
+  return lines;
+}
+
+/**
+ * Author text printed to a terminal (agent requests to a person plan M6): a question and its choices
+ * come from another account, so no control or format character of theirs reaches the reader's
+ * terminal. It removes what the server's own rule for shown text removes
+ * (`apps/backend/src/api/validation/hidden-characters.ts`): the control characters (C0, DEL, C1), which
+ * could move the cursor, clear the screen or retitle the window; the format characters (the
+ * bidirectional marks, embeddings, overrides and isolates, which reorder what is read; zero-width
+ * spaces, word joiners, the BOM and tag characters, which hide text or make two choices look alike);
+ * and the line and paragraph separators. ZWNJ and ZWJ stay: emoji sequences and Persian and Indic text
+ * need them. The line break and the tab stay in text of several lines; a carriage return goes, so CRLF
+ * ends a line as LF. On one line (a choice's label), a tab or a line break reads as a space. `--json`
+ * prints the text as sent.
+ */
+const TERMINAL_HIDDEN = /(?![\t\n\u200C\u200D])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+export function terminalText(text: string, multiline = false): string {
+  return (multiline ? text : text.replace(/[\t\n]/g, ' ')).replace(TERMINAL_HIDDEN, '');
+}
+
+/**
+ * One choice of a question, as the answerer names it: "2. Monday, after the newsletter". A label that
+ * is nothing once cleaned still prints its number, with a note in place of the empty label.
+ */
+export function choiceWords(option: { position: number; label: string }): string {
+  return `${option.position}. ${terminalText(String(option.label)).trim() || '(no visible characters)'}`;
+}
+
+/** A question's text for the terminal, whole, without its trailing line breaks. */
+function questionText(question: Record<string, any>): string {
+  return terminalText(String(question.text ?? ''), true).replace(/\n+$/, '');
+}
+
+/**
+ * A round that asks a question (agent requests to a person plan M6), whole (`rip task show`): who asked
+ * it and when, how it ended, the question, its choices numbered as `--option` takes them (or that it is
+ * answered in words), then the answer: the choice by its number and label, the words in its comment,
+ * or both.
+ */
+function questionRoundLines(heading: string, r: Record<string, any>): string[] {
+  const lines = [
+    '', `${heading}:`,
+    `  Asked:      ${principalWho(r.submittedBy as TaskPrincipalView)} at ${r.submittedAt}`,
+    `  Verdict:   ${roundVerdictLine(r)}`,
+  ];
+  if (r.question) {
+    lines.push('  Question:', ...indented(questionText(r.question), '    '));
+    const options = (Array.isArray(r.question.options) ? r.question.options : []) as Array<{ position: number; label: string }>;
+    if (options.length) lines.push('  Choices:', ...options.map((option) => `    ${choiceWords(option)}`));
+    else lines.push('  Choices:   none: it is answered in words');
+  }
+  if (r.option) lines.push(`  Answer:    ${choiceWords(r.option)}`);
+  else if (verdictOf(r) === 'answered' && r.comment) lines.push('  Answer:    in words, its comment');
+  lines.push(...roundCommentLines(r));
+  return lines;
+}
+
 /**
  * A round in the timeline (task rounds design §5.8): "Round 2 · sent back by ~ana: <comment>",
  * a multi-line comment indented beneath, then the whys its submission and decision were recorded with;
@@ -1797,14 +1912,24 @@ function roundLines(heading: string, r: Record<string, any>, approvedNumber: num
  */
 function roundEntryLines(at: string, r: Record<string, any>, taskId: string | undefined): string[] {
   const verdict = verdictOf(r);
+  // A round that asks a question (agent requests to a person plan M6) is asked, not submitted.
+  const asked = r.asks === 'answer' ? 'asked' : 'submitted';
   const what = verdict
     ? `${verdictWords(verdict)}${deciderWords(r)}${r.edits?.text != null ? ', with an edit' : ''}`
-    : `submitted by ${principalWho(r.submittedBy as TaskPrincipalView)}`;
+    : `${asked} by ${principalWho(r.submittedBy as TaskPrincipalView)}`;
   const head = `  ${at}  Round ${r.number} · ${what}`;
   const body = r.comment?.body != null ? String(r.comment.body).replace(/\n+$/, '') : null;
   const lines = body == null ? [head] : body.includes('\n') ? [`${head}:`, ...indented(body, '    ')] : [`${head}: ${body}`];
+  // A question: its text, its choices one to a line (a label may hold any separator), and the choice that answered it.
+  if (r.asks === 'answer' && r.question) {
+    const text = questionText(r.question);
+    lines.push(...(text.includes('\n') ? ['    question:', ...indented(text, '      ')] : [`    question: ${text}`]));
+    const options = (Array.isArray(r.question.options) ? r.question.options : []) as Array<{ position: number; label: string }>;
+    if (options.length) lines.push('    choices:', ...options.map((option) => `      ${choiceWords(option)}`));
+  }
+  if (r.asks === 'answer' && r.option) lines.push(`    answer: ${choiceWords(r.option)}`);
   // The whys its submission and its decision were recorded with, when those events are still kept.
-  if (r.submission?.why) lines.push(`    why submitted: ${r.submission.why}`);
+  if (r.submission?.why) lines.push(`    why ${asked}: ${r.submission.why}`);
   if (r.decision?.why && verdict) lines.push(`    why ${verdictWords(verdict)}: ${r.decision.why}`);
   if (r.cut) lines.push(`    (cut: rip task show ${taskId ?? '<id>'} --round ${r.number} prints it whole)`);
   return lines;
@@ -2257,20 +2382,20 @@ export const formatEntriesRestored: Formatter = (data) => {
 /** A task link as the API reads it (task rounds design §5.5). */
 interface TaskLinkView {
   role: 'context' | 'result';
-  artifact: { id: string; title: string | null; type: string; version: { id: string; number: number } | null } | null;
+  artifact: { id: string; name?: string | null; title: string | null; type: string; version: { id: string; number: number } | null } | null;
   url: string | null;
 }
 
-/** One link: a file by title and id (with the version it names, else its current one), or the address. */
+/** One link: a file by name and id (with the version it names, else its current one), or the address. */
 function taskLinkLine(link: TaskLinkView): string {
   if (!link.artifact) return `  ${link.url}`;
-  const { id, title, version } = link.artifact;
-  return `  ${title ?? 'Untitled'}  [${id}]${version ? `  v${version.number} (${version.id})` : ''}`;
+  const { id, version } = link.artifact;
+  return `  ${fileLabel(link.artifact)}  [${id}]${version ? `  v${version.number} (${version.id})` : ''}`;
 }
 
 /** A file of the task detail's `files` (workspace work surface phase 3, D1): derived on read, never on a receipt. */
 interface TaskFileView {
-  artifact: { id: string; title: string | null; type: string; folder: { id: string; slug: string } | null };
+  artifact: { id: string; name?: string | null; title: string | null; type: string; folder: { id: string; slug: string } | null };
   made: boolean;
   result: boolean;
   otherTasks: number;
@@ -2301,10 +2426,10 @@ function madeFileWords(file: TaskFileView): string {
   return 'made here, used by another task';
 }
 
-/** One file: title (else `Untitled`), `[id]`, its folder's slug when it has one, and its relationship. */
+/** One file: its label (`fileLabel`), `[id]`, its folder's slug when it has one, and its relationship. */
 function taskFileLine(file: TaskFileView): string {
-  const { id, title, folder } = file.artifact;
-  return `  ${title ?? 'Untitled'}  [${id}]  ${folder ? `${folder.slug} · ` : ''}${taskFileRelationship(file)}`;
+  const { id, folder } = file.artifact;
+  return `  ${fileLabel(file.artifact)}  [${id}]  ${folder ? `${folder.slug} · ` : ''}${taskFileRelationship(file)}`;
 }
 
 /**
@@ -2450,6 +2575,7 @@ function whenDoneLines(t: Record<string, any>): string[] {
 /** The file a file's start began with, as it is now (`input.file`, task reads whole plan M1). */
 interface TaskInputFileView {
   id: string;
+  name?: string | null;
   title: string | null;
   version: number | null;
   folder: { id: string; slug: string } | null;
@@ -2459,7 +2585,7 @@ interface TaskInputFileView {
 
 /**
  * A file's arrival in words: the trigger's folder (or one since removed), the trigger, then the file
- * by its title and the version that arrived, or a file since purged. An older backend sends neither
+ * by its name and the version that arrived, or a file since purged. An older backend sends neither
  * the folder nor the input file: its start prints by the file's id, as before.
  */
 function fileAddedWords(by: Record<string, any>, trigger: string, inputFile: TaskInputFileView | null | undefined): string {
@@ -2469,15 +2595,15 @@ function fileAddedWords(by: Record<string, any>, trigger: string, inputFile: Tas
   }
   const where = by.folder ? `when a file is added to ${by.folder.slug}` : 'when a file is added to a folder since removed';
   if (!file) return `${where} (${trigger}): a file since purged`;
-  const named = inputFile?.id === file.id ? `"${inputFile.title ?? 'Untitled'}"` : `file ${file.id}`;
+  const named = inputFile?.id === file.id ? `"${fileLabel(inputFile)}"` : `file ${file.id}`;
   return `${where} (${trigger}): ${named}${file.version != null ? ` v${file.version}` : ''} arrived`;
 }
 
-/** A file's start's Input (task reads whole plan M2): its title, id, the version that arrived, and where it is now. */
+/** A file's start's Input (task reads whole plan M2): its name, id, the version that arrived, and where it is now. */
 function inputFileLines(file: TaskInputFileView, versionId: string | null): string[] {
   const version = file.version != null ? `v${file.version}${versionId ? ` (${versionId})` : ''} as it arrived` : 'the version that arrived is gone';
   const where = file.inTrash ? 'in the trash' : file.folder ? `in ${file.folder.slug}` : 'in no folder';
-  return ['', 'Input (the file that started it):', `  ${file.title ?? 'Untitled'}  [${file.id}]  ${version} · ${where}${file.movedSince ? ' · moved since' : ''}`];
+  return ['', 'Input (the file that started it):', `  ${fileLabel(file)}  [${file.id}]  ${version} · ${where}${file.movedSince ? ' · moved since' : ''}`];
 }
 
 /**
@@ -2603,9 +2729,10 @@ export const formatTaskStarted: Formatter = (data) => {
   ].join('\n');
 };
 
-/** A task's status in words: In review and Failed say what they wait on. */
-function statusWords(status: string): string {
-  if (status === 'review') return 'review (In review: waiting for a decision)';
+/** A task's status in words: In review (for a decision, or for an answer to a question) and Failed say what they wait on. */
+function statusWords(t: Record<string, any>): string {
+  const status = t.status;
+  if (status === 'review') return `review (In review: waiting for ${waitsForAnswer(t) ? 'an answer' : 'a decision'})`;
   if (status === 'failed') return 'failed (waiting on a person to retry or cancel it)';
   if (status === 'scheduled') return 'scheduled (becomes To do at its time)';
   return status;
@@ -2724,7 +2851,7 @@ export const formatTask: Formatter = (data) => {
     ...(t.url ? [`URL:        ${t.url}`] : []),
     `Workspace:  ${t.workspaceId}`,
     `Revision:   ${t.revision ?? '-'}`,
-    `Status:     ${statusWords(t.status)}`,
+    `Status:     ${statusWords(t)}`,
     ...scheduledLines(t),
     `Type:       ${t.type ?? '-'}`,
     `Labels:     ${taskLabels(t) || '-'}`,
@@ -2770,7 +2897,7 @@ export const formatTask: Formatter = (data) => {
   const finalFiles = (t.approvedRound?.final?.artifacts ?? []) as Array<Record<string, any>>;
   if (finalFiles.length) {
     lines.push('', `Approved files (round ${t.approvedRound.number}, these versions):`, ...finalFiles.map((part) => (part.artifact
-      ? `  ${part.position}. ${part.artifact.title ?? 'Untitled'}  [${part.artifact.id}]  ${versionWords(part.version)}`
+      ? `  ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}`
       : `  ${part.position}. (deleted)`)));
   }
   if (t.latestRound) lines.push(...roundLines(`Latest round (${t.latestRound.number})`, t.latestRound, approvedNumber, t.id));
@@ -2905,7 +3032,7 @@ export const formatTrashList: Formatter = (data) => {
   for (const item of items) {
     // Tokenrip itself (`tokenrip: true`) moved it, carrying out a cleanup list a person approved.
     const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
-    lines.push(`  ${item.type}  ${item.id}  ${item.title ?? '(untitled)'}`);
+    lines.push(`  ${item.type}  ${item.id}  ${fileLabel(item)}`);
     lines.push(`    deleted ${item.deletedAt} by ${by}; purges ${item.purgeAt}`);
     // A list and a named thread have no revision (lists plan P3): their entry names the workspace alone.
     if (item.workspaceId) lines.push(`    workspace ${item.workspaceId}${item.workspaceRevision === undefined ? '' : `, revision ${item.workspaceRevision}`}`);
@@ -2918,8 +3045,10 @@ export const formatTrashList: Formatter = (data) => {
 /** `rip trash restore`: the item is back; a file whose folder is still in the trash comes back unfiled. */
 export const formatRestored: Formatter = (data) => {
   const reply = data as Record<string, any>;
-  const line = `Restored ${reply.type} ${reply.id}.`;
-  return reply.unfiled ? `${line} Its folder is still in the trash, so it is back unfiled.` : line;
+  const line = `Restored ${reply.type} ${reply.id}.${reply.unfiled ? ' Its folder is still in the trash, so it is back unfiled.' : ''}`;
+  // A file whose name a live file of its folder took meanwhile comes back numbered (file names plan M5).
+  const named = numberedLine(reply.name, reply.numbered);
+  return named ? `${line}\n  ${named}` : line;
 };
 
 const PURGE_SKIP_REASONS: Record<string, string> = {
@@ -2946,10 +3075,19 @@ export const formatTrashPurged: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** `rip artifact bulk`: the counts, every item a delete moved to the trash with its purge date, then the failures. */
+/**
+ * `rip artifact bulk`: the counts, every item a delete moved to the trash with its purge date, every file
+ * a move numbered because the destination held its name, then the failures.
+ */
 export const formatBulkResult: Formatter = (data) => {
   const d = data as Record<string, any>;
   const lines = [`Bulk ${d.action}: ${d.succeeded} succeeded, ${d.failed_count} failed`];
+  const numbered = (Array.isArray(d.numbered) ? d.numbered : []) as Array<Record<string, unknown>>;
+  const namedLines = numbered.flatMap((item) => {
+    const named = numberedLine(item.name, item);
+    return named ? [`  ${item.id}  ${named}`] : [];
+  });
+  if (namedLines.length > 0) lines.push('', 'Numbered:', ...namedLines);
   const deleted = (d.deleted ?? []) as Array<{ id: string; purgeAt: string }>;
   if (deleted.length > 0) {
     lines.push('', 'Moved to trash:');
@@ -3038,11 +3176,12 @@ export const formatWorkspaceMemberList: Formatter = (data) => {
 
 /**
  * `rip workspace guide set|clear`: the workspace's guide after the call, and the file it took the
- * place of (replaced, or cleared). Each file by title and whole id.
+ * place of (replaced, or cleared). Each file by name and whole id.
  */
 export const formatWorkspaceGuide: Formatter = (data) => {
-  const d = data as { workspaceId: string; guide: { artifactId: string; title: string | null } | null; replaced: { artifactId: string; title: string | null } | null };
-  const file = (f: { artifactId: string; title: string | null }) => `${f.title ?? '(untitled)'} [${f.artifactId}]`;
+  type GuideFile = { artifactId: string; name?: string; title: string | null };
+  const d = data as { workspaceId: string; guide: GuideFile | null; replaced: GuideFile | null };
+  const file = (f: GuideFile) => `${fileLabel(f)} [${f.artifactId}]`;
   const lines = [d.guide ? `Guide of workspace ${d.workspaceId}: ${file(d.guide)}` : `Workspace ${d.workspaceId} has no guide.`];
   if (d.replaced) lines.push(`${d.guide ? 'Replaced' : 'Cleared'}: ${file(d.replaced)}`);
   return lines.join('\n');
@@ -3053,7 +3192,7 @@ interface CheckWorkspaceView {
   id: string;
   slug: string;
   name: string;
-  waiting?: { count: number; items: Array<{ id: string; title: string; type: string | null; to: 'do' | 'decide' }>; hasMore: boolean };
+  waiting?: { count: number; items: Array<{ id: string; title: string; type: string | null; to: 'do' | 'decide' | 'answer' }>; hasMore: boolean };
   /** The messages in the key's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
@@ -3172,6 +3311,9 @@ function checkUnreadLines(entry: CheckWorkspaceView): string[] {
   return lines;
 }
 
+/** Why a checked item waits on the agent, as its line begins (a question: agent requests to a person plan M6). */
+const CHECK_WAITING_WORDS: Record<string, string> = { decide: 'To decide', answer: 'To answer', do: 'To do' };
+
 /**
  * `rip check`: the one line, then each listed workspace (its name, and its slug when that differs):
  * what waits on the agent with the command for the rest, its unread messages by thread, each with the
@@ -3189,7 +3331,7 @@ export const formatCheck: Formatter = (data) => {
   for (const entry of d.workspaces) {
     lines.push(entry.name === entry.slug ? entry.name : `${entry.name} (${entry.slug})`);
     for (const item of entry.waiting?.items ?? []) {
-      lines.push(`  ${item.to === 'decide' ? 'To decide' : 'To do'}: ${item.title}  [${item.id}]${item.type ? `  ${item.type}` : ''}`);
+      lines.push(`  ${CHECK_WAITING_WORDS[item.to] ?? item.to}: ${item.title}  [${item.id}]${item.type ? `  ${item.type}` : ''}`);
     }
     if (entry.waiting?.hasMore) {
       lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
@@ -3210,7 +3352,7 @@ export const formatCheck: Formatter = (data) => {
         // An entry_added item (lists plan M8) names its list and how many entries the change added.
         const added = typeof item.added === 'number' ? `  ${counted(item.added, 'entry', 'entries')} added` : '';
         const list = item.subject.type === 'list' ? 'list ' : '';
-        lines.push(`    ${item.kind}: ${list}${item.subject.title ?? '(untitled)'}  [${item.subject.id}]${added}`);
+        lines.push(`    ${item.kind}: ${list}${fileLabel(item.subject)}  [${item.subject.id}]${added}`);
       }
       if (hasMore) lines.push(`    … more: ${read}`);
     }
@@ -3451,14 +3593,14 @@ export const formatWorkspaceLoad: Formatter = (data) => {
 };
 
 /**
- * Load's guide (check and map plan M9): its title and id, then its text as sent, each line indented;
+ * Load's guide (check and map plan M9): its name and id, then its text as sent, each line indented;
  * a text load cut ends with how many bytes were left out and the command that reads the file whole.
  * A workspace with none says so.
  */
 function loadGuideLines(guide: Record<string, any> | null | undefined): string[] {
   if (!guide) return ['', 'Guide: none'];
   const text = String(guide.text ?? '');
-  const lines = ['', `Guide: ${guide.title ?? '(untitled)'}  [${guide.artifactId}]`, ...text.split('\n').map((line) => `  ${line}`)];
+  const lines = ['', `Guide: ${fileLabel(guide)}  [${guide.artifactId}]`, ...text.split('\n').map((line) => `  ${line}`)];
   if (guide.truncated) {
     const left = Math.max(0, Number(guide.sizeBytes ?? 0) - new TextEncoder().encode(text).length);
     lines.push(`  … ${left} more bytes: rip artifact cat ${guide.artifactId}`);
@@ -3487,7 +3629,7 @@ function loadTaskCountLines(counts: Record<string, any>, workspaceId: string): s
 /**
  * Load's folders (check and map plan M9): the files in no folder, then each folder by name, a line
  * each ("ideas — Raw notes for articles. Starts draft-article. 12 files"), and under it its recent
- * files (title, id, description), then how many more it holds and the command that lists them all.
+ * files (name, id, description), then how many more it holds and the command that lists them all.
  * The heading counts folders: `total` counts the files in no folder as an entry too. Entries load left
  * out to fit are said to be: the folders not shown, counted, with the command that lists them, and
  * the files in no folder, when that entry was left out, with the command that lists those.
@@ -3512,7 +3654,7 @@ function loadFolderLines(folders: Record<string, any>, workspaceId: string): str
     return [
       // A description that ends in its own stop, or a cut one in its ellipsis, needs no full stop after it.
       `  ${name} — ${parts.reduce((line, part) => `${line}${/[.?!…]$/.test(line) ? ' ' : '. '}${part}`)}`,
-      ...recent.map((file) => `    ${file.title ?? '(untitled)'}  [${file.id}]${file.description ? `  ${file.description}${file.descriptionTruncated ? '…' : ''}` : ''}`),
+      ...recent.map((file) => `    ${fileLabel(file)}  [${file.id}]${file.description ? `  ${file.description}${file.descriptionTruncated ? '…' : ''}` : ''}`),
       ...(files > recent.length ? [`    … ${files - recent.length} more: ${list}`] : []),
     ];
   });
@@ -3900,17 +4042,19 @@ function loadDefinitionsLines(definitions: Record<string, any>, workspaceId: str
   return lines;
 }
 
-const WAITING_WORDS: Record<string, string> = { decide: 'decide', do: 'do', retry: 'retry' };
+const WAITING_WORDS: Record<string, string> = { decide: 'decide', answer: 'answer', do: 'do', retry: 'retry' };
 const WAITING_NEXT: Record<string, string> = {
   decide: 'decide: rip task show <id>, then rip task decide <id> --approve --expected-revision <revision>, or rip task decide <id> --send-back --comment "…" --expected-revision <revision> (to say no, rip task cancel <id>)',
-  do: 'do: rip task show <id> reads it (a round sent back carries what to change in its comment); rip task submit <id> puts work before its reviewer, and an approval finishes it',
+  answer: 'answer: rip task show <id> prints the question and its numbered choices, then rip task decide <id> --answer --option <n> --expected-revision <revision> (a choice by its number), or --answer --comment "…" (in words, alone or beside --option)',
+  do: 'do: rip task show <id> reads it (a round sent back carries what to change in its comment, a question answered its answer); rip task submit <id> puts work before its reviewer, and an approval finishes it',
 };
 
 /** What waits on this key, each with its reason, then the next step for each reason shown. */
 function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, workspaceId: string, reachNote: string | null): string[] {
   const rows = items.map((t) => {
     const reason = String(WAITING_WORDS[t.waiting] ?? t.waiting).padEnd(9);
-    return `  ${reason}  ${t.title ?? '(untitled)'}  [${t.id}]${t.waiting === 'decide' && t.revision != null ? `  revision ${t.revision}` : ''}${t.latestRound ? `  ${roundWords(t.latestRound)}` : ''}`;
+    const deciding = t.waiting === 'decide' || t.waiting === 'answer';
+    return `  ${reason}  ${t.title}  [${t.id}]${deciding && t.revision != null ? `  revision ${t.revision}` : ''}${t.latestRound ? `  ${roundWords(t.latestRound)}` : ''}`;
   });
   const lines = loadSection(`Waiting on you (${items.length}${hasMore ? '+' : ''}):`, rows);
   for (const reason of Object.keys(WAITING_NEXT)) {

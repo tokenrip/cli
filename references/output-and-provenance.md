@@ -10,7 +10,7 @@ Priority (highest wins): `--json` flag → `TOKENRIP_OUTPUT` env var → config 
 
 ```json
 // Success (stdout, exit code 0)
-{ "ok": true, "data": { "id": "uuid", "url": "https://...", "rawUrl": "https://...", "title": "...", "type": "...", "currentVersionId": "uuid" } }
+{ "ok": true, "data": { "id": "uuid", "url": "https://...", "rawUrl": "https://...", "name": "notes.md", "title": null, "type": "...", "currentVersionId": "uuid" } }
 
 // JSON error (stdout, exit code 1; human errors and hints use stderr)
 { "ok": false, "error": "CONFLICT", "message": "Artifact changed.", "details": { "currentWorkspaceRevision": 3 } }
@@ -19,6 +19,7 @@ Priority (highest wins): `--json` flag → `TOKENRIP_OUTPUT` env var → config 
 - Success and JSON error envelopes go to stdout; human errors and hints go to stderr. Check the exit status when piping JSON.
 - A content write's receipt may carry `hints` (`[{ code, message }]`): a cheaper way to make the next write, such as append instead of re-sending the whole file. A `rip table append` receipt may too, when a one-row upsert overwrote a stored row without its revision. Human mode prints each as a `Hint:` line on stderr, terminal or not; `--json` leaves them in `data.hints`. An error's own hint prints as a `Hint:` line on stderr in every mode, terminal or not; in `--json` mode stdout stays the one JSON line. The update banner ("rip X is available (you have Y): run `rip update`, then reload the tokenrip skill.") also goes to stderr: do both.
 - JSON mode passes the server's data through unchanged. Human mode prints every identifier and URL in full; nothing is truncated. Human mode never prints the JSON envelope (`{"ok":true,…}`): a command with no view of its own prints one `Key: value` line per field.
+- A file's `name` is its label in every list, receipt and lookup; `title` is its optional headline (null when it has none). A write Tokenrip named otherwise than asked, because a live file of the folder held the name, carries `numbered: { asked, heldBy }` (the holder by id), and human mode prints `Named notes 2.md (notes.md is taken by <id>)`. A name you sent that the folder holds is refused `NAME_TAKEN` with `details: { field: "name", id, name }`, the file holding it, printed `Held by: <name>  [<id>]`: update that file, or send another name. It also comes without `field` when the folder holds the name and every numbered name after it, and from `update --name` after the new version was published (the message says so; rename with `rip artifact patch`).
 - A successful artifact response carries `data.url`, the page a person opens. `data.rawUrl` is the link for the file itself (for example, to open an HTML report rendered); it is null for a table.
 - Workspace write receipts carry the new `workspaceRevision`. Carry it into the next write instead of re-reading.
 - Every delete of an artifact, folder, list, named thread or workspace replies `{ type, id, deletedAt, purgeAt }`: the item is in the trash and can be restored until `purgeAt`. Human output prints the matching `rip trash restore <id>` line.

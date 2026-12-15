@@ -19,6 +19,7 @@ import { addHomeFields, addWorkspaceFields, artifactCreatedPayload } from './pub
 export async function tableCreate(
   title: string | undefined,
   options: {
+    name?: string;
     schema?: string;
     schemaFile?: string;
     fromCsv?: string;
@@ -63,14 +64,15 @@ export async function tableCreate(
     schema = parseJsonOption(fs.readFileSync(schemaPath, 'utf-8'), options.schemaFile);
   }
 
-  const body: Record<string, unknown> = { type: 'table' };
+  // Without --name the server works the name out from the title (file names design § 5.3).
+  const body: Record<string, unknown> = { type: 'table', ...(options.name ? { name: options.name } : {}) };
   if (options.fromCsv !== undefined) {
     const csvPath = path.resolve(options.fromCsv);
     if (!fs.existsSync(csvPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${csvPath}`);
     const content = fs.readFileSync(csvPath, 'utf-8');
     const csvTitle = title || path.basename(csvPath, path.extname(csvPath));
     if (options.dryRun) {
-      outputSuccess({ dryRun: true, action: 'would create table from csv', title: csvTitle, rows: content.split('\n').length }, formatArtifactCreated);
+      outputSuccess({ dryRun: true, action: 'would create table from csv', name: options.name, title: csvTitle, rows: content.split('\n').length }, formatArtifactCreated);
       return;
     }
     // A table with CSV content imports its rows (the server's one selector for CSV import).
@@ -81,7 +83,7 @@ export async function tableCreate(
   } else {
     const schemaTitle = title || 'Untitled Table';
     if (options.dryRun) {
-      outputSuccess({ dryRun: true, action: 'would create table', title: schemaTitle, schema }, formatArtifactCreated);
+      outputSuccess({ dryRun: true, action: 'would create table', name: options.name, title: schemaTitle, schema }, formatArtifactCreated);
       return;
     }
     body.title = schemaTitle;

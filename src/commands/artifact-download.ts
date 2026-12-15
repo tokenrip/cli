@@ -6,12 +6,52 @@ import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatArtifactDownloaded } from '../formatters.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
+import { downloadFileName, numberedFileName } from '../file-name.js';
 
 function csvEscape(str: string): string {
   if (str.includes(',') || str.includes('"') || str.includes('\n')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
+}
+
+/** The most numbered names a download tries before it asks for `--output` (`report 2.md` … `report 1000.md`). */
+const DOWNLOAD_NUMBERS_MAX = 1000;
+
+/**
+ * `base` in the current directory. `downloadFileName` gives one base name; this holds it there, so a
+ * name or title (author text) can never write elsewhere. `--output` is the caller's own path.
+ */
+function savedHere(base: string): string {
+  const dir = process.cwd();
+  const outPath = path.resolve(dir, base);
+  if (path.dirname(outPath) !== dir || path.basename(outPath) !== base) {
+    throw new CliError('INVALID_ARGUMENT', `Cannot save under "${base}" in the current directory; give a path with --output.`);
+  }
+  return outPath;
+}
+
+/**
+ * Write `data` under the default name (`base`, chosen by the file's author) in the current directory,
+ * never over a file there: each try creates the file or fails (`wx`), so a file that appears meanwhile
+ * is kept too. A name in use is numbered as Tokenrip numbers names (`report 2.md`, `report 3.md`, …),
+ * up to `DOWNLOAD_NUMBERS_MAX`. Returns the path written. `--output` (the caller's own path) is not
+ * written through this.
+ */
+function writeNew(base: string, data: string | Buffer): string {
+  for (let n = 1; n <= DOWNLOAD_NUMBERS_MAX; n += 1) {
+    const outPath = savedHere(n === 1 ? base : numberedFileName(base, n));
+    try {
+      fs.writeFileSync(outPath, data, { flag: 'wx' });
+      return outPath;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
+  throw new CliError(
+    'FILE_EXISTS',
+    `"${base}" and every numbered name up to "${numberedFileName(base, DOWNLOAD_NUMBERS_MAX)}" already exist in the current directory; nothing was written. Give the path to save to with --output.`,
+  );
 }
 
 export async function artifactDownload(
@@ -34,9 +74,14 @@ export async function artifactDownload(
     const header = response.headers['content-type'];
     const contentType = typeof header === 'string' && header ? header : 'application/octet-stream';
     const ext = mime.extension(contentType) || 'bin';
-    const outPath = path.resolve(options.output || `${uuid}.${ext}`);
-
-    fs.writeFileSync(outPath, Buffer.from(response.data));
+    const body = Buffer.from(response.data);
+    let outPath: string;
+    if (options.output) {
+      outPath = path.resolve(options.output);
+      fs.writeFileSync(outPath, body);
+    } else {
+      outPath = writeNew(downloadFileName({ ...artifact, id: uuid }, ext), body);
+    }
 
     outputSuccess(
       { file: outPath, sizeBytes: response.data.byteLength, mimeType: contentType },
@@ -81,9 +126,13 @@ export async function artifactDownload(
     ext = 'csv';
   }
 
-  const filename = artifact.title || uuid;
-  const outPath = path.resolve(options.output || `${filename}.${ext}`);
-  fs.writeFileSync(outPath, content, 'utf-8');
+  let outPath: string;
+  if (options.output) {
+    outPath = path.resolve(options.output);
+    fs.writeFileSync(outPath, content, 'utf-8');
+  } else {
+    outPath = writeNew(downloadFileName({ ...artifact, id: uuid }, ext), content);
+  }
 
   outputSuccess(
     { file: outPath, sizeBytes: Buffer.byteLength(content, 'utf-8'), mimeType },

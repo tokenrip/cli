@@ -5,6 +5,7 @@ import { assertWorkspaceCreationScope, historyField, parseNonNegativeInteger } f
 import { CliError } from '../errors.js';
 import { resolveTeam } from '../teams.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
+import { namedFields } from './publish.js';
 
 /**
  * Where a folder slug lives: `--team` (a local alias or a slug) or `--workspace-id`; neither means a
@@ -131,5 +132,6 @@ export async function artifactMove(identifier: string, options: { folder?: strin
     ...optionalRevision(options.expectedWorkspaceRevision),
   };
   const { data } = await client.patch(`/v0/artifacts/${id}`, body);
-  outputSuccess(options.unfiled ? { id: data.data.id ?? id, folder_id: null } : data.data);
+  // An unfiled file keeps its name, and says so when Tokenrip numbered it (file names plan M5).
+  outputSuccess(options.unfiled ? { id: data.data.id ?? id, folder_id: null, ...namedFields(data.data), ...(data.data.hints ? { hints: data.data.hints } : {}) } : data.data);
 }

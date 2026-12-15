@@ -1,3 +1,5 @@
+import { isFileName } from './file-name.js';
+
 export interface ValidationDetail {
   path?: Array<string | number>;
   message?: string;
@@ -19,6 +21,13 @@ export interface DomainErrorDetails {
   reason?: string;
   /** `INVALID_FIELD` on `scheduledFor` with `reason: 'past'`: the server's clock, which the time was not after. */
   now?: string;
+  /**
+   * `INVALID_FIELD` for a decision the open round does not take (agent requests to a person plan M6): what the
+   * round asks of its reviewer, `approval` (approve or send back a draft) or `answer` (a question).
+   */
+  asks?: TaskRoundKind;
+  /** The same refusal naming `option`: the question's choices in order, each with its 1-based position ([] when it offers none). */
+  options?: TaskRoundOptionDetails[];
   /** `CONFLICT` `not_current`: the draft file's id. */
   artifact?: string;
   /** `CONFLICT` `not_current`: that file's current version. A malformed one is dropped whole. */
@@ -155,6 +164,8 @@ export interface DomainErrorDetails {
   threads?: string[];
   /** `THREAD_NOT_NAMED`: the thread named is the workspace thread, or a task's (with `taskId`). */
   belongsTo?: 'workspace' | 'task';
+  /** `NAME_TAKEN`: the name of the file holding it (its id is `id`; file names plan M5). */
+  name?: string;
 }
 /** An entry that is not open, as `ENTRIES_NOT_OPEN` names it (the server's `entryRemoval` with the entry's id). */
 export interface EntryRemovalDetails {
@@ -208,13 +219,16 @@ export interface TaskPrincipalDetails {
   /** Only as the server sends it, true: Tokenrip itself (file assessments and cleanup plan M2). */
   tokenrip?: true;
 }
-/** The server's `TASK_MOVES` (apps/backend/src/db/models/task-vocabulary.ts), in its order. */
-export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'decide', 'report'] as const;
+/**
+ * The server's `TASK_MOVES` (apps/backend/src/db/models/task-vocabulary.ts), in its order. This and the
+ * other task sets copied below are held equal to the server's by `tests/unit/task-vocabulary-parity.test.ts`.
+ */
+export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'ask', 'decide', 'report'] as const;
 export type TaskMove = (typeof TASK_MOVES)[number];
 /** The server's `TASK_WAITS_ON_WHO`, `TASK_WAITS_ON_TO` and `TASK_MOVE_REFUSALS` (the same file). */
-const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone', 'schedule'] as const;
-const TASK_WAITS_ON_TO = ['do', 'decide', 'finish', 'retry', 'arrive'] as const;
-const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
+export const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone', 'schedule'] as const;
+export const TASK_WAITS_ON_TO = ['do', 'decide', 'answer', 'finish', 'retry', 'arrive'] as const;
+export const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
   'WORKSPACE_FORBIDDEN', 'LINK_SESSION_FORBIDDEN', 'TASK_IN_REVIEW', 'TASK_TAKEN', 'TASK_NOT_STARTED', 'TASK_ALREADY_DONE',
   'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED',
 ]);
@@ -247,10 +261,23 @@ export interface TaskAnswerDetails {
   reviewer?: TaskPrincipalDetails | null;
 }
 /** The server's `TASK_ROUND_VERDICTS` (apps/backend/src/db/models/task-vocabulary.ts). */
-export const TASK_ROUND_VERDICTS = ['approved', 'sent_back', 'cancelled', 'withdrawn', 'replaced'] as const;
+export const TASK_ROUND_VERDICTS = ['approved', 'sent_back', 'cancelled', 'withdrawn', 'replaced', 'answered'] as const;
 export type TaskRoundVerdict = (typeof TASK_ROUND_VERDICTS)[number];
+/** The server's `TASK_ROUND_KINDS`: what a round asks of its reviewer. */
+export const TASK_ROUND_KINDS = ['approval', 'answer'] as const;
+export type TaskRoundKind = (typeof TASK_ROUND_KINDS)[number];
+/** One choice of a question, as the server's `RoundOptionView`: its 1-based place in the asker's order, and its label. */
+export interface TaskRoundOptionDetails {
+  position: number;
+  label: string;
+}
+/** The server's `TASK_ROUND_OPTIONS_MAX` and `TASK_ROUND_OPTION_MAX`: the most choices a question offers, and a label's most characters. */
+export const TASK_ROUND_OPTIONS_MAX = 6;
+export const TASK_ROUND_OPTION_MAX = 80;
+/** The server's `TASK_ROUND_MISMATCHES` (apps/backend/src/db/models/task-vocabulary.ts): a decision the open round does not take. */
+export const ROUND_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['round_asks_answer', 'round_asks_approval', 'no_options', 'option_not_listed']);
 /** The server's `TASK_ROUNDS_MAX`: the most rounds a task holds. */
-const TASK_ROUNDS_MAX = 50;
+export const TASK_ROUNDS_MAX = 50;
 /** A task's latest round as the server's summary carries it (task rounds plan M5): its number and verdict (null: open). */
 export interface TaskRoundDetails {
   number: number;
@@ -389,12 +416,36 @@ function inputRefusalDetails(code: string, body: Record<string, unknown>): Domai
   // A row larger than one row holds: its 1-based place among the data rows.
   if (code === 'INVALID_CSV' && body.reason === 'row_too_large' && count(body.row) && body.row > 0) details.row = body.row;
   if (code === 'INVALID_FIELD' && body.reason === 'tokenrip') details.reason = 'tokenrip';
+  // A decision the open round does not take (agent requests to a person plan M6): its reason, what the round
+  // asks, and on an option's refusal the question's choices, each checked; malformed choices go whole.
+  if (code === 'INVALID_FIELD' && ROUND_REFUSAL_REASONS.has(body.reason)) {
+    details.reason = body.reason as string;
+    if ((TASK_ROUND_KINDS as readonly unknown[]).includes(body.asks)) details.asks = body.asks as TaskRoundKind;
+    const options = roundOptionDetails(body.options);
+    if (options) details.options = options;
+  }
   // A task's time refused (task scheduling plan M8): its reason, and with past the server's now.
   if (code === 'INVALID_FIELD' && SCHEDULE_REFUSAL_REASONS.has(body.reason)) {
     details.reason = body.reason as string;
     if (body.reason === 'past' && typeof body.now === 'string' && ISO_DATE.test(body.now)) details.now = body.now;
   }
   return details;
+}
+
+/**
+ * A question's choices on a round refusal: an array of at most six, each `{ position, label }` in order
+ * from 1 with a label of one to 80 characters. Anything else is undefined, and the whole field is dropped.
+ */
+function roundOptionDetails(value: unknown): TaskRoundOptionDetails[] | undefined {
+  if (!Array.isArray(value) || value.length > TASK_ROUND_OPTIONS_MAX) return undefined;
+  const options: TaskRoundOptionDetails[] = [];
+  for (const [index, option] of value.entries()) {
+    if (!option || typeof option !== 'object' || Array.isArray(option)) return undefined;
+    const { position, label } = option as Record<string, unknown>;
+    if (position !== index + 1 || typeof label !== 'string' || !label || !withinCharacters(label, TASK_ROUND_OPTION_MAX)) return undefined;
+    options.push({ position, label });
+  }
+  return options;
 }
 
 /** The server owns refusal codes; only curated correction metadata is copied. */
@@ -531,6 +582,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     // A list in the trash holds the name: both or neither.
     if (body.inTrash === true && typeof body.purgeAt === 'string' && ISO_DATE.test(body.purgeAt)) Object.assign(details, { inTrash: true, purgeAt: body.purgeAt });
   } else if (THREAD_REFUSAL_CODES.has(code)) Object.assign(details, threadRefusalDetails(code, body));
+  else if (code === 'NAME_TAKEN') Object.assign(details, nameTakenDetails(body));
   else if (code === 'TRIGGER_EXISTS') {
     const held = body.trigger as Record<string, unknown> | undefined;
     if (held && typeof held === 'object' && typeof held.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(held.id) && typeof held.on === 'boolean') {
@@ -577,6 +629,20 @@ function threadRefusalDetails(code: string, body: Record<string, unknown>): Doma
   if (body.belongsTo === 'workspace') return { belongsTo: 'workspace' };
   if (body.belongsTo !== 'task') return {};
   return typeof body.taskId === 'string' && ANY_UUID.test(body.taskId) ? { belongsTo: 'task', taskId: body.taskId } : { belongsTo: 'task' };
+}
+
+/**
+ * `NAME_TAKEN`'s holder, as the server's `nameTaken` sends it (file names plan M5): the live file holding
+ * the name, by its id and its name, each dropped alone when malformed (an id; a name the server could
+ * store, by every rule its `nameProblem` holds: no control, bidi control or line break, at most 64
+ * code points), as the server's MCP projection (`nameTakenDetails`) drops it.
+ */
+function nameTakenDetails(body: Record<string, unknown>): DomainErrorDetails {
+  const { id, name } = body;
+  return {
+    ...(typeof id === 'string' && ANY_UUID.test(id) ? { id } : {}),
+    ...(typeof name === 'string' && isFileName(name) ? { name } : {}),
+  };
 }
 
 /** The server's `LIST_ENTRIES_PER_CALL` (apps/backend/src/db/models/list-vocabulary.ts): the most entries one call names. */

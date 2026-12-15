@@ -8,6 +8,7 @@ import { formatArtifactCreated } from '../formatters.js';
 import { parseJsonObjectOption } from '../json.js';
 import { getFrontendUrl } from '../config.js';
 import { resolveTeam, resolveTeams } from '../teams.js';
+import { defaultFileName } from '../file-name.js';
 
 const VALID_TYPES = ['markdown', 'html', 'chart', 'code', 'text', 'json', 'table', 'csv'] as const;
 type ContentType = (typeof VALID_TYPES)[number];
@@ -35,16 +36,25 @@ export function describedFields(data: { description?: string | null; description
   return data.description === undefined ? {} : { description: data.description, descriptionCut: data.descriptionCut ?? false };
 }
 
+/** A receipt's name as the server sent it, and `numbered` when Tokenrip numbered it; nothing from an older server. */
+export function namedFields(data: { name?: string | null; numbered?: unknown }): Record<string, unknown> {
+  return {
+    ...(data.name === undefined ? {} : { name: data.name }),
+    ...(data.numbered === undefined ? {} : { numbered: data.numbered }),
+  };
+}
+
 /**
  * Standard create-response payload: the artifact's one `id` (agent call friction design G0: the CLI
  * reads and prints `id`) and the `alias` the caller set, so scripts don't print `None` looking for a
  * field publish never returned (Moa debrief §3.6). `aliasFallback` is the `--alias` we sent, used
- * when the backend response doesn't echo it. The server's write hints (`add-description` on a
+ * when the backend response doesn't echo it. Its `name`, and `numbered` when Tokenrip numbered the name
+ * because the folder held it (file names plan M5). The server's write hints (`add-description` on a
  * workspace file created with no description) ride along, so `outputSuccess` prints them.
  */
 export function artifactCreatedPayload(
   data: {
-    id: string; url?: string; title?: string; type?: string; currentVersionId?: string; alias?: string; rawUrl?: string | null; publicUrl?: string;
+    id: string; url?: string; name?: string | null; numbered?: unknown; title?: string | null; type?: string; currentVersionId?: string; alias?: string; rawUrl?: string | null; publicUrl?: string;
     workspaceId?: string; workspaceRevision?: number; description?: string | null; descriptionCut?: boolean; hints?: unknown[];
   },
   url: string,
@@ -56,6 +66,7 @@ export function artifactCreatedPayload(
     ...(alias ? { alias } : {}),
     url,
     rawUrl: data.rawUrl ?? null,
+    ...namedFields(data),
     title: data.title,
     ...describedFields(data),
     type: data.type,
@@ -70,6 +81,7 @@ export async function publish(
   filePath: string | undefined,
   options: {
     type: string;
+    name?: string;
     title?: string;
     description?: string;
     content?: string;
@@ -130,6 +142,7 @@ export async function publish(
         {
           dryRun: true,
           action: 'would publish inline',
+          name: options.name,
           title: options.title,
           type: options.type,
           size: options.content!.length,
@@ -144,6 +157,7 @@ export async function publish(
       type: options.type,
       content: options.content,
     };
+    if (options.name) body.name = options.name;
     if (options.title) body.title = options.title;
     // An empty description is not sent: it would store nothing.
     if (options.description) body.description = options.description;
@@ -170,10 +184,10 @@ export async function publish(
   // with --from-csv, else the schema file (unless --schema names the columns inline).
   if (options.type === 'table') {
     const { tableCreate } = await import('./table.js');
-    const { description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun } = options;
+    const { name, description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun } = options;
     const schema = options.schema || undefined;
     await tableCreate(options.title, {
-      description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun,
+      name, description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun,
       ...(options.fromCsv ? { fromCsv: filePath!, schema } : schema ? { schema } : { schemaFile: filePath! }),
     });
     return;
@@ -184,11 +198,14 @@ export async function publish(
     throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
   }
 
-  const title = options.title || path.basename(absPath);
+  // The file's own name, cleaned as the server cleans one, is its name in lists and lookups, unless
+  // --name gives another; the title is only the headline --title sets (file names design § 5.4). When
+  // nothing of the base name survives the cleanup, no name is sent (JSON drops undefined).
+  const name = options.name || defaultFileName(absPath);
   const size = fs.statSync(absPath).size;
 
   if (options.dryRun) {
-    outputSuccess({ dryRun: true, action: 'would publish', file: absPath, title, type: options.type, size }, formatArtifactCreated);
+    outputSuccess({ dryRun: true, action: 'would publish', file: absPath, name, title: options.title, type: options.type, size }, formatArtifactCreated);
     return;
   }
 
@@ -198,8 +215,9 @@ export async function publish(
   const body: Record<string, unknown> = {
     type: options.type,
     content,
-    title,
+    name,
   };
+  if (options.title) body.title = options.title;
   if (options.description) body.description = options.description;
   if (options.alias) body.alias = options.alias;
   if (options.parent) body.parentArtifactId = options.parent;
