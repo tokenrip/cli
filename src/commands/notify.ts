@@ -128,7 +128,7 @@ export async function notifyEndpointTest(): Promise<void> {
   outputSuccess(data.data, formatEndpointTest);
 }
 
-/** `rip notify endpoint remove` — the mailbox takes over, else nothing wakes the agent (`POST /v0/notifications/endpoint/remove`). */
+/** `rip notify endpoint remove` — the next channel in use (the Tokenrip app on a Mac, else the mailbox) takes over, else nothing wakes the agent (`POST /v0/notifications/endpoint/remove`). */
 export async function notifyEndpointRemove(): Promise<void> {
   const { client } = requireAuthClient();
   const { data } = await client.post('/v0/notifications/endpoint/remove', {});

@@ -795,15 +795,17 @@ interface NoticeSettingsView {
 
 /**
  * The server's `reach` (reactor and delivery design § 5.8; wake and follows plan M4; delivery is
- * success design § 5.11): the channel in use (`endpoint`, `mailbox`, `paused`: a channel it has is
- * paused and none is in use, `none`: nothing wakes it), when the account's operator was emailed about
- * it (`toldAt`, only while `paused` or `none`), the endpoint (its host and its headers' names only:
- * never the address or a header's value; its run of failed wakes), the mailbox (no count: a mailbox
- * counts no failed wakes) and one sentence for the agent. Read defensively: the CLI can be newer than
- * the server it talks to.
+ * success design § 5.11; local agents plan M6): the channel in use, in the order the server tries them
+ * (`endpoint`, `app`: the Tokenrip app on the account's operator's Mac starts the agent, `mailbox`, then `paused`: a
+ * channel it has is paused and none is in use, `none`: nothing wakes it), when the account's operator
+ * was emailed about it (`toldAt`, only while `paused` or `none`), the endpoint (its host and its
+ * headers' names only: never the address or a header's value; its run of failed wakes), the Mac
+ * channel (the Mac's name, the program, the start rule, when the Mac was last seen), the mailbox (no
+ * count: a mailbox counts no failed wakes) and one sentence for the agent. Read defensively: the CLI can
+ * be newer or older than the server it talks to.
  */
 interface NoticeReach {
-  channel?: 'endpoint' | 'mailbox' | 'paused' | 'none';
+  channel?: 'endpoint' | 'app' | 'mailbox' | 'paused' | 'none';
   /** When the account's operator was last emailed that Tokenrip cannot wake the agent; null: not. Absent on a channel in use. */
   toldAt?: string | null;
   endpoint?: {
@@ -811,6 +813,16 @@ interface NoticeReach {
     pauseReason?: string | null;
     lastWake?: ReachLastWake | null; heldUntil?: string | null;
     setBy?: 'agent' | 'person'; setAt?: string;
+  };
+  /**
+   * The Mac channel (local agents plan M6), only while one is registered: the program the Tokenrip app
+   * there starts (`claude_code`, `codex`, `antigravity`), its state and why it paused (`signed_out`,
+   * `not_installed`, `cannot_start`), whether it asks its person first (`asks_first`, `by_itself`), the
+   * Mac's own name and when the app there last asked for its wakes. Only the agent and its person read it.
+   */
+  app?: {
+    harness?: string; state?: 'active' | 'paused'; pausedAt?: string | null; pauseReason?: string | null;
+    startRule?: string; deviceName?: string; lastSeenAt?: string; lastWake?: ReachLastWake | null; setAt?: string;
   };
   /** The mailbox as a wake channel (wake and follows plan M3): only while an address is set. */
   mailbox?: {
@@ -858,8 +870,13 @@ function endpointHostAndHeader(endpoint: NonNullable<NoticeReach['endpoint']>): 
  * The endpoint rung: facts only (host, header names, state, hold, last wake, who set it); the server's
  * note words the reason. A paused endpoint resumes when a test is delivered (or it is set again).
  */
-function endpointRung(endpoint: NoticeReach['endpoint']): string {
-  if (!endpoint) return 'none (to be called, register one: rip notify endpoint set <address> --header-env <VAR>)';
+function endpointRung(endpoint: NoticeReach['endpoint'], appInUse = false): string {
+  // While the Tokenrip app on the Mac starts the agent, an endpoint registered now would come first and take its wakes.
+  if (!endpoint) {
+    return appInUse
+      ? 'none (one registered now would be called instead of the Tokenrip app: rip notify endpoint set <address> --header-env <VAR>)'
+      : 'none (to be called, register one: rip notify endpoint set <address> --header-env <VAR>)';
+  }
   const parts = [endpointHostAndHeader(endpoint)];
   if (endpoint.state === 'paused') {
     const failed = endpoint.failedWakes ?? 0;
@@ -873,13 +890,54 @@ function endpointRung(endpoint: NoticeReach['endpoint']): string {
   return `${parts.join(' · ')}${endpoint.state === 'paused' ? ' (a delivered test resumes it: rip notify endpoint test)' : ''}`;
 }
 
-/** The channel line: the channel in use; for `paused`, each paused channel since when and why; for `none`, that nothing wakes it. */
+/** The program the Tokenrip app on the Mac starts, by its own name (the server's `APP_HARNESS_NAMES`); one this CLI does not know prints as sent. */
+const APP_HARNESS_WORDS: Readonly<Record<string, string>> = { claude_code: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+/** Whether the app asks the agent's person before it starts the agent; a rule this CLI does not know prints as sent. */
+const APP_START_RULE_WORDS: Readonly<Record<string, string>> = { asks_first: 'asks first', by_itself: 'starts by itself' };
+
+/** Why the app paused the Mac channel, as the server's note says it; a reason this CLI does not know prints as sent. */
+const APP_PAUSE_WORDS: Readonly<Record<string, (harness: string) => string>> = {
+  signed_out: (harness) => `${harness} is signed out on that Mac`,
+  not_installed: (harness) => `${harness} is no longer installed on that Mac`,
+  cannot_start: (harness) => `three runs of ${harness} in a row could not start or ended in an error`,
+};
+
+const wordFor = (table: Readonly<Record<string, string>>, value: string | undefined) =>
+  value && Object.hasOwn(table, value) ? table[value] : value ?? '?';
+
+function appPauseWords(app: NonNullable<NoticeReach['app']>): string {
+  const reason = app.pauseReason;
+  if (!reason) return '';
+  return Object.hasOwn(APP_PAUSE_WORDS, reason) ? APP_PAUSE_WORDS[reason](wordFor(APP_HARNESS_WORDS, app.harness)) : reason;
+}
+
+/**
+ * The Mac rung: the Mac's name, the program, the start rule and when the Mac was last seen, then its
+ * state (paused: since when and why, in words), and its last wake. Facts only: the server's note says
+ * what resumes it, which the person does on that Mac, not the agent.
+ */
+function appRung(app: NonNullable<NoticeReach['app']>): string {
+  const head = `the Tokenrip app on ${app.deviceName ?? '?'}, ${wordFor(APP_HARNESS_WORDS, app.harness)}, ${wordFor(APP_START_RULE_WORDS, app.startRule)}${app.lastSeenAt ? `, Mac last seen ${app.lastSeenAt}` : ''}`;
+  const parts = [head];
+  if (app.state === 'paused') {
+    const because = appPauseWords(app);
+    parts.push(`paused${app.pausedAt ? ` ${app.pausedAt}` : ''}${because ? ` because ${because}` : ''}`);
+  } else {
+    parts.push(app.state ?? 'active');
+  }
+  parts.push(app.lastWake?.result ? lastWakeWords(app.lastWake) : 'no wake yet');
+  return parts.join(' · ');
+}
+
+/** The channel line: the channel in use; for `paused`, each paused channel since when and why, in the server's order; for `none`, that nothing wakes it. */
 function channelLine(reach: NoticeReach): string {
   if (reach.channel === 'paused') {
-    const paused = (['endpoint', 'mailbox'] as const).flatMap((name) => {
+    const paused = (['endpoint', 'app', 'mailbox'] as const).flatMap((name) => {
       const channel = reach[name];
       if (channel?.state !== 'paused') return [];
-      return [`${name}${channel.pausedAt ? ` since ${channel.pausedAt}` : ''}${channel.pauseReason ? `, ${channel.pauseReason}` : ''}`];
+      const why = name === 'app' ? appPauseWords(reach.app!) : channel.pauseReason;
+      return [`${name}${channel.pausedAt ? ` since ${channel.pausedAt}` : ''}${why ? `, ${why}` : ''}`];
     });
     return `paused${paused.length ? ` (${paused.join('; ')})` : ''}`;
   }
@@ -888,16 +946,19 @@ function channelLine(reach: NoticeReach): string {
 }
 
 /**
- * How the agent is woken: its endpoint and mailbox, the one in use marked; the channel line; the
- * switch; when the account's operator was emailed (only while `toldAt` is sent); then the server's note.
+ * How the agent is woken: its endpoint, its Mac channel (only while it has one: an agent cannot set it,
+ * the Tokenrip app on the account's operator's Mac does) and its mailbox, in the order the server tries them, the
+ * one in use marked; the channel line; the switch; when the account's operator was emailed (only while
+ * `toldAt` is sent); then the server's note.
  */
 function reachLadderLines(reach: NoticeReach, agent: NoticeSettingsView['agent']): string[] {
-  const rung = (channel: 'endpoint' | 'mailbox', text: string) =>
+  const rung = (channel: 'endpoint' | 'app' | 'mailbox', text: string) =>
     `  ${reach.channel === channel ? '>' : ' '} ${channel.padEnd(10)}${text}`;
   const lines = [
     LADDER_HEADING,
-    rung('endpoint', endpointRung(reach.endpoint)),
-    rung('mailbox', agent ? mailboxRung(agent, reach.mailbox) : 'unknown'),
+    rung('endpoint', endpointRung(reach.endpoint, reach.channel === 'app')),
+    ...(reach.app ? [rung('app', appRung(reach.app))] : []),
+    rung('mailbox', agent ? mailboxRung(agent, reach.mailbox, reach.channel === 'app') : 'unknown'),
     `  channel:     ${channelLine(reach)}`,
   ];
   if (agent) {
@@ -916,8 +977,9 @@ function reachLadderLines(reach: NoticeReach, agent: NoticeSettingsView['agent']
  * wake as the endpoint rung shows it, and the sender and subject its wake mail carries, which a host's
  * filter matches.
  */
-function mailboxRung(agent: NonNullable<NoticeSettingsView['agent']>, mailbox: NoticeReach['mailbox']): string {
-  const line = noticeMailboxLine(agent);
+function mailboxRung(agent: NonNullable<NoticeSettingsView['agent']>, mailbox: NoticeReach['mailbox'], appInUse = false): string {
+  // While the Tokenrip app on the Mac starts the agent, a mailbox set now only backs it.
+  const line = agent.mailbox === null && appInUse ? 'none (one set now is used only if the app stops: rip notify mailbox <address>)' : noticeMailboxLine(agent);
   if (!mailbox || !agent.confirmed) return line;
   const parts = [line];
   parts.push(mailbox.state === 'paused'
@@ -939,8 +1001,9 @@ function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): str
 /**
  * Under an agent's overrides: when its own settings do nothing yet. Without `reach` (a server from before
  * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent woken by
- * its endpoint or mailbox is told itself, every type (wake and follows plan M4); one `paused` or `none`
- * is not, and its work waits until it checks.
+ * its endpoint, started by the Tokenrip app on the account's operator's Mac, or woken by its mailbox is told itself,
+ * every type (wake and follows plan M4; local agents plan M6); one `paused` or `none` is not, and its
+ * work waits until it checks.
  */
 function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach: NoticeReach | undefined, overrides: NoticeSettingsView['overrides']): string | null {
   const on = overrides.filter((o) => o.delivery !== 'off');
@@ -949,8 +1012,8 @@ function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach:
       ? "These take effect only once this agent confirms a mailbox (rip notify mailbox <address>). Until then, work waiting on it goes to the account's operator, by their addressed setting, which --for-person changes."
       : null;
   }
-  if (reach.channel === 'mailbox' || reach.channel === 'endpoint' || !on.length) return null;
-  return 'These take effect only while this agent has an endpoint or a confirmed mailbox in use (rip notify endpoint set, rip notify mailbox <address>). Until then, work waiting on it waits until it checks.';
+  if (reach.channel === 'mailbox' || reach.channel === 'app' || reach.channel === 'endpoint' || !on.length) return null;
+  return "These take effect only while this agent has an endpoint, the Tokenrip app on the account's operator's Mac or a confirmed mailbox in use (rip notify endpoint set, rip notify mailbox <address>). Until then, work waiting on it waits until it checks.";
 }
 
 /** `rip notify`, `rip notify set`, `rip notify digest` — whose settings, the digest, the defaults and what differs. */
@@ -2213,6 +2276,7 @@ export function formatThreadList(workspace: string): Formatter {
 /** How a followed thread's messages reach this agent (the follow's `reachedBy`), after "and". */
 const FOLLOW_REACH_WORDS: Record<string, string> = {
   endpoint: 'it is woken by a call to its endpoint',
+  app: "it is started by the Tokenrip app on its account's operator's Mac",
   mailbox: 'it is woken by a mail to its mailbox',
   paused: 'its wake channel is paused, so it finds them at its next check',
   none: 'nothing wakes it, so it finds them at its next check',
@@ -3580,13 +3644,13 @@ export const formatWorkspaceLoad: Formatter = (data) => {
     if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
   }
   if (value.agents) {
-    // Each agent also carries `reachedBy`, how it is woken now (endpoint, mailbox, paused or none), and
-    // `mention`, the word that names it in a message (named threads and mentions plan M5; null when its
-    // name gives none); neither from an older server.
+    // Each agent also carries `reachedBy`, how it is woken now (endpoint, app, mailbox, paused or none;
+    // `app` glossed, local agents plan M6), and `mention`, the word that names it in a message (named
+    // threads and mentions plan M5; null when its name gives none); neither from an older server.
     const agentItems: Array<TaskPrincipalView & { reachedBy?: string; mention?: string | null }> = Array.isArray(value.agents.items) ? value.agents.items : [];
     lines.push(...loadSection(
       `Agents (${agentItems.length}${value.agents.hasMore ? '+' : ''}):`,
-      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.mention ? `  mention: @${agent.mention}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}` : ''}`),
+      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.mention ? `  mention: @${agent.mention}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}${agent.reachedBy === 'app' ? " (started by the Tokenrip app on its account's operator's Mac)" : ''}` : ''}`),
     ));
   }
   return lines.join('\n');

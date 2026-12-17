@@ -1152,18 +1152,21 @@ EXAMPLES:
   The account's operator's own verified address is confirmed at once, with
   no code. Any other gets a code that lasts 30 minutes and five tries; the
   account's operator can also enter it on the dashboard's Agents page.
-  While no endpoint is called, something new for this agent sends a wake
-  mail from the address and with the subject that rip notify shows (the
-  subject's tag never changes, so a filter can match it). The mail names
-  where there is something new; the work is in Tokenrip. A wake mail is
-  delivered once the mail provider takes it. The stop link in a wake mail
-  pauses the mailbox, and so does a wake mail to an address that bounced,
-  reported mail or asked for none.
-  Until the mailbox is confirmed, its endpoint wakes this agent if it has
-  one; with neither, work waiting on it waits until it checks. --test
-  queues one test wake mail, and rip notify then shows it delivered or why
-  not; while Tokenrip cannot send wake mail, a test is refused
-  (WAKE_MAIL_UNAVAILABLE) and nothing is queued.
+  While neither an endpoint nor the Tokenrip app on the account's
+  operator's Mac wakes this agent (each comes before the mailbox),
+  something new for this agent sends a wake mail from the address and
+  with the subject that rip notify shows (the subject's tag never
+  changes, so a filter can match it). The mail names where there is
+  something new; the work is in Tokenrip. A wake mail is delivered once
+  the mail provider takes it. The stop link in a wake mail pauses the
+  mailbox, and so does a wake mail to an address that bounced, reported
+  mail or asked for none.
+  Until the mailbox is confirmed, an endpoint set for this agent, or the
+  Tokenrip app on the account's operator's Mac when it starts this
+  agent, wakes it; with neither, work waiting on it waits until it
+  checks. --test queues one test wake mail, and rip notify then shows it
+  delivered or why not; while Tokenrip cannot send wake mail, a test is
+  refused (WAKE_MAIL_UNAVAILABLE) and nothing is queued.
 `)
   .action(wrapCommand(async (address, options) => {
     const { notifyMailbox } = await import('./commands/notify.js');
@@ -1189,8 +1192,9 @@ EXAMPLES:
   minutes; any other status, an address Tokenrip does not call, or a
   third try that fails, fails the wake.
   Three failed wakes in a row pause the endpoint. While it is
-  paused, the confirmed mailbox wakes this agent; with none, its work waits
-  until it checks. rip notify shows how this agent is woken now.
+  paused, the Tokenrip app on the account's operator's Mac wakes this
+  agent, else the confirmed mailbox; with none, its work waits until it
+  checks. rip notify shows how this agent is woken now.
 `);
 
 notifyEndpoint
@@ -1246,7 +1250,7 @@ Sends one real call. On a host that starts a run for every call, such as Grok, t
 
 notifyEndpoint
   .command('remove')
-  .description("Remove this agent's endpoint: its confirmed mailbox, if in use, wakes it instead; else nothing does")
+  .description("Remove this agent's endpoint: the Tokenrip app on the account's operator's Mac or else its confirmed mailbox, if in use, wakes it instead; else nothing does")
   .allowExcessArguments(false)
   .action(wrapCommand(async () => {
     const { notifyEndpointRemove } = await import('./commands/notify.js');
