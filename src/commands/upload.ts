@@ -9,7 +9,7 @@ import { outputSuccess } from '../output.js';
 import { formatArtifactCreated } from '../formatters.js';
 import { getFrontendUrl } from '../config.js';
 import { defaultFileName } from '../file-name.js';
-import { addHomeFields, describedFields, namedFields } from './publish.js';
+import { addHomeFields, describedFields, linkFields, namedFields } from './publish.js';
 
 export async function upload(filePath: string, options: { name?: string; title?: string; description?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
   assertWorkspaceCreationScope(options);
@@ -79,5 +79,6 @@ export async function upload(filePath: string, options: { name?: string; title?:
     ...(data.data.workspaceId ? { workspaceId: data.data.workspaceId, workspaceRevision: data.data.workspaceRevision } : {}),
     ...(data.data.publicUrl ? { publicUrl: data.data.publicUrl } : {}),
     ...(data.data.hints ? { hints: data.data.hints } : {}),
+    ...linkFields(data.data),
   }, formatArtifactCreated);
 }

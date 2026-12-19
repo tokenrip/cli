@@ -143,6 +143,8 @@ export async function update(identifier: string, filePath: string | undefined, o
       throw followUpError(err, uuid, result, options);
     }
     result = { ...result, name: patched.data.name ?? result.name, title: options.title === '' ? null : patched.data.title ?? result.title, alias: patched.data.alias };
+    // The rename made the new name findable: the waiting links it matched (links plan L6), as the patch sent them.
+    if (patched.data.linksMatched !== undefined) result.linksMatched = patched.data.linksMatched;
   }
 
   outputSuccess(result, formatVersionCreated);

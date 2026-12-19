@@ -1333,6 +1333,37 @@ NOTES:
     await activity(options);
   }));
 
+// ── links command ─────────────────────────────────────────────────
+program
+  .command('links')
+  .argument('<kind>', 'file, table, playbook, task, list, thread or skill')
+  .argument('<item>', "The item's id; or a file's or table's name (folder/name), a playbook's name or shorthand, a skill's name or team/name")
+  .description("An item's links (what a file or playbook links to), or with --backlinks what links to it")
+  .option('--backlinks', 'The current files and playbooks that link to the item, newest saved first')
+  .option('--workspace-id <id>', 'Workspace id or slug a name is looked for in (omit for an id, or when you read one workspace)')
+  .option('--version-id <id>', "Links only: the source version's id (default the current one); rip --version stays the CLI's own")
+  .option('--cursor <cursor>', 'Continue from a previous page (the More: line gives the whole command)')
+  .option('--limit <n>', 'Items per page: expressions for links, sources for backlinks (default 20, max 100)')
+  .allowExcessArguments(false)
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip links playbook "WRITE A BLOG POST" --workspace-id editorial
+  $ rip links file "release notes.md" --workspace-id editorial --backlinks
+  $ rip links skill tokenrip/tokenrip-blog --backlinks
+
+NOTES:
+  The item is one argument: quote a name that has spaces, as above (an extra argument is refused).
+  Read-only. Links group each destination you can open by item, in first-mention order, with the
+  expressions that lead to it; what leads nowhere you can open is listed apart, with its choices.
+  Counts describe indexed links: "Indexing:" prints on every page and says whether the index holds
+  every link (and why not: a limit); it is never paging. A cursor refused INVALID_CURSOR means the links changed: run it again without
+  --cursor. Never prints linked contents.
+`)
+  .action(wrapCommand(async (kind: string, item: string, options) => {
+    const { links } = await import('./commands/links.js');
+    await links(kind, item, options);
+  }));
+
 // ── search command ────────────────────────────────────────────────
 program
   .command('search')
@@ -1892,7 +1923,7 @@ EXAMPLES:
 
 skill
   .command('get')
-  .argument('<skill>', 'Skill name, id, or link (…/skills/<id>)')
+  .argument('<skill>', 'Skill name, team/name (a team\'s skill, as links write it), id, or link (…/skills/<id>)')
   .option('--team <slug-or-id>', "The team (slug or id) whose skill of that name it is (without it, a name means a personal skill)")
   .option('--file <path>', 'Write one file of the skill to stdout (raw bytes)')
   .option('--dir <folder>', 'Write every file into a new or empty folder')
@@ -1900,6 +1931,7 @@ skill
   .addHelpText('after', `
 EXAMPLES:
   $ rip skill get blog-post
+  $ rip skill get quintel/blog-post                          # a team's skill, as [[skill:quintel/blog-post]] writes it
   $ rip skill get blog-post --team quintel --file references/style.md
   $ rip skill get https://tokenrip.com/skills/<id>          # link-shared: no identity needed
   $ rip skill get blog-post --dir ./blog-post                # edit locally, then publish
@@ -2320,15 +2352,29 @@ function withThenStart(cmd: Command, withDefault = false): Command {
   cmd.on('option:no-then-start', () => {
     if (Array.isArray(cmd.getOptionValue('thenStart'))) cmd.error(`error: ${THEN_START_BOTH}`, { code: 'tokenrip.thenStartConflict', exitCode: 1 });
   });
-  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), type:<type> (a type with a task definition here: its doer does it), or JSON {"type":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list',
+  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), playbook:<name|id> (a live playbook here, by its id, its name or its shorthand: its doer does it), or JSON {"playbook":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list',
     (value: string, previous: string[] | false | undefined) => {
       if (previous === false) throw new InvalidArgumentError(THEN_START_BOTH);
       return (Array.isArray(previous) ? previous : []).concat(value);
     });
   cmd.option('--no-then-start', 'Nothing starts from this task when it is done (the workspace\'s triggers still do)');
   if (withDefault) {
-    cmd.addOption(new Option('--default-then-start', 'Back to the default: an approval of an agent\'s submission, with no trigger listening for its type, hands a new task back to that agent').conflicts('thenStart'));
+    cmd.addOption(new Option('--default-then-start', 'Back to the default: an approval of an agent\'s submission, with no rule listening for its playbook, hands a new task back to that agent').conflicts('thenStart'));
   }
+  return cmd;
+}
+
+const PLAYBOOK_BOTH = 'give --playbook or --no-playbook, not both';
+
+/**
+ * Task update's `--playbook <name|id>` and `--no-playbook` are refused together, whatever their order, as
+ * `--then-start` with `--no-then-start` is: the parser sees a `--no-playbook` already given, and this listener,
+ * registered before the negated option's own, sees a playbook already named.
+ */
+function withPlaybookPair(cmd: Command): Command {
+  cmd.on('option:no-playbook', () => {
+    if (typeof cmd.getOptionValue('playbook') === 'string') cmd.error(`error: ${PLAYBOOK_BOTH}`, { code: 'tokenrip.playbookConflict', exitCode: 1 });
+  });
   return cmd;
 }
 
@@ -2348,7 +2394,7 @@ task
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace whose tasks to list. Without it (and without --parent-id), the only workspace you can read')
   .option('--parent-id <id>', "Only this task's children; its workspace is the list's")
   .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled or 'all' (default todo,doing, which leaves scheduled tasks out; scheduled alone lists them soonest first)")
-  .option('--type <type>', 'Only tasks of this type (a free tag: what kind of work it is)')
+  .option('--playbook <name|id>', 'Only tasks that follow this playbook: its id, its name or its shorthand (rip playbook list)')
   .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink)
   .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent')
   .option('--unassigned', 'Only tasks for no one, held or not (not with --mine)')
@@ -2393,8 +2439,8 @@ task
     await taskTimeline(id);
   }));
 
-withThenStart(withOptionalWhy(task
-  .command('update')), true)
+withPlaybookPair(withThenStart(withOptionalWhy(task
+  .command('update')), true))
   .argument('<id>', 'Task id')
   .option('--expected-revision <n>', 'The revision you read (rip task show): needed to replace --title, --body or --then-start; not checked for other changes')
   .option('--title <title>', 'Replace the title')
@@ -2402,8 +2448,12 @@ withThenStart(withOptionalWhy(task
   .option('--body-file <path>', 'Replace the body with this file\'s text, verbatim, or - for stdin (or --body)')
   .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
-  .option('--type <type>', 'What kind of work it is: a tag (lowercase letters, digits, - and _). A type with a task definition (rip definition list) fills the empty assignee and reviewer; an agent cannot change or clear a reviewed type while the task is open')
-  .option('--no-type', 'Clear the type')
+  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list). Its doer and reviewer fill the empty assignee and reviewer; an agent cannot change or clear a reviewed playbook, on an open or a closed task',
+    (value: string, previous: string | false | undefined) => {
+      if (previous === false) throw new InvalidArgumentError(PLAYBOOK_BOTH);
+      return value;
+    })
+  .option('--no-playbook', 'It follows no playbook')
   .option('--add-label <label>', 'Add a label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and .; repeatable; at most 20 per task)', collectLink)
   .option('--remove-label <label>', 'Remove a label (repeatable)', collectLink)
   .option('--link <type:id>', 'Add a file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
@@ -2421,7 +2471,8 @@ EXAMPLES:
   $ rip task update 7a1c2d1e-... --expected-revision 3 --title "Draft the launch post"
   $ rip task update 7a1c2d1e-... --position top                 # first in the queue
   $ rip task update 7a1c2d1e-... --after 9b1d0e2a-...
-  $ rip task update 7a1c2d1e-... --expected-revision 3 --then-start type:publish   # when it is done, a publish task starts
+  $ rip task update 7a1c2d1e-... --expected-revision 3 --playbook "Write a blog post"
+  $ rip task update 7a1c2d1e-... --expected-revision 3 --then-start "playbook:Publish a post"   # when it is done, a publish task starts
   $ rip task update 7a1c2d1e-... --delay 2d                     # Scheduled: To do in 2 days
   $ rip task update 7a1c2d1e-... --no-scheduled-for             # To do now
 `)
@@ -2437,7 +2488,7 @@ withThenStart(withOptionalWhy(task
   .option('--parent-id <id>', 'A task this one belongs under; its workspace is the new task\'s')
   .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
-  .option('--type <type>', 'What kind of work it is: a tag agents filter on (lowercase letters, digits, - and _, e.g. blog-post); a type with a task definition (rip definition list) fills the assignee and reviewer you leave out')
+  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its doer and reviewer fill the assignee and reviewer you leave out. A category with no procedure is a --label')
   .option('--label <label>', 'A label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and ., e.g. client:acme; repeatable; at most 20)', collectLink)
   .option('--body <markdown>', 'Details')
   .option('--body-file <path>', 'The details from this file, verbatim, or - for stdin (or --body)')
@@ -2451,7 +2502,7 @@ withThenStart(withOptionalWhy(task
   .addHelpText('after', `
 EXAMPLES:
   $ rip task add "Review pricing page copy" --workspace-id 4f2c1b90-... --assignee alek
-  $ rip task add "Draft the launch post" --workspace-id 4f2c1b90-... --type blog-post --label client:acme --assignee agent:9b1d0e2a-... --reviewer alek --link artifact:3c9e7f10-...
+  $ rip task add "Draft the launch post" --workspace-id 4f2c1b90-... --playbook "Write a blog post" --label client:acme --assignee agent:9b1d0e2a-... --reviewer alek --link artifact:3c9e7f10-...
   $ rip task add "Book the venue" --parent-id 7a1c2d1e-...     # a step of the launch task, in its workspace
   $ rip task add "Follow-up post" --workspace-id content --delay 3d                    # To do in 3 days
   $ rip task add "Weekly numbers" --workspace-id ops --scheduled-for 2026-12-07T07:00  # 07:00 in your account's zone
@@ -2486,13 +2537,13 @@ withOptionalWhy(task
   .option('--workspace-id <id>', 'The workspace (id or slug). Without it, the only workspace you can work in')
   .option('--lease-hours <n>', 'Lease length in hours (0.25–72, default 2)')
   .allowExcessArguments(false)
-  .description('Take your next task in a workspace: the first that waits on this agent, a review addressed to you, then a task for you to do, each in queue order, leaving out the tasks you hold. A task is started under a lease. A review addressed to you comes before any task to do and is not started: it comes back In review as it stands until it is decided (rip task decide); rip task start <id> still starts a task meanwhile. It prints with its type\'s task definition: its review and its instructions whole. Never a task for no one, for the account\'s operator with no agent named, or for another agent. Prints "No task" with the tasks you hold there when nothing was free to take just now (none waits on you, or the one that does was locked for a moment by another write)')
+  .description('Take your next task in a workspace: the first that waits on this agent, a review addressed to you, then a task for you to do, each in queue order, leaving out the tasks you hold. A task is started under a lease. A review addressed to you comes before any task to do and is not started: it comes back In review as it stands until it is decided (rip task decide); rip task start <id> still starts a task meanwhile. It prints with its playbook: its review and its instructions whole. Never a task for no one, for the account\'s operator with no agent named, or for another agent. Prints "No task" with the tasks you hold there when nothing was free to take just now (none waits on you, or the one that does was locked for a moment by another write)')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task next --workspace-id content
   $ rip task next --workspace-id content --lease-hours 4
 
-When it is done: rip task submit (its type is reviewed, or it needs a person's yes), else
+When it is done: rip task submit (its playbook is reviewed, or it needs a person's yes), else
 rip task done; rip task stop puts it down, and rip task fail reports it cannot be done as asked.
 `)
   .action(wrapCommand(async (options) => {
@@ -2582,7 +2633,7 @@ withThenStart(withOptionalWhy(task
   .option('--verb <verb>', 'The approve button\'s word, e.g. Post or Send (default Approve)')
   .option('--comment <text>', 'A comment for the reviewer, posted with the submission')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
-  .option('--type <type>', 'What kind of work it is (a tag, e.g. x-reply); a type with a task definition fills the reviewer you leave out; every submission waits for its reviewer')
+  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out; every submission waits for its reviewer')
   .option('--reviewer <who>', 'Who decides: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the account\'s operator; never you)')
   .option('--body <markdown>', 'A new submission: context for the reviewer')
   .option('--body-file <path>', 'A new submission: the context from this file, verbatim, or - for stdin (or --body)')
@@ -2592,10 +2643,10 @@ withThenStart(withOptionalWhy(task
   .description('Submit an action before it leaves the workspace: a new review round. It waits In review for its reviewer\'s decision')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip task submit --workspace-id 4f2c1b90-... --title "Reply to @jen" --draft-file reply.txt --verb Post --type x-reply
+  $ rip task submit --workspace-id 4f2c1b90-... --title "Reply to @jen" --draft-file reply.txt --verb Post --playbook "Reply on X"
   $ rip task submit 7a1c2d1e-... --draft-file post.md --comment "Shorter, as asked"     # a task you are doing, sent back to you, or your own submission
   $ rip task submit 7a1c2d1e-... --draft-artifact 3c9e7f10-... --draft-artifact 8d2a4b61-...@2    # the files under review, each at its version
-  $ rip task submit 7a1c2d1e-... --draft-file post.md --then-start type:publish     # once approved, a publish task starts for its doer
+  $ rip task submit 7a1c2d1e-... --draft-file post.md --then-start "playbook:Publish a post"     # once approved, a publish task starts for its doer
 
 It waits In review for its reviewer's decision; rip task show <id> says how it was decided
 (approved: the task is Done, approvedRound.final is its result; sent back: the task goes back To do
@@ -2616,7 +2667,7 @@ withOptionalWhy(task
   .option('--question <text>', 'The question, at most 8,000 characters')
   .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)')
   .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, [])
-  .option('--type <type>', 'What kind of work it is (a tag); a type with a task definition fills the reviewer you leave out')
+  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out')
   .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
   .allowExcessArguments(false)
   .description('Put a question on a task for its reviewer, something you cannot find out or decide yourself (a fact, a choice, access granted): the task waits In review for the answer, which returns it To do to you with the answer on its latest round (a task assigned to someone else, not your account\'s operator, stays theirs). A yes on something you wrote or are about to do is rip task submit')
@@ -2645,7 +2696,7 @@ withOptionalWhy(task
   .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)')
   .addOption(new Option('--result-text <text>').hideHelp())
   .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, [])
-  .option('--type <type>', 'A new report: what kind of work it was (a tag); a type whose task definition requires review is refused REVIEW_REQUIRED: submit that work instead')
+  .option('--playbook <name|id>', 'A new report: the playbook it followed, its id, its name or its shorthand; a playbook that requires review is refused REVIEW_REQUIRED: submit that work instead')
   .option('--label <label>', 'A new report: a label, the workspace\'s own word for grouping work (repeatable; at most 20)', collectLink)
   .option('--body <markdown>', 'A new report: details')
   .option('--body-file <path>', 'A new report: the details from this file, verbatim, or - for stdin (or --body)')
@@ -2667,7 +2718,7 @@ EXAMPLES:
 const taskDecideCommand = withThenStart(withOptionalWhy(task
   .command('decide')))
   .argument('<id>', 'A task In review whose reviewer is you (rip task list --reviewer me)')
-  .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed type only a person approves)')
+  .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed playbook only a person approves)')
   .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change')
   .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round')
   .option('--option <n>', 'With --answer: the choice that answers the question, by its number (rip task show <id> lists them); given once', collectLink)
@@ -2676,7 +2727,7 @@ const taskDecideCommand = withThenStart(withOptionalWhy(task
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
   .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim')
   .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, [])
-  .option('--correction <text>', 'With any decision: one correction for every task of this type, recorded on its task definition in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no live definition, an archived one, or the definition full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
+  .option('--correction <text>', 'With any decision: one correction for every task of its playbook, recorded on the playbook in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no playbook, an archived one, or the playbook full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
   .allowExcessArguments(false)
   .description('Decide a review addressed to you: approve a draft (optionally with edits) or send it back with a comment, or answer a question (a choice by its number, words, or both), and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
   .addHelpText('after', `
@@ -2684,7 +2735,7 @@ EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edited-draft-file edited.txt
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edit-artifact 3c9e7f10-...@4
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --then-start '{"type":"send-email","assignee":"agent:mailer"}'
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --then-start '{"playbook":"Send the email","assignee":"agent:mailer"}'
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Name the day, not the date"
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Say Friday" --correction "Name the day, not the date."
   $ rip task decide 7a1c2d1e-... --answer --option 2 --expected-revision 4                      # a question: its second choice
@@ -2706,10 +2757,18 @@ nameRenamedOptions(taskDecideCommand, {
 // `rip task propose` became `rip task submit` (chains and triggers plan M1): still unknown, and the
 // refusal names the replacement.
 nameRenamedCommands(task, { propose: 'submit' });
-// `--kind` became `--type` (task rounds M2) on every task command that took it.
-for (const name of ['list', 'add', 'submit', 'report']) {
+// `--kind` became `--type` (task rounds M2), and a task's `--type` its playbook (playbooks plan P4), on every
+// task command that took them: still unknown, and the refusal names the replacement before any request. Never
+// mapped onto --playbook: a type and a playbook's name are not the same text. The other commands' own --type
+// (an artifact's, a search's, the trash's) are not these.
+// commander's "Did you mean" guess (--title, --link) would mislead, so the refusal drops it.
+const TASK_TYPE_RETIRED = '--type is now --playbook <name|id> (a category with no procedure is a --label).';
+for (const name of ['list', 'add', 'update', 'submit', 'ask', 'report']) {
   const command = task.commands.find((cmd) => cmd.name() === name);
-  if (command) nameRenamedOptions(command, { '--kind': '--type' });
+  if (!command) continue;
+  nameRemovedOptions(command, ['--kind'], '--kind is now --playbook <name|id>.');
+  nameRemovedOptions(command, ['--type'], TASK_TYPE_RETIRED);
+  if (name === 'update') nameRemovedOptions(command, ['--no-type'], '--no-type is now --no-playbook.');
 }
 // `--then` and `--then-assignee` became `--then-start` (chains and triggers plan M4, M9): an approval
 // finishes its task, and what follows is a new task. Still unknown, and the refusal names the replacement.
@@ -2718,7 +2777,7 @@ for (const name of ['add', 'update', 'submit', 'decide']) {
   const command = task.commands.find((cmd) => cmd.name() === name);
   if (command) {
     nameRenamedOptions(command, {
-      '--then': '--then-start type:<type> (or a doer: me, agent:<name>)',
+      '--then': '--then-start playbook:<name|id> (or a doer: me, agent:<name>)',
       '--then-assignee': '--then-start <who>',
       '--no-then-assignee': '--no-then-start',
     });
@@ -2729,7 +2788,7 @@ for (const name of ['add', 'update', 'submit', 'decide']) {
 }
 // Steps (chains and triggers plan M3) and start by tags (M3) are gone: the refusal says what took their
 // place, agreeing with the server's START_BY_TAGS_RETIRED_MESSAGE (unassigned work is the list's --unassigned).
-const STEPS_REMOVED = 'Steps were removed: a kind of work is its type (--type).';
+const STEPS_REMOVED = 'Steps were removed: a kind of work is its playbook (--playbook <name|id>).';
 const START_BY_TAGS_REMOVED = 'Start by tags was removed: rip task next --workspace-id <id> takes your next task. Unassigned work is in rip task list --workspace-id <id> --unassigned; start it by its id.';
 for (const [name, options, line] of [
   ['list', ['--step', '--no-step'], STEPS_REMOVED], ['add', ['--step', '--no-step'], STEPS_REMOVED], ['update', ['--step', '--no-step'], STEPS_REMOVED],
@@ -2741,144 +2800,169 @@ for (const [name, options, line] of [
   if (command) nameRemovedOptions(command, options, line);
 }
 
-// ── definition commands ──────────────────────────────────────────────
-const definition = program
-  .command('definition')
-  .description('Task definitions: for one task type in a workspace, what it is for, how it is done (instructions, saved as numbered versions), who does it and whether a person reviews it. Every member reads them; only the workspace\'s owner or a member of the team that owns it writes them (a guest is refused GUEST_FORBIDDEN)');
+// ── playbook commands ────────────────────────────────────────────────
+// Playbooks plan P4: a task definition is a playbook, named by a stable id and an editable name.
+const playbook = program
+  .command('playbook')
+  .description('Playbooks: a named kind of work in a workspace, with what it is for (its description), how it is done (instructions, saved as numbered versions), who does it and whether a person reviews it. Each has an id and a name you can change; name one by either. Every member reads them; only the workspace\'s owner or a member of the team that owns it writes them (a guest is refused GUEST_FORBIDDEN)');
 
-withWhy(definition
+const PLAYBOOK_REF = 'The playbook: its id, its name or its shorthand (rip playbook list)';
+const PLAYBOOK_WORKSPACE = 'Workspace id or slug: where to look for the name. Without it, the workspace is inferred where it can be (WORKSPACE_REQUIRED lists the candidates where it cannot)';
+
+const playbookCreateCommand = withWhy(playbook
   .command('create'))
-  .argument('<type>', 'The task type it defines (draft-article): lowercase letters, digits, - and _, unique in the workspace, archived definitions included')
-  .requiredOption('--workspace-id <id>', 'Workspace id or slug: the workspace the definition belongs to')
-  .option('--purpose <text>', 'One line on what the type is for, at most 280 characters')
-  .option('--instructions-file <path>', 'How a task of this type is done: a markdown file of at most 64000 characters, saved whole as version 1')
-  .option('--doer <who>', 'Who does tasks of this type: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a definition an add-on added')
-  .option('--reviewer <who>', 'The person who reviews its work (me, an account id, alias or @alias), never an agent. Without it, the account\'s operator reviews')
+  .argument('<name>', 'Its name, unique in the workspace ignoring case, archived playbooks included (at most 160 characters)')
+  .option('--workspace-id <id>', 'Workspace id or slug: the workspace it belongs to. Without it, the only workspace you can write playbooks in')
+  .option('--description <text>', 'One line on what it is for, at most 280 characters')
+  .option('--instructions-file <path>', 'How its work is done: a markdown file of at most 64000 characters, saved whole as version 1, or - for stdin')
+  .option('--doer <who>', 'Who does its tasks: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a playbook an add-on added')
+  .option('--reviewer <who>', 'The person who reviews its work, never an agent: an account id, alias or @alias (me, from an agent, names the agent: the refusal gives the account to send instead). Without it, the account\'s operator reviews')
   .option('--no-reviewer', 'Review stays required, by any person who can edit tasks rather than one named')
   .option('--review <required|none>', 'required (the default) or none; none is only a workspace admin\'s, in their own browser')
   .allowExcessArguments(false)
-  .description('Create a task definition for a type. It starts reviewed by the account\'s operator unless you name the reviewer')
+  .description('Create a playbook: a name alone is enough. It starts reviewed by the account\'s operator unless you name the reviewer')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip definition create draft-article --workspace-id content --purpose "Drafts for the blog" \\
-      --instructions-file draft-article.md --doer agent:me
-  $ rip definition create weekly-numbers --workspace-id content --reviewer @alek
+  $ rip playbook create "Write a blog post"
+  $ rip playbook create "Write a blog post" --workspace-id content --description "Drafts for the blog" \\
+      --instructions-file blog-post.md --doer agent:me
+  $ cat weekly.md | rip playbook create "Weekly numbers" --instructions-file - --reviewer @alek
 `)
-  .action(wrapCommand(async (type, options) => {
-    const { definitionCreate } = await import('./commands/definition.js');
-    await definitionCreate(type, options);
+  .action(wrapCommand(async (name, options) => {
+    const { playbookCreate } = await import('./commands/playbook.js');
+    await playbookCreate(name, options);
   }));
 
-withWhy(definition
+const playbookUpdateCommand = withWhy(playbook
   .command('update'))
-  .argument('<definition>', 'The definition: its id, or its type with --workspace-id')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
-  .option('--expected-revision <n>', 'The revision you read (rip definition show): needed to replace --purpose or --instructions-file (a stale one is refused CONFLICT); not checked for other changes')
-  .option('--purpose <text>', 'Replace the purpose, one line of at most 280 characters')
-  .option('--no-purpose', 'Clear the purpose')
-  .option('--instructions-file <path>', 'Replace the instructions with this file\'s text: a different text is saved as the next version, the earlier ones kept')
-  .option('--doer <who>', 'Who does tasks of this type: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a definition an add-on added back to Tokenrip')
+  .argument('<playbook>', PLAYBOOK_REF)
+  .option('--workspace-id <id>', PLAYBOOK_WORKSPACE)
+  .option('--expected-revision <n>', 'The revision you read (rip playbook show): needed to rename it or replace --description or --instructions-file (a stale one is refused CONFLICT); not checked for other changes')
+  .option('--name <name>', 'Rename it: its id stays, and its tasks, triggers and corrections stay on it')
+  .option('--description <text>', 'Replace the description, one line of at most 280 characters')
+  .option('--no-description', 'Clear the description')
+  .option('--instructions-file <path>', 'Replace the instructions with this file\'s text, or - for stdin: a different text is saved as the next version, the earlier ones kept')
+  .option('--doer <who>', 'Who does its tasks: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a playbook an add-on added back to Tokenrip')
   .option('--no-doer', 'Nobody does them by default')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent; naming one turns review on')
   .option('--no-reviewer', 'Any person who can edit tasks reviews it')
   .option('--review <required|none>', 'required turns review on; none turns it off, which is only a workspace admin\'s, in their own browser')
-  .option('--archive', 'Archive it: it keeps its type and applies to no task. A reviewed definition is archived only by a workspace admin, in their own browser')
-  .option('--restore', 'Restore an archived definition')
+  .option('--archive', 'Archive it: it keeps its name and applies to no new task. A reviewed playbook is archived only by a workspace admin, in their own browser')
+  .option('--restore', 'Restore an archived playbook')
   .option('--includes <id>', 'With --instructions-file: a correction in force that the new text works in (repeatable, at most 20). The save retires each into the new version; dropping a correction without changing the text is rip correction retire', collectLink)
-  .option('--max-importance <level>', 'A cleanup definition (routine suggest_cleanup) only: the highest importance of the files it considers, none, low (Low or None), medium (Medium or lower) or high (any)')
-  .option('--unread-days <n>', 'A cleanup definition only: consider only files nobody has read for at least this many whole days, 0 to 3650 (0: no limit)')
-  .option('--unchanged-days <n>', 'A cleanup definition only: consider only files that have not changed for at least this many whole days, 0 to 3650 (0: no limit)')
+  .option('--max-importance <level>', 'A cleanup playbook (routine suggest_cleanup) only: the highest importance of the files it considers, none, low (Low or None), medium (Medium or lower) or high (any)')
+  .option('--unread-days <n>', 'A cleanup playbook only: consider only files nobody has read for at least this many whole days, 0 to 3650 (0: no limit)')
+  .option('--unchanged-days <n>', 'A cleanup playbook only: consider only files that have not changed for at least this many whole days, 0 to 3650 (0: no limit)')
   .allowExcessArguments(false)
-  .description('Change a task definition: its purpose or instructions at the revision you read, its doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes); change the files a cleanup definition considers (--max-importance, --unread-days, --unchanged-days), applied before a list is suggested, so its instructions choose only among the files that meet them')
+  .description('Change a playbook: rename it, its description or instructions at the revision you read, its doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes); change the files a cleanup playbook considers (--max-importance, --unread-days, --unchanged-days), applied before a list is suggested, so its instructions choose only among the files that meet them')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip definition update draft-article --workspace-id content --expected-revision 2 --instructions-file draft-article.md
-  $ rip definition update 0195f0a2-... --expected-revision 3 --doer agent:me --no-reviewer
-  $ rip definition update draft-article --workspace-id content --expected-revision 4 --instructions-file draft-article.md \\
+  $ rip playbook update "Write a blog post" --expected-revision 2 --instructions-file blog-post.md
+  $ rip playbook update 0195f0a2-... --expected-revision 3 --name "Write a launch post"
+  $ rip playbook update 0195f0a2-... --expected-revision 3 --doer agent:me --no-reviewer
+  $ rip playbook update "Write a blog post" --expected-revision 4 --instructions-file blog-post.md \\
       --includes 0195f0a2-... --includes 0195f0a3-...    # the new text works these corrections in
-  $ rip definition update file-cleanup --workspace-id content --max-importance none --unread-days 90    # a setting: no revision needed
+  $ rip playbook update "Suggest files to clean up" --workspace-id content --max-importance none --unread-days 90    # a setting: no revision needed
 `)
   .action(wrapCommand(async (ref, options) => {
-    const { definitionUpdate } = await import('./commands/definition.js');
-    await definitionUpdate(ref, options);
+    const { playbookUpdate } = await import('./commands/playbook.js');
+    await playbookUpdate(ref, options);
   }));
+// A task definition's purpose is a playbook's description (playbooks plan P4): still unknown, and the
+// refusal names the replacement.
+nameRenamedOptions(playbookCreateCommand, { '--purpose': '--description' });
+nameRenamedOptions(playbookUpdateCommand, { '--purpose': '--description', '--no-purpose': '--no-description' });
 
-definition
+playbook
   .command('show')
-  .argument('<definition>', 'The definition: its id, or its type with --workspace-id')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
-  .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip definition versions lists them). Not --version, which prints the CLI\'s own')
+  .argument('<playbook>', PLAYBOOK_REF)
+  .option('--workspace-id <id>', PLAYBOOK_WORKSPACE)
+  .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip playbook versions lists them). Not --version, which prints the CLI\'s own')
   .option('--numbers', 'Add its last 8 weeks (UTC, each from Monday): tasks done, reviews decided and sent back, corrections added, the median review wait')
+  .option('--workflow', 'In place of its connections, the map from it: nearest first both ways (up to 25 playbooks and 50 relationships), its rules turned off and recent starts')
+  .option('--direction <way>', 'In place of its connections, a page of one playbook\'s connections that way: incoming or outgoing (this playbook\'s, or with --cursor the one a "More" line names)')
+  .option('--cursor <cursor>', 'The cursor a "More" line printed, with its --direction')
   .allowExcessArguments(false)
-  .description('Show one task definition whole: its purpose, who does it, the files a cleanup definition considers, its review, revision, page, its current instructions (or --instructions-version <n>) with who saved them, its corrections in force and an instructions update in progress')
+  .description('Show one playbook whole: its name and id, description, who does it, the files a cleanup playbook considers, its review, revision, page, its current instructions (or --instructions-version <n>) with who saved them, its corrections in force, an instructions update in progress, and what starts it and what its finished work starts (one step each way). Reading it starts nothing')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip definition show draft-article --workspace-id content
-  $ rip definition show draft-article --workspace-id content --numbers
+  $ rip playbook show "Write a blog post"
+  $ rip playbook show 0195f0a2-... --numbers
+  $ rip playbook show "Write a blog post" --workflow
 `)
   .action(wrapCommand(async (ref, options) => {
-    const { definitionShow } = await import('./commands/definition.js');
-    await definitionShow(ref, options);
+    const { playbookShow } = await import('./commands/playbook.js');
+    await playbookShow(ref, options);
   }));
 
-definition
+playbook
   .command('versions')
-  .argument('<definition>', 'The definition: its id, or its type with --workspace-id')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
+  .argument('<playbook>', PLAYBOOK_REF)
+  .option('--workspace-id <id>', PLAYBOOK_WORKSPACE)
   .option('--cursor <n>', 'The next page: the version the previous page ended before')
   .allowExcessArguments(false)
-  .description('List a task definition\'s saved instruction versions, newest first, with who saved each, when and why (rip definition show --instructions-version <n> reads one)')
+  .description('List a playbook\'s saved instruction versions, newest first, with who saved each, when and why (rip playbook show --instructions-version <n> reads one)')
   .action(wrapCommand(async (ref, options) => {
-    const { definitionVersions } = await import('./commands/definition.js');
-    await definitionVersions(ref, options);
+    const { playbookVersions } = await import('./commands/playbook.js');
+    await playbookVersions(ref, options);
   }));
 
-definition
+playbook
   .command('list')
-  .requiredOption('--workspace-id <id>', 'Workspace id or slug')
-  .option('--archived', 'List the archived definitions instead of the live ones')
-  .option('--cursor <type>', 'The next page: the cursor the previous page printed')
-  .option('--limit <n>', 'Definitions per page, 1 to 100 (default 50)')
+  .option('--workspace-id <id>', 'Workspace id or slug. Without it, the only workspace you can read')
+  .option('--search <text>', 'Only playbooks whose name or description holds this text')
+  .option('--archived [which]', 'Alone: the archived playbooks instead of the live ones; or live, archived or any')
+  .option('--cursor <cursor>', 'The next page: the cursor the previous page printed (same filters)')
+  .option('--limit <n>', 'Playbooks per page, 1 to 100 (default 50)')
   .allowExcessArguments(false)
-  .description('List a workspace\'s live task definitions in type order (--archived: the archived ones), and the types used on its tasks that have none')
+  .description('List a workspace\'s live playbooks by name (--archived: the archived ones), each with its id, who does it, its review and its open tasks')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip playbook list --workspace-id content
+  $ rip playbook list --workspace-id content --search post --archived any
+`)
   .action(wrapCommand(async (options) => {
-    const { definitionList } = await import('./commands/definition.js');
-    await definitionList(options);
+    const { playbookList } = await import('./commands/playbook.js');
+    await playbookList(options);
   }));
+
+// `rip definition` became `rip playbook` (playbooks plan P4): still unknown, and the refusal names the
+// replacement, before any request.
+nameRemovedCommands(program, ['definition'], 'Task definitions are now playbooks: rip playbook list | show | create <name> | update | versions. A type is now the playbook\'s name, --purpose is --description, and --workspace-id is optional where it can be inferred.');
 
 // ── trigger commands ─────────────────────────────────────────────────
 const trigger = program
   .command('trigger')
-  .description('Triggers: what starts a task definition\'s work by itself, when a task of a type is done, on a schedule, or when a file arrives in a folder, at once or after a delay. Its when and definition never change and it is never deleted: turn a wrong one off and add another. Only the workspace\'s owner or a member of the team that owns it adds, switches or updates one (a guest is refused GUEST_FORBIDDEN)');
+  .description('Triggers (rules): what starts a playbook\'s work by itself, when a task that follows a playbook is done, on a schedule, or when a file arrives in a folder, at once or after a delay. Its when and playbook never change and it is never deleted: turn a wrong one off and add another. Only the workspace\'s owner or a member of the team that owns it adds, switches or updates one (a guest is refused GUEST_FORBIDDEN)');
 
 withWhy(trigger
   .command('add'))
-  .argument('<definition>', 'The task definition it starts: its id, or its type with --workspace-id (a live one)')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
-  .option('--when-done <type>', 'Start it each time a task of this type here is done (completed, approved or reported; not cancelled). The type need not have a definition')
+  .argument('<playbook>', 'The playbook it starts: its id, its name or its shorthand (a live one)')
+  .option('--workspace-id <id>', 'Workspace id or slug: where to look for the names. Without it, the workspace is inferred where it can be')
+  .option('--when-done <name|id>', 'Start it each time a task that follows this playbook here is done (completed, approved or reported; not cancelled): its id, its name or its shorthand, a live playbook of the same workspace')
   .option('--schedule <cron>', 'Start it at each due time of a five-field cron expression, at least 5 minutes apart (e.g. "0 9 * * 1", Mondays at 09:00); after a pause, the latest due time only')
   .option('--time-zone <zone>', 'With --schedule: the IANA time zone it is read in (Europe/Berlin, UTC). Without it, your account\'s own zone')
   .option('--when-file-added <folder>', 'Start it each time a file is created in or moved into this folder of the workspace (its id or slug), with that file at the version that arrived')
   .option('--delay <length>', TRIGGER_DELAY_HELP)
   .allowExcessArguments(false)
-  .description('Add a trigger to a task definition: one of --when-done, --schedule or --when-file-added. It is on once added; a second one for the same when is refused TRIGGER_EXISTS, naming the first')
+  .description('Add a trigger to a playbook: one of --when-done, --schedule or --when-file-added. It is on once added. The same --when-done pair again prints the rule that holds it as it stands (off stays off, its delay is kept) and writes nothing; the same schedule or folder again is refused TRIGGER_EXISTS, naming the first')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip trigger add send-email --workspace-id content --when-done draft-email
-  $ rip trigger add weekly-numbers --workspace-id ops --schedule "0 9 * * 1" --time-zone Europe/Berlin
-  $ rip trigger add intake --workspace-id content --when-file-added inbox
-  $ rip trigger add follow-up --workspace-id content --when-done post --delay 3d   # each follow-up is To do 3 days after its post
+  $ rip trigger add "Send the email" --workspace-id content --when-done "Draft an email"
+  $ rip trigger add "Weekly numbers" --workspace-id ops --schedule "0 9 * * 1" --time-zone Europe/Berlin
+  $ rip trigger add Intake --workspace-id content --when-file-added inbox
+  $ rip trigger add "Follow up" --workspace-id content --when-done "Write a post" --delay 3d   # each follow-up is To do 3 days after its post
 `)
   .action(wrapCommand(async (ref, options) => {
     const { triggerAdd } = await import('./commands/trigger.js');
     await triggerAdd(ref, options);
   }));
 
-trigger
+const triggerListCommand = trigger
   .command('list')
   .requiredOption('--workspace-id <id>', 'Workspace id or slug')
-  .option('--definition <definition>', 'Only this definition\'s triggers: its id, or its type')
-  .option('--listening-for <type>', 'Only the triggers that start when a task of this type is done')
+  .option('--playbook <name|id>', 'Only the triggers that start this playbook: its id, its name or its shorthand')
+  .option('--source <name|id>', 'Only the completion rules that follow this playbook\'s finished work: its id, its name or its shorthand')
   .option('--cursor <id>', 'The next page: the cursor the previous page printed (same filters)')
   .option('--limit <n>', 'Triggers per page, 1 to 100 (default 50)')
   .allowExcessArguments(false)
@@ -2887,6 +2971,12 @@ trigger
     const { triggerList } = await import('./commands/trigger.js');
     await triggerList(options);
   }));
+// A trigger's definition is its playbook, and a type it listened for the playbook it follows (playbooks plan
+// P4): still unknown, and the refusal names the replacement before any request.
+nameRenamedOptions(triggerListCommand, {
+  '--definition': '--playbook <name|id>',
+  '--listening-for': '--source <name|id> (the playbook whose finished work the rule follows)',
+});
 
 trigger
   .command('show')
@@ -2905,7 +2995,7 @@ withWhy(trigger
   .option('--delay <length>', 'Set or change its delay: each task it starts later waits this long, Scheduled, before it is To do (30m, 12h, 3d, 2w: a whole number and m, h, d or w). Tasks it already started keep their times. A schedule\'s trigger takes none')
   .option('--no-delay', 'Remove its delay: each task it starts later is To do at once')
   .allowExcessArguments(false)
-  .description('Change a trigger\'s delay (rip trigger on and off switch it). Its when and definition never change')
+  .description('Change a trigger\'s delay (rip trigger on and off switch it). Its when and playbook never change')
   .addHelpText('after', `
 EXAMPLES:
   $ rip trigger update 0195f0a2-... --delay 2d
@@ -2939,37 +3029,37 @@ withWhy(trigger
 // ── correction commands ──────────────────────────────────────────────
 const correction = program
   .command('correction')
-  .description('Corrections: one point about how a type of work is done, recorded once on its task definition. In force at once: every pickup of the type carries it under the instructions. Retired, or included in new instructions, never edited');
+  .description('Corrections: one point about how a kind of work is done, recorded once on its playbook. In force at once: every pickup of a task that follows the playbook carries it under the instructions. Retired, or included in new instructions, never edited');
 
 withWhy(correction
   .command('add'))
-  .argument('<definition>', 'The task definition it is about: its id, or its type with --workspace-id (a live one)')
-  .argument('<text>', 'The correction, as a person stated it: one point that holds for every task of the type, 1 to 500 characters (at most 1500 bytes as a pickup sends it)')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
+  .argument('<playbook>', 'The playbook it is about: its id, its name or its shorthand (a live one)')
+  .argument('<text>', 'The correction, as a person stated it: one point that holds for every task of the playbook, 1 to 500 characters (at most 1500 bytes as a pickup sends it)')
+  .option('--workspace-id <id>', 'Workspace id or slug: where to look for the name. Without it, the workspace is inferred where it can be')
   .option('--task <id>', 'The task it came up on, recorded as its source with that task\'s open round (else its latest decided one). Leave it out when it came up in chat')
   .allowExcessArguments(false)
-  .description('Record a correction on a task definition: one point about how a type of work is done, beyond the piece in hand. It is in force at once and the account\'s operator is told (by their notice setting), with its page to retire it. The same text already in force answers with that one; at 20 in force it is refused CORRECTIONS_FULL. Where you are a guest (added to the workspace rather than owning it or being in its team) nothing is recorded, whether or not the type has a definition: the text is posted as your comment on the --task thread, or in the workspace thread naming the type')
+  .description('Record a correction on a playbook: one point about how a kind of work is done, beyond the piece in hand. It is in force at once and the account\'s operator is told (by their notice setting), with its page to retire it. The same text already in force answers with that one; at 20 in force it is refused CORRECTIONS_FULL. Where you are a guest (added to the workspace rather than owning it or being in its team) nothing is recorded: the text is posted as your comment on the --task thread, or in the workspace thread naming the playbook')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip correction add draft-article "Name the day, not the date." --workspace-id content --why "Keep the founder's voice in every draft"
+  $ rip correction add "Write an article" "Name the day, not the date." --workspace-id content --why "Keep the founder's voice in every draft"
   $ rip correction add 0195f0a2-... "Sign off with the first name." --task 7a1c2d1e-... --why "…"
 
   Recorded by an agent, it is in force at once and the account's operator is
-  told (by their notice setting). A type with no task definition has nowhere to
-  keep one: define the type first (rip definition create).
+  told (by their notice setting). Work that follows no playbook has nowhere to
+  keep one: make its playbook first (rip playbook create <name>).
 
   Only the workspace's owner or a member of the team that owns it records
   corrections. As a guest, the add prints where your comment was posted and a
   Hint: line: it was posted, not recorded.
 `)
-  .action(wrapCommand(async (definitionRef, text, options) => {
+  .action(wrapCommand(async (playbookRef, text, options) => {
     const { correctionAdd } = await import('./commands/correction.js');
-    await correctionAdd(definitionRef, text, options);
+    await correctionAdd(playbookRef, text, options);
   }));
 
 withWhy(correction
   .command('retire'))
-  .argument('<id>', 'Correction id (from rip correction list, rip definition show or the add\'s receipt)')
+  .argument('<id>', 'Correction id (from rip correction list, rip playbook show or the add\'s receipt)')
   .allowExcessArguments(false)
   .description('Retire a correction: no later pickup carries it, and it stays in the retired list with who retired it and when. Retiring one already retired changes nothing. Only the workspace\'s owner or a member of the team that owns it (a guest is refused GUEST_FORBIDDEN)')
   .addHelpText('after', `
@@ -2983,21 +3073,21 @@ EXAMPLES:
 
 correction
   .command('list')
-  .argument('<definition>', 'The task definition: its id, or its type with --workspace-id')
-  .option('--workspace-id <id>', 'Workspace id or slug, when the definition is named by its type')
+  .argument('<playbook>', 'The playbook: its id, its name or its shorthand')
+  .option('--workspace-id <id>', 'Workspace id or slug: where to look for the name. Without it, the workspace is inferred where it can be')
   .option('--retired', 'The retired corrections instead, newest first, paged')
   .option('--cursor <id>', 'The next page, of those in force or (with --retired) the retired ones: the cursor the previous page printed')
   .option('--limit <n>', 'Corrections per page, 1 to 100 (default 50)')
   .allowExcessArguments(false)
-  .description('List a task definition\'s corrections in force, oldest first, whole, with who recorded each, why and where it came from (--retired: the retired ones)')
+  .description('List a playbook\'s corrections in force, oldest first, whole, with who recorded each, why and where it came from (--retired: the retired ones)')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip correction list draft-article --workspace-id content
-  $ rip correction list draft-article --workspace-id content --retired
+  $ rip correction list "Write an article" --workspace-id content
+  $ rip correction list "Write an article" --workspace-id content --retired
 `)
-  .action(wrapCommand(async (definitionRef, options) => {
+  .action(wrapCommand(async (playbookRef, options) => {
     const { correctionList } = await import('./commands/correction.js');
-    await correctionList(definitionRef, options);
+    await correctionList(playbookRef, options);
   }));
 
 // ── output commands ──────────────────────────────────────────────────
@@ -3085,7 +3175,7 @@ output
 // built, not written out, so the retirement grep (`planning/plans/2026-11-27-jobs-deletion-plan.md`)
 // finds no live job flag in the CLI.
 const JOB_OPTION = '--' + 'job';
-const JOBS_REMOVED = 'Jobs were removed: a task type\'s definition says how the work is done. To pick up work, run rip task next --workspace-id <id>.';
+const JOBS_REMOVED = 'Jobs were removed: a task follows a playbook (--playbook), which says how the work is done. To pick up work, run rip task next --workspace-id <id>.';
 // An output has no work to pick up: its line names the task it came from, as the server's refusal does.
 const OUTPUT_JOBS_REMOVED = 'Jobs were removed: an output belongs to its workspace and, when it names one, its task. Name the task with --task, and filter by agent, kind, label or task.';
 for (const [group, names, line] of [[task, ['list', 'add', 'update', 'start', 'submit', 'report'], JOBS_REMOVED], [output, ['record', 'list'], OUTPUT_JOBS_REMOVED]] as const) {
@@ -3344,7 +3434,7 @@ withWhy(workspaceMember
   .option('--role <role>', 'viewer | collaborator (default collaborator)')
   .option('--note <text>', 'A short note for the person (at most 280 characters): in the invite email and on the invite page')
   .allowExcessArguments(false)
-  .description('Add or invite someone as a collaborator (the default: works on everything in the workspace: files, folders, tables, tasks and outputs) or a viewer (reads everything and posts messages). Someone added is a guest: neither role adds people, sets a public link, chooses the guide or writes task definitions or triggers. Only the workspace\'s owner or a member of the team that owns it adds (a guest is refused GUEST_FORBIDDEN). Anyone but another account of the account\'s operator (the same person) is invited: Tokenrip emails the invite, naming your verified address, and prints its link; the invite waits until the person presses Join on the invite page in their own browser, and no agent can join for them')
+  .description('Add or invite someone as a collaborator (the default: works on everything in the workspace: files, folders, tables, tasks and outputs) or a viewer (reads everything and posts messages). Someone added is a guest: neither role adds people, sets a public link, chooses the guide or writes playbooks or rules (triggers). Only the workspace\'s owner or a member of the team that owns it adds (a guest is refused GUEST_FORBIDDEN). Anyone but another account of the account\'s operator (the same person) is invited: Tokenrip emails the invite, naming your verified address, and prints its link; the invite waits until the person presses Join on the invite page in their own browser, and no agent can join for them')
   .action(wrapCommand(async (ws, member, options) => {
     const { workspaceMemberAdd } = await import('./commands/workspace.js');
     await workspaceMemberAdd(ws, member, options);

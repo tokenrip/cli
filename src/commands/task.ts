@@ -1,7 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError, type DomainErrorDetails } from '../errors.js';
-import { parseRevision } from '../input.js';
+import { parseRevision, playbookFlag } from '../input.js';
 import { textFrom } from '../text-input.js';
 import { formatDecision, formatTask, formatTaskList, formatTaskStarted, formatTaskTimeline } from '../formatters.js';
 
@@ -9,8 +9,8 @@ export interface TaskListOptions {
   /** The workspace; without it (and without `parentId`), the server's: the only one the caller reads. */
   workspaceId?: string;
   status?: string;
-  /** Only tasks of this type (a free tag). */
-  type?: string;
+  /** Only tasks that follow this playbook: its id, its name or its shorthand (playbooks plan P4). */
+  playbook?: string;
   /** Only tasks with all of these labels: `--label`, repeated or a comma list. */
   label?: string[];
   mine?: boolean;
@@ -40,8 +40,8 @@ export interface TaskAddOptions {
   reviewer?: string;
   /** A task this one belongs under: its workspace is the new task's. */
   parentId?: string;
-  /** What kind of work it is: a free tag agents filter on. */
-  type?: string;
+  /** The playbook it follows: its id, its name or its shorthand (playbooks plan P4); its defaults fill the doer and reviewer left out. */
+  playbook?: string;
   /** Labels: the person's own words for grouping work (`--label`, repeatable). */
   label?: string[];
   body?: string;
@@ -69,8 +69,8 @@ export interface TaskUpdateOptions {
   bodyFile?: string;
   assignee?: string;
   reviewer?: string;
-  /** A type to set, or `false` (`--no-type`) to clear it. */
-  type?: string | false;
+  /** A playbook to follow (its id, its name or its shorthand), or `false` (`--no-playbook`) to follow none. */
+  playbook?: string | false;
   /** Labels to add and to remove (`--add-label`, `--remove-label`, each repeatable). */
   addLabel?: string[];
   removeLabel?: string[];
@@ -117,19 +117,25 @@ export function labelFlags(values: string[] | undefined): string[] {
 }
 
 /**
- * A follow-on as the API takes it (chains and triggers plan M4): a type, a doer, or both, with an
- * optional title and delay (task scheduling plan M8: the started task waits that long, Scheduled).
+ * A follow-on as the API takes it (chains and triggers plan M4; a playbook in place of a type, playbooks
+ * plan P4): a playbook (its id, its name or its shorthand), a doer, or both, with an optional title and delay (task
+ * scheduling plan M8: the started task waits that long, Scheduled).
  */
-export type FollowOnBody = { type?: string; assignee?: string; title?: string; delay?: string };
+export type FollowOnBody = { playbook?: string; assignee?: string; title?: string; delay?: string };
 
-const FOLLOW_ON_KEYS = new Set(['type', 'assignee', 'title', 'delay']);
+const FOLLOW_ON_KEYS = new Set(['playbook', 'assignee', 'title', 'delay']);
+
+/** The retired spellings of a follow-on's playbook (playbooks plan P4), refused before any request: never sent as a playbook. */
+const THEN_START_TYPE_RETIRED = '--then-start type:<type> is now --then-start playbook:<name|id>: a type is now a playbook\'s name (rip playbook list).';
+const THEN_START_JSON_TYPE_RETIRED = '--then-start takes "playbook" where it took "type": {"playbook":"<name|id>","assignee":"…","title":"…","delay":"3d"} (rip playbook list).';
 
 /**
  * `--then-start` (repeatable), `--no-then-start` and, on update, `--default-then-start` as the API's
  * `thenStart` (chains and triggers plan M9): a list of follow-ons (each value a doer, `me`, an alias or
- * `agent:<name>`; `type:<type>`; or a JSON object with `type`, `assignee`, `title` and `delay`), `[]` for
+ * `agent:<name>`; `playbook:<name|id>`; or a JSON object with `playbook`, `assignee`, `title` and `delay`), `[]` for
  * nothing follows (`false`, from `--no-then-start`), or `null` for the default. Undefined sends none, so
- * the list stays as it is. The server checks each entry (a live type, a doer who can hold the role).
+ * the list stays as it is. The server checks each entry (a live playbook, a doer who can hold the role). The
+ * retired `type:<type>` and a JSON `type` are refused here, naming the playbook spelling.
  */
 export function thenStartBody(values: string[] | false | undefined, defaultThenStart?: boolean): FollowOnBody[] | null | undefined {
   if (defaultThenStart) {
@@ -141,18 +147,20 @@ export function thenStartBody(values: string[] | false | undefined, defaultThenS
   return values.map((value) => {
     if (/^\s*[[{]/.test(value)) {
       let parsed: unknown;
-      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"type": "...", "assignee": "...", "title": "...", "delay": "3d"}.`); }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalid('--then-start takes one follow-on (a JSON object, a doer or type:<type>); repeat it for more, not a JSON array.');
+      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"playbook": "...", "assignee": "...", "title": "...", "delay": "3d"}.`); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalid('--then-start takes one follow-on (a JSON object, a doer or playbook:<name|id>); repeat it for more, not a JSON array.');
+      if (Object.hasOwn(parsed, 'type')) throw invalid(THEN_START_JSON_TYPE_RETIRED);
       const extra = Object.keys(parsed).filter((key) => !FOLLOW_ON_KEYS.has(key));
-      if (extra.length) throw invalid(`--then-start names a follow-on by type, assignee, title and delay only, not ${extra.join(', ')}.`);
+      if (extra.length) throw invalid(`--then-start names a follow-on by playbook, assignee, title and delay only, not ${extra.join(', ')}.`);
       return parsed as FollowOnBody;
     }
-    if (value.startsWith('type:')) {
-      const type = value.slice('type:'.length);
-      if (!type) throw invalid('--then-start type:<type> needs the type: a type with a task definition here (rip definition list).');
-      return { type };
+    if (value.startsWith('type:')) throw invalid(THEN_START_TYPE_RETIRED);
+    if (value.startsWith('playbook:')) {
+      const playbook = value.slice('playbook:'.length);
+      if (!playbook.trim()) throw invalid('--then-start playbook:<name|id> needs the playbook: its id, its name or its shorthand (rip playbook list).');
+      return { playbook };
     }
-    if (!value.trim()) throw invalid('--then-start needs a doer (me, @alias, agent:<name>), type:<type> or a JSON follow-on.');
+    if (!value.trim()) throw invalid('--then-start needs a doer (me, @alias, agent:<name>), playbook:<name|id> or a JSON follow-on.');
     return { assignee: value };
   });
 }
@@ -169,7 +177,7 @@ export async function taskList(options: TaskListOptions): Promise<void> {
   const { client } = requireAuthClient();
   const q = new URLSearchParams(home(options));
   if (options.status) q.set('status', options.status);
-  if (options.type) q.set('type', options.type);
+  if (options.playbook !== undefined) q.set('playbook', playbookFlag(options.playbook));
   const labels = labelFlags(options.label);
   if (labels.length) q.set('labels', labels.join(','));
   if (options.mine) q.set('assignee', 'me');
@@ -236,7 +244,7 @@ export async function taskAdd(title: string, options: TaskAddOptions): Promise<v
   // `me`, account ids, aliases and every `agent:` form pass through; the server resolves them.
   if (options.assignee) body.assignee = options.assignee;
   if (options.reviewer) body.reviewer = options.reviewer;
-  if (options.type) body.type = options.type;
+  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
   const labels = labelFlags(options.label);
   if (labels.length) body.labels = labels;
   if (text) body.body = text;
@@ -285,7 +293,7 @@ export async function taskUpdate(id: string, options: TaskUpdateOptions): Promis
   if (text !== undefined) body.body = text;
   if (options.assignee !== undefined) body.assignee = options.assignee;
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
-  if (options.type !== undefined) body.type = options.type === false ? null : options.type;
+  if (options.playbook !== undefined) body.playbook = options.playbook === false ? null : playbookFlag(options.playbook);
   const addLabels = labelFlags(options.addLabel);
   if (addLabels.length) body.addLabels = addLabels;
   const removeLabels = labelFlags(options.removeLabel);
@@ -324,7 +332,7 @@ export interface TaskNextOptions {
 /**
  * Next (task definitions plan M4): the first task that waits on this agent in the workspace, a
  * review to decide, then a task to do. A task is started under the lease; a review comes
- * back as it stands, not started. It arrives with its type's definition and instructions. When nothing
+ * back as it stands, not started. It arrives with its playbook and instructions. When nothing
  * was free to take just now (none waits, or the one that does was locked by another write) it prints
  * "No task" with the tasks this agent holds there, and exits 0.
  */
@@ -489,8 +497,8 @@ export interface TaskSubmitOptions {
   comment?: string;
   /** `--comment-file`: the comment from a file, verbatim (`-`: stdin). */
   commentFile?: string;
-  /** What kind of work it is; on an existing task, set only when it has none. */
-  type?: string;
+  /** The playbook it follows (its id, its name or its shorthand); on an existing task, set only when it has none. */
+  playbook?: string;
   /** Whom the review is addressed to; the account's operator when neither you nor the task names one. */
   reviewer?: string;
   /** `artifact:<id>[@version]` or `url:<https://…>`, repeatable. */
@@ -546,7 +554,7 @@ export async function taskSubmit(id: string | undefined, options: TaskSubmitOpti
   if (draftArtifacts.length) body.draftArtifacts = draftArtifacts;
   if (options.verb !== undefined) body.approveVerb = options.verb;
   if (comment !== undefined) body.comment = comment;
-  if (options.type !== undefined) body.type = options.type;
+  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
   if (links.length) body.links = links;
   if (thenStart !== undefined) body.thenStart = thenStart;
@@ -565,8 +573,8 @@ export interface TaskAskOptions {
   questionFile?: string;
   /** `--option <label>`, repeatable: the choices, in the order given, each one label (a comma stays in it). */
   option?: string[];
-  /** What kind of work it is; on an existing task, set only when it has none. */
-  type?: string;
+  /** The playbook it follows (its id, its name or its shorthand); on an existing task, set only when it has none. */
+  playbook?: string;
   /** Who answers; the account's operator when neither you nor the task names one, never you. */
   reviewer?: string;
 }
@@ -590,7 +598,7 @@ export async function taskAsk(id: string | undefined, options: TaskAskOptions): 
   }
   body.question = question;
   if (options.option?.length) body.options = options.option;
-  if (options.type !== undefined) body.type = options.type;
+  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'ask'), body);
@@ -605,8 +613,8 @@ export interface TaskReportOptions extends TaskResultOptions {
   body?: string;
   /** `--body-file`: a new report's details from a file, verbatim (`-`: stdin). */
   bodyFile?: string;
-  /** A new report: what kind of work it was. */
-  type?: string;
+  /** A new report: the playbook it followed (its id, its name or its shorthand). */
+  playbook?: string;
   /** A new report: its labels (`--label`, repeatable). */
   label?: string[];
   link?: string[];
@@ -614,7 +622,7 @@ export interface TaskReportOptions extends TaskResultOptions {
 
 /** Report work already done that needed no approval: a new task born Done, or a later result on a Done task. */
 export async function taskReport(id: string | undefined, options: TaskReportOptions): Promise<void> {
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', bodyFile: '--body-file', type: '--type', label: '--label' }, 'report');
+  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', bodyFile: '--body-file', playbook: '--playbook', label: '--label' }, 'report');
   const links = parseLinkFlags(options.link);
   const result = resultOf(options);
   const details = textFrom(options.body, options.bodyFile, { inline: '--body', file: '--body-file' });
@@ -623,7 +631,7 @@ export async function taskReport(id: string | undefined, options: TaskReportOpti
     Object.assign(body, home(options));
     body.title = options.title;
     if (details !== undefined) body.body = details;
-    if (options.type !== undefined) body.type = options.type;
+    if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
     const labels = labelFlags(options.label);
     if (labels.length) body.labels = labels;
   }
@@ -653,7 +661,7 @@ export interface TaskDecideOptions {
   editArtifact?: string[];
   /** Approve only: what starts when it is done, replacing the task's list in the same write (`false`: nothing). */
   thenStart?: string[] | false;
-  /** Any decision: one correction recorded on the type's definition in the same write, this round its source (corrections and outcomes plan M12). */
+  /** Any decision: one correction recorded on the task's playbook in the same write, this round its source (corrections and outcomes plan M12). */
   correction?: string;
 }
 

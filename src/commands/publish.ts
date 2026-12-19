@@ -56,6 +56,7 @@ export function artifactCreatedPayload(
   data: {
     id: string; url?: string; name?: string | null; numbered?: unknown; title?: string | null; type?: string; currentVersionId?: string; alias?: string; rawUrl?: string | null; publicUrl?: string;
     workspaceId?: string; workspaceRevision?: number; description?: string | null; descriptionCut?: boolean; hints?: unknown[];
+    contentLinks?: unknown; linksMatched?: unknown;
   },
   url: string,
   aliasFallback: string | undefined,
@@ -74,6 +75,15 @@ export function artifactCreatedPayload(
     publicUrl: data.publicUrl ?? null,
     ...(data.workspaceId ? { workspaceId: data.workspaceId, workspaceRevision: data.workspaceRevision } : {}),
     ...(data.hints ? { hints: data.hints } : {}),
+    ...linkFields(data),
+  };
+}
+
+/** A write's links (links plan L6) as the server sent them: the save's receipt (`contentLinks`) and what its name matched (`linksMatched`), each only when sent. */
+export function linkFields(data: { contentLinks?: unknown; linksMatched?: unknown }): Record<string, unknown> {
+  return {
+    ...(data.contentLinks === undefined ? {} : { contentLinks: data.contentLinks }),
+    ...(data.linksMatched === undefined ? {} : { linksMatched: data.linksMatched }),
   };
 }
 

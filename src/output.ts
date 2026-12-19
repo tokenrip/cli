@@ -1,5 +1,5 @@
-import { CliError, toCliError, type EntryRemovalDetails, type ItemCandidateDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
-import { choiceWords, formatReadable, principalWho, taskAnswerLines, taskHolderLine, verdictWords, type Formatter } from './formatters.js';
+import { CliError, toCliError, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { choiceWords, formatReadable, playbookName, principalWho, taskAnswerLines, taskHolderLine, terminalText, verdictWords, type Formatter } from './formatters.js';
 
 let forceJson = false;
 let configHuman = false;
@@ -54,10 +54,43 @@ function requiredField(code: string, field: string): boolean {
   return code === 'PRECONDITION_REQUIRED' || (code === 'INVALID_SCOPE' && field === 'workspaceId');
 }
 
-/** What a refusal's `available` lists, by its code and field: a follow-on's types with a definition, a filter's declared values, else a table's columns. */
-function availableLabel(code: string, field: string | undefined): string {
-  if (field === 'thenStart') return 'Types with a task definition';
+/** What a refusal's `available` lists, by its code: a filter's declared values, else a table's columns. */
+function availableLabel(code: string): string {
   return code === 'INVALID_FILTER' ? 'Declared values' : 'Available columns';
+}
+
+/** A workspace as a playbook refusal names it: "Content (content)", its name cleaned for the terminal. */
+function playbookWorkspaceWords(ws: PlaybookWorkspaceDetails): string {
+  const name = terminalText(ws.name).trim();
+  return name ? `${name} (${ws.slug})` : ws.slug;
+}
+
+/** A playbook a refusal names: "Write a blog post  [<id>]", with archived and its workspace when sent. */
+function playbookRefWords(p: PlaybookRefDetails): string {
+  return `${playbookName(p.name)}  [${p.id}]${p.archived ? '  archived' : ''}${p.workspace ? `, in ${playbookWorkspaceWords(p.workspace)}` : ''}`;
+}
+
+/** The lines a playbook miss or ambiguity prints (playbooks plan P4): its workspace, each candidate by id and name, and the list read for the rest. */
+function playbookChoiceLines(details: DomainErrorDetails): string[] {
+  const lines: string[] = [];
+  if (details.workspace) lines.push(`Workspace: ${playbookWorkspaceWords(details.workspace)}  [${details.workspace.id}]`);
+  for (const c of (details.candidates ?? []) as PlaybookCandidateDetails[]) {
+    const where = details.workspace?.id === c.workspace.id ? '' : `  in ${playbookWorkspaceWords(c.workspace)}`;
+    lines.push(`Candidate: ${c.id}  ${playbookName(c.name)}${c.shorthand ? `  (shorthand ${terminalText(c.shorthand)})` : ''}${where}${c.archived ? ', archived' : ''}`);
+  }
+  if (details.list) {
+    const flags = [`--workspace-id ${details.list.workspaceId}`,
+      // The reference as the server spells it back: free text, cleaned for the terminal before it is quoted.
+      ...(details.list.q !== null ? [`--search ${shellWord(terminalText(details.list.q))}`] : []),
+      ...(details.list.archived !== 'live' ? [`--archived ${details.list.archived}`] : [])];
+    lines.push(`${details.more ? 'More' : 'List'}: rip playbook list ${flags.join(' ')}`);
+  } else if (details.more) lines.push('More: name the workspace (--workspace-id) to see the rest');
+  return lines;
+}
+
+/** A value as one shell word: as it is when it needs no quoting, else single-quoted. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9_./:@-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 export function outputError(err: CliError): never {
@@ -68,7 +101,9 @@ export function outputError(err: CliError): never {
       ...(err.partial ? { partial: err.partial } : {}),
     }));
   } else {
-    console.error(`Error [${err.code}]: ${err.message}`);
+    // The server's message can spell back free text a member chose (a playbook's name): cleaned for the
+    // terminal, its lines kept; --json prints it as sent.
+    console.error(`Error [${err.code}]: ${terminalText(err.message, true)}`);
     const details = err.details;
     if (details && !Array.isArray(details) && ('elapsedMs' in details || 'timeoutMs' in details || 'transportCode' in details || 'responseReceived' in details)) {
       if (details.elapsedMs !== undefined) console.error(`Elapsed: ${Math.round(details.elapsedMs)} ms`);
@@ -90,17 +125,23 @@ export function outputError(err: CliError): never {
       if (err.code === 'PRECONDITION_REQUIRED' && details.field) console.error(`Required field: ${details.field} (${flagOf(details.field)}).`);
       // Any refusal naming its input (self-describing responses M2); a precondition and a scope keep their own line.
       if (details.field && !requiredField(err.code, details.field)) console.error(`Field: ${details.field}${details.path ? ` (${details.path})` : ''}`);
-      if (details.available) console.error(`${availableLabel(err.code, details.field)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? (details.field === 'thenStart' ? ' (more: rip definition list --workspace-id <ws>)' : " (more in the table's schema)") : ''}`);
+      if (details.available) console.error(`${availableLabel(err.code)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? " (more in the table's schema)" : ''}`);
       if (details.column !== undefined) console.error(`Header column ${details.column}`);
       if (err.code === 'INVALID_SCOPE' && details.field === 'workspaceId') console.error(`Required field: ${details.field}. Supply the workspace identity or omit workspace-only fields.`);
       if (details.fields?.length) console.error(`Omit incompatible fields: ${details.fields.join(', ')}. ${err.code === 'INELIGIBLE_STORAGE' ? 'Workspace content cannot use independently public storage.' : 'To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link'}`);
       if (details.reason) console.error(`Reason: ${details.reason}`);
+      // Playbooks plan P4: the other input of a call in two workspaces, and a reference that changed under the lock.
+      if (details.other) console.error(`Other input: ${details.other} (in another workspace)`);
+      if (details.resolved && details.now && typeof details.now === 'object') {
+        console.error(`Named then: ${playbookName(details.resolved.name)}  [${details.resolved.id}]`);
+        console.error(`Names now:  ${playbookName(details.now.name)}  [${details.now.id}]`);
+      }
       // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the
       // question's choices numbered as --option takes them, printed without their control characters.
       if (details.asks) console.error(`Round asks: ${details.asks === 'answer' ? 'an answer to a question' : 'approval of a draft'}`);
       if (details.options) console.error(details.options.length ? ['Choices:', ...details.options.map((option) => `  ${choiceWords(option)}`)].join('\n') : 'Choices: none');
       // A time not after now (task scheduling plan M8): the server's clock it was compared with.
-      if (details.now) console.error(`Now: ${details.now}`);
+      if (typeof details.now === 'string') console.error(`Now: ${details.now}`);
       if (err.code === 'VERSION_IN_USE' && details.task) console.error(`In use by: task ${details.task}, round ${details.round}`);
       // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
       // holder, reviewer and status are the ones printed when it has them; the top-level fields an
@@ -111,11 +152,14 @@ export function outputError(err: CliError): never {
       // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
       if (details.trigger) console.error(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
       if (details.output) console.error(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
-      // Corrections and outcomes plan M12: a full definition with its page, a full output, a fold naming corrections not in force.
-      if (err.code === 'CORRECTIONS_FULL' && details.definition) {
-        console.error(`Corrections: ${details.inForce} of ${details.limit} in force on ${details.definition.type}  [${details.definition.id}]`);
+      // Corrections and outcomes plan M12: a full playbook with its page, a full output, a fold naming corrections not in force.
+      if (err.code === 'CORRECTIONS_FULL' && details.playbook) {
+        console.error(`Corrections: ${details.inForce} of ${details.limit} in force on ${playbookName(details.playbook.name)}  [${details.playbook.id}]`);
         console.error(`Page: ${details.page}`);
       }
+      // Playbooks plan P4: the playbook holding a name, an archived one, or the reviewed one a refusal is about.
+      if (err.code === 'PLAYBOOK_NAME_TAKEN' && details.playbook) console.error(`Held by: ${playbookRefWords(details.playbook)}`);
+      else if (err.code !== 'CORRECTIONS_FULL' && details.playbook) console.error(`Playbook: ${playbookRefWords(details.playbook)}`);
       if (err.code === 'OUTCOMES_FULL' && details.count !== undefined) console.error(`Outcomes: ${details.count} of ${details.limit} on this output`);
       if (details.corrections?.length) console.error(`Not in force: ${details.corrections.join(', ')}`);
       // Lists plan M10: the entries a call named that are not there or not open, and who removed one.
@@ -145,10 +189,15 @@ export function outputError(err: CliError): never {
       if (err.code === 'INVALID_ASSIGNEE' || err.code === 'INVALID_REVIEWER') {
         const named = (details.candidates ?? []) as PrincipalCandidateDetails[];
         if (named.length) console.error(`Candidates: ${named.map(principalCandidateWords).join(', ')}`);
+      } else if (err.code === 'PLAYBOOK_NOT_FOUND' || isPlaybookChoices(details)) {
+        for (const line of playbookChoiceLines(details)) console.error(line);
       } else {
         for (const candidate of (details.candidates ?? []) as Array<WorkspaceCandidateDetails | ItemCandidateDetails>) {
           if (!('slug' in candidate)) {
-            console.error(`Candidate: ${candidate.id}  ${candidate.title ?? 'Untitled'}`);
+            // A links read's candidate names its kind and folder too: the repair needs both.
+            const kind = candidate.kind ? `  ${candidate.kind}` : '';
+            const folder = candidate.folder === undefined ? '' : `  ${candidate.folder === null ? '(unfiled)' : `in ${terminalText(candidate.folder)}`}`;
+            console.error(`Candidate: ${candidate.id}${kind}  ${candidate.title == null ? 'Untitled' : terminalText(candidate.title)}${folder}`);
             continue;
           }
           // An ambiguous slug's workspaces say whose each is; a WORKSPACE_REQUIRED's give the slug to send.
@@ -170,6 +219,11 @@ export function outputError(err: CliError): never {
   if (hint) console.error(`Hint: ${hint}`);
 
   process.exit(1);
+}
+
+/** Whether a refusal's candidates are playbooks (an ambiguous playbook reference), told by their `workspace`. */
+function isPlaybookChoices(details: DomainErrorDetails): boolean {
+  return Array.isArray(details.candidates) && details.candidates.length > 0 && details.candidates.every((c) => 'workspace' in c);
 }
 
 /** The flag that sends a contract field: its name in kebab case (`expectedRevision` → `--expected-revision`), as every command spells it. */
@@ -218,6 +272,9 @@ export const THREAD_NOT_FOUND_ID_HINT = '`rip thread list <workspace>` lists the
  */
 export const FILE_NAME_TAKEN_HINT = "A file's name is unique in its folder, ignoring capitals. Update the file that holds it (`rip artifact update <id> <file>`), or choose another name with --name.";
 
+/** An ambiguous playbook reference: the Candidate lines name each by id. */
+export const PLAYBOOK_AMBIGUOUS_HINT = 'Name the playbook by its id: a Candidate line above.';
+
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
@@ -225,6 +282,15 @@ function errorHint(err: CliError): string | undefined {
   if (err.code === 'RATE_LIMITED' && (!err.details || Array.isArray(err.details) || err.details.retryAfterSeconds === undefined)) return RATE_LIMITED_WAITLESS_HINT;
   if (err.code === 'THREAD_NOT_FOUND' && err.details && !Array.isArray(err.details) && err.details.field === 'id') return THREAD_NOT_FOUND_ID_HINT;
   if (err.code === 'NAME_TAKEN' && err.details && !Array.isArray(err.details) && (err.details.field === 'name' || err.details.id || err.details.name)) return FILE_NAME_TAKEN_HINT;
+  const details = err.details && !Array.isArray(err.details) ? err.details : undefined;
+  // Playbooks plan P4: an ambiguous playbook, and the playbook holding a name, named by id in the command to run.
+  if (err.code === 'AMBIGUOUS_REFERENCE' && details && isPlaybookChoices(details)) return PLAYBOOK_AMBIGUOUS_HINT;
+  if (err.code === 'PLAYBOOK_NAME_TAKEN' && details?.playbook) {
+    return details.playbook.archived
+      ? `rip playbook update ${details.playbook.id} --restore --why "…" brings it back (its name with it); or choose another name.`
+      : `Update that one (rip playbook update ${details.playbook.id} …), or choose another name.`;
+  }
+  if (err.code === 'PLAYBOOK_ARCHIVED' && details?.playbook) return `rip playbook update ${details.playbook.id} --restore --why "…" brings it back (no revision needed); or name a live playbook (rip playbook list).`;
   return ERROR_HINTS[err.code];
 }
 
@@ -275,7 +341,7 @@ export const ERROR_HINTS: Record<string, string> = {
   TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. `rip task show <id>` shows where it stands.',
   REVIEW_NOT_YOURS: 'An agent decides only a review addressed to it, never its own submission: `rip task list --workspace-id <ws> --reviewer me` lists the reviews addressed to this agent. A person decides reviews in the dashboard.',
   INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle). Reason says why this one was refused; Candidates lists whom you can name.',
-  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its type\'s task definition names, else to the account\'s operator.',
+  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its playbook names, else to the account\'s operator.',
   TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
   TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`.',
@@ -285,17 +351,18 @@ export const ERROR_HINTS: Record<string, string> = {
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
   OUTPUT_NOT_SENT: 'Nothing was recorded: only a sent output takes outcomes. A claim (sending) is settled first, `rip output update <id> --status sent` once it went out; a failed one did not go out.',
   OUTCOMES_FULL: 'Nothing was recorded: an output holds at most 50 outcomes. An outcome is one point, its window in its metric\'s name (likes.7d, likes.28d); a table holds a series.',
-  CORRECTIONS_FULL: 'Nothing was recorded. Room comes from updated instructions that may wait on the definition\'s page, which a person accepts there, from including some in new instructions (`rip definition update <definition> --instructions-file <file> --includes <id> --expected-revision <n> --why "…"`), or from retiring one (`rip correction retire <id> --why "…"`); `rip correction list <definition>` lists those in force; then this can be added again. On a decision (`rip task decide --correction`) nothing was decided: send the decision again without --correction.',
-  CORRECTION_NOT_FOUND: 'No correction you can read has that id: `rip correction list <definition>` lists them by id (`--retired` the retired ones).',
-  CORRECTION_NOT_IN_FORCE: 'Nothing was saved. `rip definition show <definition>` lists the corrections in force: name with --includes only those the new text works in.',
-  NO_LIVE_DEFINITION: 'Nothing was decided. Send the decision again without --correction. To keep the point for every task of a type, define the type first (`rip definition create <type> --workspace-id <ws>`), then `rip correction add`.',
-  DEFINITION_ARCHIVED: 'Nothing was recorded. Restore the definition first (`rip definition update <definition> --restore --why "…"`; no revision needed), or record it on a live one; on a decision, send it again without --correction.',
-  DEFINITION_TYPE_TAKEN: 'This type already has a task definition here, an archived one included: change that one with `rip definition update <type> --workspace-id <ws>` (`--expected-revision <n>` to replace its purpose or instructions; `--restore` brings back an archived one, no revision needed; `rip definition list --workspace-id <ws> --archived` lists them).',
-  TRIGGER_EXISTS: 'A task definition has one trigger per when: the one named above holds it. A trigger\'s when is never edited; `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` switches it, and `rip trigger update <id> --delay <length> --why "…"` changes its delay (`rip trigger list --workspace-id <ws> --definition <type>` lists them).',
+  CORRECTIONS_FULL: 'Nothing was recorded. Room comes from updated instructions that may wait on the playbook\'s page, which a person accepts there, from including some in new instructions (`rip playbook update <playbook> --instructions-file <file> --includes <id> --expected-revision <n> --why "…"`), or from retiring one (`rip correction retire <id> --why "…"`); `rip correction list <playbook>` lists those in force; then this can be added again. On a decision (`rip task decide --correction`) nothing was decided: send the decision again without --correction.',
+  CORRECTION_NOT_FOUND: 'No correction you can read has that id: `rip correction list <playbook>` lists them by id (`--retired` the retired ones).',
+  CORRECTION_NOT_IN_FORCE: 'Nothing was saved. `rip playbook show <playbook>` lists the corrections in force: name with --includes only those the new text works in.',
+  NO_LIVE_PLAYBOOK: 'Nothing was decided. Send the decision again without --correction. To keep the point for every task of a kind, give the task a playbook first (`rip task update <id> --playbook <name|id> --why "…"`; `rip playbook create <name>` makes one), then `rip correction add`.',
+  PLAYBOOK_ARCHIVED: 'An archived playbook takes no new work, rule or correction, and nothing was done. Restore it (`rip playbook update <id> --restore --why "…"`; no revision needed), or name a live one (`rip playbook list`).',
+  PLAYBOOK_NAME_TAKEN: 'A playbook\'s name is unique in its workspace, ignoring case, archived ones included: Held by names the one that has it. Update that one (`rip playbook update <id>`; `--restore` brings back an archived one), or choose another name.',
+  TRIGGER_EXISTS: 'A playbook has one rule per when: the one named above holds it. A rule\'s when is never edited; `rip trigger on <id> --why "…"` or `rip trigger off <id> --why "…"` switches it, and `rip trigger update <id> --delay <length> --why "…"` changes its delay (`rip trigger list --workspace-id <ws> --playbook <name|id>` lists them).',
   TRIGGER_NOT_FOUND: 'No trigger you can read has that id: `rip trigger list --workspace-id <ws>` lists them.',
-  DEFINITION_NOT_FOUND: 'No task definition you can read matches: name it by its id, or by its type with --workspace-id. `rip definition list --workspace-id <ws>` lists them.',
-  REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed definition; the message names the page where they do it.',
-  REVIEW_REQUIRED: 'This task\'s type is reviewed (its task definition requires it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report of this type is refused too: submit it, or report it without --type.',
+  PLAYBOOK_NOT_FOUND: 'No playbook you can read matches: send the id of a Candidate line, or list them (the More or List line; `rip playbook list --workspace-id <ws>`). Without a Candidate line, name the workspace (--workspace-id) to see its playbooks.',
+  REMOVED: 'That route was removed, and nothing was done: the message names what replaced it. An older CLI calls it: update with `rip update`.',
+  REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed playbook; the message names the page where they do it.',
+  REVIEW_REQUIRED: 'This task\'s playbook is reviewed (Playbook names it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report under a reviewed playbook is refused too: submit it, or report it without --playbook.',
   VERSION_IN_USE: "A task's review round uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round.",
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',

@@ -20,7 +20,7 @@ export interface DomainErrorDetails {
    */
   reason?: string;
   /** `INVALID_FIELD` on `scheduledFor` with `reason: 'past'`: the server's clock, which the time was not after. */
-  now?: string;
+  now?: string | { id: string; name: string };
   /**
    * `INVALID_FIELD` for a decision the open round does not take (agent requests to a person plan M6): what the
    * round asks of its reviewer, `approval` (approve or send back a draft) or `answer` (a question).
@@ -67,15 +67,14 @@ export interface DomainErrorDetails {
   /** `TRIGGER_EXISTS` (chains and triggers plan M9): the trigger that holds the when, and whether it is on. */
   trigger?: { id: string; on: boolean };
   /**
-   * `CORRECTIONS_FULL` (corrections and outcomes plan M1): the definition that is full, how many it holds
+   * `CORRECTIONS_FULL` (corrections and outcomes plan M1): with `playbook`, the one that is full, how many it holds
    * in force (`limit` the most it may) and its page, where a person includes them in new instructions or retires them. All four or none.
    */
-  definition?: { id: string; type: string };
   inForce?: number;
   page?: string;
   /** `OUTCOMES_FULL` (plan M6): how many outcomes the output holds (`limit` the most it may). Both or neither. */
   count?: number;
-  /** `CORRECTION_NOT_IN_FORCE` (plan M4): the corrections a fold named that are not in force on the definition, as sent. */
+  /** `CORRECTION_NOT_IN_FORCE` (plan M4): the corrections a fold named that are not in force on the playbook, as sent. */
   corrections?: string[];
   /**
    * `WORKSPACE_LIMIT_REACHED`: the owner held to its plan, the plan, and how many it allows and has.
@@ -118,6 +117,22 @@ export interface DomainErrorDetails {
   /** `INVALID_SCHEMA` on a CSV header: its 1-based column and which rule it broke. */
   column?: number;
   rule?: string;
+  /**
+   * A refusal naming a playbook (playbooks plan P4): the one it is about, by id and name. `PLAYBOOK_NAME_TAKEN`:
+   * the one holding the name, whether it is archived and its workspace. `PLAYBOOK_ARCHIVED`: the archived one.
+   * `REVIEW_REQUIRED` and a `reviewed_playbook` refusal: the reviewed playbook. `CORRECTIONS_FULL`: the full one.
+   */
+  playbook?: PlaybookRefDetails;
+  /** `PLAYBOOK_NOT_FOUND` in one workspace: that workspace. */
+  workspace?: PlaybookWorkspaceDetails;
+  /** `PLAYBOOK_NOT_FOUND` / `AMBIGUOUS_REFERENCE` on a playbook: more match than `candidates` lists. */
+  more?: boolean;
+  /** The same: the list read that shows the rest (`rip playbook list` with these filters); null when there is none. */
+  list?: PlaybookListRecoveryDetails | null;
+  /** `INVALID_FIELD` `workspaces_differ`: the other input, in another workspace. */
+  other?: string;
+  /** `CONFLICT` `reference_changed`: the playbook the reference named when the call began (`now` names the one it names now). */
+  resolved?: { id: string; name: string };
   /** `NOT_FOUND`: which kind of reference named nothing the caller can read. */
   resource?: string;
   /** `RATE_LIMITED`: what `limit` allows. */
@@ -131,7 +146,7 @@ export interface DomainErrorDetails {
    * prefix of a task's or a file's id: each it starts, by id and title.
    * `INVALID_ASSIGNEE` / `INVALID_REVIEWER`: who the caller could name instead.
    */
-  candidates?: Array<WorkspaceCandidateDetails | ItemCandidateDetails> | PrincipalCandidateDetails[];
+  candidates?: Array<WorkspaceCandidateDetails | ItemCandidateDetails> | PrincipalCandidateDetails[] | PlaybookCandidateDetails[];
   /** `WORKSPACE_REQUIRED`: more workspaces than `candidates` lists (`rip workspace list` lists them all). */
   candidatesTruncated?: true;
   /**
@@ -167,6 +182,34 @@ export interface DomainErrorDetails {
   /** `NAME_TAKEN`: the name of the file holding it (its id is `id`; file names plan M5). */
   name?: string;
 }
+/** A playbook a refusal names (the server's `{ id, name }`, with `archived` and `workspace` where it sends them), copied field by field. */
+export interface PlaybookRefDetails {
+  id: string;
+  name: string;
+  archived?: boolean;
+  workspace?: PlaybookWorkspaceDetails;
+}
+/** A workspace as a playbook refusal names it. */
+export interface PlaybookWorkspaceDetails {
+  id: string;
+  slug: string;
+  name: string;
+}
+/** One playbook a miss or an ambiguity offers (the server's `PlaybookChoice`): the field it answers, its id, name, workspace, archive and shorthand. */
+export interface PlaybookCandidateDetails {
+  field: string;
+  id: string;
+  name: string;
+  workspace: PlaybookWorkspaceDetails;
+  archived: boolean;
+  shorthand: string | null;
+}
+/** The list read that shows the rest of a miss's or an ambiguity's playbooks (the server's `PlaybookListRecovery`). */
+export interface PlaybookListRecoveryDetails {
+  workspaceId: string;
+  q: string | null;
+  archived: 'live' | 'archived' | 'any';
+}
 /** An entry that is not open, as `ENTRIES_NOT_OPEN` names it (the server's `entryRemoval` with the entry's id). */
 export interface EntryRemovalDetails {
   id: string;
@@ -191,6 +234,9 @@ export interface WorkspaceCandidateDetails {
 export interface ItemCandidateDetails {
   id: string;
   title: string | null;
+  /** A links read's ambiguous name: each candidate's kind and folder slug (null: unfiled), which its repair needs. */
+  kind?: 'file' | 'table' | 'playbook';
+  folder?: string | null;
 }
 /**
  * One principal a refusal offers (agent call friction plan M8, the server's `PrincipalCandidate`): an
@@ -203,12 +249,14 @@ export type PrincipalCandidateDetails =
   | { id: string; alias: string | null };
 /**
  * The server's `PRINCIPAL_REFUSAL_REASONS` (apps/backend/src/api/service/task-principal.ts). `tokenrip`:
- * the input named Tokenrip itself, which stands only as the doer of a definition whose routine is set
+ * the input named Tokenrip itself, which stands only as the doer of a playbook whose routine is set
  * (file assessments and cleanup plan M2); its message says what to name instead.
  */
 const PRINCIPAL_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['unknown', 'ambiguous', 'revoked', 'cannot_edit_tasks', 'tokenrip']);
-/** The server's `REVIEW_REFUSAL_REASONS` (apps/backend/src/db/models/task-vocabulary.ts): a task definition's review rule. */
-const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_type', 'person_only']);
+/** The server's `REVIEW_REFUSAL_REASONS` (apps/backend/src/db/models/task-vocabulary.ts): a playbook's review rule. */
+const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_playbook', 'person_only']);
+/** The server's `TextRefusal` (apps/backend/src/api/service/playbook-reference.ts): why text cannot be a playbook's name, description or reference. */
+const PLAYBOOK_TEXT_REASONS: ReadonlySet<unknown> = new Set(['empty', 'too_long', 'line_break', 'unstorable', 'control_character', 'unreachable_name']);
 
 /** The server's task principal projection (feed, review and instructions plan D3), copied field by field. */
 export interface TaskPrincipalDetails {
@@ -368,7 +416,8 @@ const CSV_COLUMN_RULES: ReadonlySet<string> = new Set(['column_name', 'duplicate
 const CSV_REASONS: ReadonlySet<string> = new Set(['unbalanced_quote', 'too_many_cells', 'too_many_rows', 'row_too_large']);
 /** The server's `NOT_FOUND_RESOURCES` (apps/backend/src/execution/failure.ts). */
 const NOT_FOUND_RESOURCES: ReadonlySet<string> = new Set([
-  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'team', 'account', 'connection', 'message', 'output', 'definition',
+  'artifact', 'folder', 'workspace', 'task', 'version', 'row', 'team', 'account', 'connection', 'message', 'output', 'playbook',
+  'trigger', 'correction', 'list', 'entry', 'thread',
 ]);
 /** The server's `ROW_QUERY_AVAILABLE_MAX` and `TABLE_COLUMN_NAME_MAX` (apps/backend/src/db/models/table-schema.ts). */
 const AVAILABLE_MAX = 259;
@@ -389,6 +438,9 @@ const FIELD_PATH = /^[a-zA-Z][a-zA-Z0-9_]*(\[\d{1,4}\]|\.[a-zA-Z][a-zA-Z0-9_]*)*
  */
 function namedFieldDetails(body: Record<string, unknown>): Pick<DomainErrorDetails, 'field' | 'path'> {
   const { field, path } = body;
+  // A playbook reference inside a field (playbooks plan P4): the server names it by its path, `when.playbook`
+  // or `thenStart[1].playbook`, so the refusal says which of several references missed.
+  if (typeof field === 'string' && !NAMED_FIELD.test(field) && field.length <= 128 && FIELD_PATH.test(field) && /[.\]]playbook$/.test(field)) return { field };
   if (typeof field !== 'string' || !NAMED_FIELD.test(field)) return {};
   const below = typeof path === 'string' && path.length <= 128 && (path.startsWith(`${field}.`) || path.startsWith(`${field}[`))
     && FIELD_PATH.test(path);
@@ -416,6 +468,19 @@ function inputRefusalDetails(code: string, body: Record<string, unknown>): Domai
   // A row larger than one row holds: its 1-based place among the data rows.
   if (code === 'INVALID_CSV' && body.reason === 'row_too_large' && count(body.row) && body.row > 0) details.row = body.row;
   if (code === 'INVALID_FIELD' && body.reason === 'tokenrip') details.reason = 'tokenrip';
+  // A playbook reference refused (playbooks plan P4): two inputs in two workspaces, with the other; a
+  // platform admin's filter that takes only an id. A reviewed playbook's refusal names the playbook.
+  if (code === 'INVALID_FIELD' && body.reason === 'workspaces_differ') {
+    details.reason = 'workspaces_differ';
+    if (typeof body.other === 'string' && body.other.length <= 128 && FIELD_PATH.test(body.other)) details.other = body.other;
+  }
+  if (code === 'INVALID_FIELD' && body.reason === 'id_required') details.reason = 'id_required';
+  // Text a playbook's name, description or reference cannot be (`TextRefusal`, playbook-reference.ts); the message says why.
+  if (code === 'INVALID_FIELD' && PLAYBOOK_TEXT_REASONS.has(body.reason)) details.reason = body.reason as string;
+  if (code === 'INVALID_FIELD' && body.reason === 'reviewed_playbook') {
+    const playbook = playbookRefDetails(body.playbook);
+    if (playbook) details.playbook = playbook;
+  }
   // A decision the open round does not take (agent requests to a person plan M6): its reason, what the round
   // asks, and on an option's refusal the question's choices, each checked; malformed choices go whole.
   if (code === 'INVALID_FIELD' && ROUND_REFUSAL_REASONS.has(body.reason)) {
@@ -471,6 +536,12 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     }
     const moved = notCurrentDetails(body);
     if (moved) Object.assign(details, moved);
+    // A reference that names another playbook under the write's lock (playbooks plan P4): both, by id and name.
+    if (body.reason === 'reference_changed') {
+      const resolved = playbookRefDetails(body.resolved);
+      const now = playbookRefDetails(body.now);
+      if (resolved && now) Object.assign(details, { reason: 'reference_changed', resolved: { id: resolved.id, name: resolved.name }, now: { id: now.id, name: now.name } });
+    }
   } else if ((code === 'WORKSPACE_AUTHORITY' || code === 'INELIGIBLE_STORAGE') && Array.isArray(body.fields)) {
     const allowed = code === 'INELIGIBLE_STORAGE' ? ['publicAsset'] : ['visibility', 'team', 'teams', 'folder'];
     const fields = [...new Set(body.fields.filter((field): field is string => typeof field === 'string' && allowed.includes(field)))].slice(0, 8);
@@ -495,8 +566,13 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       details.reason = body.reason as string;
       details.candidates = principalCandidateDetails(body.candidates);
     }
-    // A task definition's review rule refused the reviewer (task definitions plan M3): its reason alone.
+    // A playbook's review rule refused the reviewer: its reason alone.
     if (code === 'INVALID_REVIEWER' && REVIEW_REFUSAL_REASONS.has(body.reason)) details.reason = body.reason as string;
+    // The reviewed playbook a `REVIEW_REQUIRED` or a `reviewed_playbook` refusal names (playbooks plan P4).
+    if (code === 'REVIEW_REQUIRED' || (code === 'INVALID_REVIEWER' && body.reason === 'reviewed_playbook')) {
+      const playbook = playbookRefDetails(body.playbook);
+      if (playbook) details.playbook = playbook;
+    }
   } else if (code === 'WORKSPACE_LIMIT_REACHED') Object.assign(details, workspaceLimitDetails(body));
   else if (code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE') {
     // A per-call row limit: all three or none.
@@ -521,10 +597,27 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     // (the server's `details`, which the client lifts). None listed means none can be used here.
     details.candidates = workspaceRequiredCandidates(body.candidates);
     if (body.candidatesTruncated === true) details.candidatesTruncated = true;
+  } else if (code === 'PLAYBOOK_NOT_FOUND' || (code === 'AMBIGUOUS_REFERENCE' && isPlaybookChoiceList(body.candidates))) {
+    // A playbook reference that missed or matched several (playbooks plan P4): the candidates by id, the
+    // workspace of a miss, whether more match, and the list read that shows the rest.
+    const candidates = playbookCandidateDetails(body.candidates);
+    if (candidates.length) details.candidates = candidates;
+    const workspace = playbookWorkspaceDetails(body.workspace);
+    if (workspace) details.workspace = workspace;
+    if (typeof body.more === 'boolean') details.more = body.more;
+    if (body.list === null) details.list = null;
+    else {
+      const list = playbookListDetails(body.list);
+      if (list) details.list = list;
+    }
   } else if (code === 'AMBIGUOUS_REFERENCE') {
     // Trash restore's ambiguity names no candidates; a workspace slug's and an id prefix's do.
     const candidates = referenceCandidateDetails(body.candidates);
     if (candidates.length) details.candidates = candidates;
+  } else if (code === 'PLAYBOOK_NAME_TAKEN' || code === 'PLAYBOOK_ARCHIVED') {
+    // The playbook holding the name, or the archived one (playbooks plan P4).
+    const playbook = playbookRefDetails(body.playbook);
+    if (playbook) details.playbook = playbook;
   } else if (code === 'MAINTENANCE') {
     if (typeof body.until === 'string' && ISO_DATE.test(body.until)) details.until = body.until;
     if (count(body.retryAfterSeconds)) details.retryAfterSeconds = body.retryAfterSeconds;
@@ -662,20 +755,72 @@ function entryRemovalDetails(value: unknown): Omit<EntryRemovalDetails, 'id'> | 
 
 /** The server's `CORRECTIONS_IN_FORCE_MAX` (apps/backend/src/db/models/correction-vocabulary.ts): also the most a fold names. */
 const CORRECTIONS_IN_FORCE_MAX = 20;
-/** A task type as the server's `TAG_RULE` allows it (lowercase letters, digits, `-` and `_`, at most 64). */
-const TASK_TYPE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
- * `CORRECTIONS_FULL`'s details, all four or none: the definition (its id and type), how many it holds
+ * `CORRECTIONS_FULL`'s details, all four or none: the playbook (its id and name), how many it holds
  * in force, the most it may, and its page in the dashboard (an https address).
  */
 function correctionsFullDetails(body: Record<string, unknown>): DomainErrorDetails {
-  const definition = body.definition as Record<string, unknown> | undefined;
+  const playbook = playbookRefDetails(body.playbook);
   const { inForce, limit, page } = body;
-  if (!definition || typeof definition !== 'object' || typeof definition.id !== 'string' || !ANY_UUID.test(definition.id)
-    || typeof definition.type !== 'string' || !TASK_TYPE.test(definition.type)) return {};
+  if (!playbook) return {};
   if (!count(inForce) || !count(limit) || typeof page !== 'string' || page.length > 2048 || !/^https?:\/\/\S+$/.test(page)) return {};
-  return { definition: { id: definition.id, type: definition.type }, inForce, limit, page };
+  return { playbook: { id: playbook.id, name: playbook.name }, inForce, limit, page };
+}
+
+/** The server's `PLAYBOOK_NAME_MAX` (apps/backend/src/api/service/playbook-contract.ts): a name's most characters, counted as code points. */
+const PLAYBOOK_NAME_MAX = 160;
+/** A playbook's name as the server stores it: one line of 1 to 160 code points. It may hold control and bidi characters, which the terminal printing drops. */
+const playbookNameOk = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && withinCharacters(value, PLAYBOOK_NAME_MAX) && !/[\n\r]/.test(value);
+
+/** A workspace a playbook refusal names: `{ id, slug, name }`, each checked; anything malformed drops it. */
+function playbookWorkspaceDetails(value: unknown): PlaybookWorkspaceDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { id, slug, name } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || !ANY_UUID.test(id) || typeof slug !== 'string' || !SLUG.test(slug) || typeof name !== 'string' || name.length > NAME_MAX) return undefined;
+  return { id, slug, name };
+}
+
+/** A playbook a refusal names: its id and name, required; `archived` and `workspace` kept when well formed. */
+function playbookRefDetails(value: unknown): PlaybookRefDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const p = value as Record<string, unknown>;
+  if (typeof p.id !== 'string' || !ANY_UUID.test(p.id) || !playbookNameOk(p.name)) return undefined;
+  const workspace = playbookWorkspaceDetails(p.workspace);
+  return { id: p.id, name: p.name, ...(typeof p.archived === 'boolean' ? { archived: p.archived } : {}), ...(workspace ? { workspace } : {}) };
+}
+
+/** Whether an ambiguity's candidates are playbooks (each carries a workspace object), not workspaces or items. */
+function isPlaybookChoiceList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => !!entry && typeof entry === 'object'
+    && !!(entry as Record<string, unknown>).workspace && typeof (entry as Record<string, unknown>).workspace === 'object');
+}
+
+/** A miss's or an ambiguity's playbooks, each field checked; a malformed one is dropped whole. */
+function playbookCandidateDetails(value: unknown): PlaybookCandidateDetails[] {
+  if (!Array.isArray(value)) return [];
+  const candidates: PlaybookCandidateDetails[] = [];
+  for (const entry of value.slice(0, CANDIDATES_MAX)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const c = entry as Record<string, unknown>;
+    const workspace = playbookWorkspaceDetails(c.workspace);
+    if (typeof c.field !== 'string' || c.field.length > 128 || !FIELD_PATH.test(c.field) || typeof c.id !== 'string' || !ANY_UUID.test(c.id)
+      || !playbookNameOk(c.name) || !workspace || typeof c.archived !== 'boolean') continue;
+    // Its shorthand (the name lowercased, each run of spaces one hyphen; null when that is its name already).
+    const shorthand = playbookNameOk(c.shorthand) ? c.shorthand : null;
+    candidates.push({ field: c.field, id: c.id, name: c.name, workspace, archived: c.archived, shorthand });
+  }
+  return candidates;
+}
+
+/** The list read a miss or an ambiguity names, every field checked. */
+function playbookListDetails(value: unknown): PlaybookListRecoveryDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { workspaceId, q, archived } = value as Record<string, unknown>;
+  if (typeof workspaceId !== 'string' || !ANY_UUID.test(workspaceId)) return undefined;
+  if (q !== null && !playbookNameOk(q)) return undefined;
+  if (archived !== 'live' && archived !== 'archived' && archived !== 'any') return undefined;
+  return { workspaceId, q: q as string | null, archived };
 }
 
 /** The server's operation name on `KEY_ACCESS_LIMITED` (apps/backend/src/execution/failure.ts). */
@@ -910,10 +1055,16 @@ function referenceCandidateDetails(value: unknown): Array<WorkspaceCandidateDeta
   const candidates: Array<WorkspaceCandidateDetails | ItemCandidateDetails> = [];
   for (const entry of value.slice(0, CANDIDATES_MAX)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const { id, slug, name, home, title } = entry as Record<string, unknown>;
+    const { id, slug, name, home, title, kind, folder } = entry as Record<string, unknown>;
     if (typeof id !== 'string' || !ANY_UUID.test(id)) continue;
     if (slug === undefined && name === undefined && home === undefined) {
-      if (title === null || (typeof title === 'string' && [...title].length <= TITLE_MAX)) candidates.push({ id, title });
+      if (title === null || (typeof title === 'string' && [...title].length <= TITLE_MAX)) {
+        // A links read's candidate also says its kind and folder (`linkItemAmbiguous`); each kept only when well formed.
+        const item: ItemCandidateDetails = { id, title };
+        if (kind === 'file' || kind === 'table' || kind === 'playbook') item.kind = kind;
+        if (folder === null || (typeof folder === 'string' && folder.length <= NAME_MAX)) item.folder = folder;
+        candidates.push(item);
+      }
       continue;
     }
     if (typeof slug !== 'string' || !SLUG.test(slug)

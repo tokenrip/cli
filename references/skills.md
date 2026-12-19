@@ -86,11 +86,15 @@ Limits: 512 files and 16 MiB per version; paths are relative, at most 512 bytes.
 | `reason` | Fix |
 |---|---|
 | `missing_entry` | Add `SKILL.md` at the folder root |
-| `frontmatter` | Start `SKILL.md` with a `---` block holding `name:` and `description:` |
+| `frontmatter` | Start `SKILL.md` with a `---` block holding `name:` and `description:`: one YAML document of at most 4 KB, 100 lines and 256 `[` and `{` together, nested at most 32 deep, with no anchors, aliases or tags |
 | `name` | Use lowercase letters, digits and single hyphens (≤ 64), not shaped like a UUID |
 | `description` | Keep the description to 1–1024 characters |
 | `path` / `duplicate_path` | Use plain relative paths with no `.git`, `.svn`, `.hg` or `node_modules` folder; rename files so no two differ only by case, and no file is also a folder name |
 | `file_count` / `total_size` | Remove files |
+
+## A skill in a link
+
+A playbook's instructions or a workspace Markdown file can name a skill as a link: `[[skill:<name>]]` is the personal skill of the account that saves the text, `[[skill:<team>/<name>]]` that team's (no id form). The choice is kept when another writer saves the same words. The save's `Links:` prints who can open it, and `rip links skill <name-or-team/name> --backlinks` lists the files and playbooks that link it, in every workspace you read. A link never installs, runs or shares a skill and grants nobody access. See [workspaces.md § Links and backlinks](workspaces.md#links-and-backlinks).
 
 ## Link sharing
 

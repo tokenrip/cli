@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { formatTrashed, formatWorkspace, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
+import { formatTrashed, formatWorkspace, formatWorkspaceAdopted, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
 import { historyField, parseNonNegativeInteger } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -67,7 +67,7 @@ export async function workspaceAdopt(workspace: string, artifacts: string[], opt
     ...(options.folder !== undefined ? { folder: options.folder } : { artifactIds: artifacts.map(parseArtifactId) }),
     destinationFolderId: options.destinationFolderId,
   });
-  outputSuccess(data.data);
+  outputSuccess(data.data, formatWorkspaceAdopted);
 }
 /** `rip workspace guide set`: the file (id, alias or URL) becomes its own workspace's guide (`POST /v0/guide`). */
 export async function workspaceGuideSet(artifact: string): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.post('/v0/guide', { artifactId: parseArtifactId(artifact) }); outputSuccess(data.data, formatWorkspaceGuide); }

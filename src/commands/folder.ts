@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { formatFolder, formatFolderList, formatTrashed } from '../formatters.js';
+import { formatFolder, formatFolderList, formatTrashed, formatWithLinksMatched } from '../formatters.js';
 import { assertWorkspaceCreationScope, historyField, parseNonNegativeInteger } from '../input.js';
 import { CliError } from '../errors.js';
 import { resolveTeam } from '../teams.js';
@@ -132,6 +132,10 @@ export async function artifactMove(identifier: string, options: { folder?: strin
     ...optionalRevision(options.expectedWorkspaceRevision),
   };
   const { data } = await client.patch(`/v0/artifacts/${id}`, body);
-  // An unfiled file keeps its name, and says so when Tokenrip numbered it (file names plan M5).
-  outputSuccess(options.unfiled ? { id: data.data.id ?? id, folder_id: null, ...namedFields(data.data), ...(data.data.hints ? { hints: data.data.hints } : {}) } : data.data);
+  // An unfiled file keeps its name, and says so when Tokenrip numbered it (file names plan M5); either move
+  // says what a waited name it made findable matched (`linksMatched`), printed cleaned for the terminal.
+  const shown = options.unfiled
+    ? { id: data.data.id ?? id, folder_id: null, ...namedFields(data.data), ...(data.data.hints ? { hints: data.data.hints } : {}), ...(data.data.linksMatched ? { linksMatched: data.data.linksMatched } : {}) }
+    : data.data;
+  outputSuccess(shown, formatWithLinksMatched);
 }

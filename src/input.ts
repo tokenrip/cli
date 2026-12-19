@@ -50,3 +50,25 @@ export function assertWorkspaceCreationScope(input: { workspaceId?: string; visi
     if (input.publicAsset) throw new CliError('INELIGIBLE_STORAGE', 'Workspace content cannot use independently public storage. Omit --public-asset.', { fields: ['publicAsset'] });
   }
 }
+
+/**
+ * A playbook flag as sent (`--playbook`, or `flag`): its id, name or shorthand. An empty or blank one names no playbook
+ * and is refused before any request on every command that takes it, never dropped (a list read without it would list
+ * everything) nor sent.
+ */
+export function playbookFlag(value: string, flag = '--playbook'): string {
+  if (value.trim() === '') throw new CliError('INVALID_ARGUMENT', `${flag} names no playbook: give its id, its name or its shorthand (rip playbook list shows them), or leave ${flag} out.`);
+  return value;
+}
+
+/**
+ * One argument as one URL path segment (a playbook's, a trigger's or a correction's), encoded once (a slash in a name
+ * stays one segment). Refused before any request: an empty or blank one (the path would be the list's), and `.` or
+ * `..`, which a URL folds away as a path segment (`GET /v0/playbooks/..` is `GET /v0/`). `words` says each refusal.
+ */
+export function pathSegment(value: string, words: { none: string; dots: (text: string) => string }): string {
+  const text = value.trim();
+  if (text === '') throw new CliError('INVALID_ARGUMENT', words.none);
+  if (text === '.' || text === '..') throw new CliError('INVALID_ARGUMENT', words.dots(text));
+  return encodeURIComponent(value);
+}

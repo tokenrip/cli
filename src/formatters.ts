@@ -121,6 +121,8 @@ export const formatArtifactCreated: Formatter = (data) => {
     lines.push(`  Workspace: ${data.workspaceId}`);
     if (data.workspaceRevision) lines.push(`  Revision: ${data.workspaceRevision}`);
   }
+  // Publish, upload and fork (links plan L6): the save's receipt, then what the new name matched.
+  lines.push(...contentLinksLines(data.contentLinks), ...linksMatchedLines(data.linksMatched));
   return lines.join('\n');
 };
 
@@ -138,6 +140,8 @@ export const formatArtifactPatched: Formatter = (data) => {
   if (data.visibility) lines.push(`  Visibility: ${data.visibility}`);
   if (data.metadata) lines.push(`  Metadata:   ${JSON.stringify(data.metadata)}`);
   if (data.updatedAt) lines.push(`  Updated:    ${data.updatedAt}`);
+  // A rename or move that made a waited name findable (links plan L6).
+  lines.push(...linksMatchedLines(data.linksMatched));
   return lines.join('\n');
 };
 
@@ -306,6 +310,8 @@ export const formatVersionCreated: Formatter = (data) => {
   if (data.id) lines.push(`  Version ID:  ${data.id}`);
   if (data.artifactId) lines.push(`  Artifact ID: ${data.artifactId}`);
   if (data.description) lines.push(`  Description: ${data.description}`);
+  // Update and append (links plan L6): the save's receipt; an update's rename, what its name matched.
+  lines.push(...contentLinksLines(data.contentLinks), ...linksMatchedLines(data.linksMatched));
   return lines.join('\n');
 };
 
@@ -363,7 +369,8 @@ export const formatActivity: Formatter = (data) => {
     // (`--subject <id>`). Whole, never a prefix — see CLAUDE.md §Output correctness.
     // An artifact purged forever has no id: its sentence still names it by title.
     const ref = e.subject?.type && e.subject?.id ? `  ${e.subject.type} ${e.subject.id}` : '';
-    lines.push(`  ${e.text}${ref}`);
+    // The sentence can name free text a member chose (a playbook's name): cleaned for the terminal, on one line.
+    lines.push(`  ${terminalText(String(e.text))}${ref}`);
   }
 
   const next = (data as any).nextCursor;
@@ -526,6 +533,8 @@ export const formatArtifactMetadata: Formatter = (data) => {
   if (data.updatedAt) lines.push(`  Updated:     ${data.updatedAt}`);
   // When its content was last read (it moves at most once an hour); none before the first read.
   if (data.lastReadAt) lines.push(`  Last read:   ${data.lastReadAt}`);
+  // The current version's links as this reader may see them (links plan L6).
+  lines.push(...contentLinksLines(data.contentLinks));
   return lines.join('\n');
 };
 
@@ -568,6 +577,8 @@ export const formatVersionMetadata: Formatter = (data) => {
   if (data.mimeType) lines.push(`  MIME:     ${data.mimeType}`);
   if (data.sizeBytes) lines.push(`  Size:     ${formatBytes(data.sizeBytes as number)}`);
   if (data.createdAt) lines.push(`  Created:  ${data.createdAt}`);
+  // This version's links as this reader may see them (links plan L6).
+  lines.push(...contentLinksLines(data.contentLinks));
   return lines.join('\n');
 };
 
@@ -1572,7 +1583,8 @@ export interface ActorAccountView {
 /** Anyone but the reader: `Former member`, `~alias`, or their full account id when they have no alias. */
 function accountName(account: { id?: string; alias?: string | null; former?: boolean }): string {
   if (account.former) return 'Former member';
-  return account.alias ? `~${account.alias}` : (account.id ?? '-');
+  // Names the server sends are cleaned for the terminal: no escape, override or line break acts here (review fix B1).
+  return account.alias ? `~${terminalText(account.alias)}` : (account.id ?? '-');
 }
 
 /** Who holds a task, as the server projects it (`holder`, plan D5). */
@@ -1613,7 +1625,7 @@ export interface TaskPrincipalView {
   mine: boolean;
   isCaller: boolean;
   /**
-   * Sent only when true: Tokenrip itself, the platform account, doing a definition's routine (file
+   * Sent only when true: Tokenrip itself, the platform account, doing a playbook's routine (file
    * assessments and cleanup plan M2). A member of no workspace: it reads "Tokenrip", never its alias.
    */
   tokenrip?: true;
@@ -1628,14 +1640,16 @@ export interface TaskPrincipalView {
 export function principalWho(p: TaskPrincipalView): string {
   if (p.tokenrip) return 'Tokenrip';
   const harness = p.agent?.harness ? harnessName(p.agent.harness) : null;
+  // A key's name has no character rule: cleaned for the terminal, as `accountName` cleans an alias.
+  const name = p.agent?.name ? terminalText(p.agent.name) : null;
   if (p.mine) {
     if (!p.agent) return 'You';
-    const words = p.agent.name ? `You · ${p.agent.name}${harness ? ` (${harness})` : ''}` : `You · ${harness ?? 'an agent'}`;
+    const words = name ? `You · ${name}${harness ? ` (${harness})` : ''}` : `You · ${harness ?? 'an agent'}`;
     return p.isCaller ? `${words} · this agent` : words;
   }
   const person = accountName(p.account);
   if (!p.agent) return person;
-  const agent = p.agent.name ? `${p.agent.name} (${person}'s agent)` : `${person}'s agent`;
+  const agent = name ? `${name} (${person}'s agent)` : `${person}'s agent`;
   return `${agent}${harness ? ` · ${harness}` : ''}`;
 }
 
@@ -1650,9 +1664,10 @@ function principalLine(p: TaskPrincipalView): string {
  * plan D3, as the dashboard says it).
  */
 function instructionsWords(p: TaskPrincipalView): string {
+  const name = p.agent?.name ? terminalText(p.agent.name) : null;
   if (p.mine && p.isCaller) return 'your instructions';
-  if (p.mine) return `${p.agent?.name ? `${p.agent.name}'s` : "your agent's"} instructions`;
-  return p.agent?.name ? `the instructions of ${p.agent.name} (${accountName(p.account)}'s agent)` : `${accountName(p.account)}'s agent's instructions`;
+  if (p.mine) return `${name ? `${name}'s` : "your agent's"} instructions`;
+  return name ? `the instructions of ${name} (${accountName(p.account)}'s agent)` : `${accountName(p.account)}'s agent's instructions`;
 }
 
 /** A round's verdict in words; an open round (null) is in review. */
@@ -1801,9 +1816,15 @@ function indented(text: string, indent = '  '): string[] {
   return String(text).split('\n').map((line) => (line ? `${indent}${line}` : ''));
 }
 
-/** A task's type as one column, `-` when it has none. */
-function taskTypeColumn(t: Record<string, any>): string {
-  return t.type ?? '-';
+/** A task's playbook as one column: its name cleaned for the terminal, `-` when it follows none. */
+function taskPlaybookColumn(t: Record<string, any>): string {
+  return t.playbook && typeof t.playbook === 'object' ? playbookName(t.playbook.name) : '-';
+}
+
+/** A playbook a task or a start names (`{ id, name, archived? }`): "Process call  [<id>]", archived said; `fallback` for none. */
+function playbookRefWords(p: Record<string, any> | null | undefined, fallback: string): string {
+  if (!p || typeof p !== 'object') return fallback;
+  return `${playbookName(p.name)}  [${p.id}]${p.archived ? '  (archived)' : ''}`;
 }
 
 /** A task's labels as one line (`client:acme, urgent`); empty when it has none, or the server sends none. */
@@ -1811,7 +1832,7 @@ function taskLabels(t: Record<string, any>): string {
   return Array.isArray(t.labels) ? (t.labels as string[]).join(', ') : '';
 }
 
-/** `rip task list` — one row per task: the status as sent, its type, title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id and its labels. */
+/** `rip task list` — one row per task: the status as sent, its playbook, title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id and its labels. */
 export const formatTaskList: Formatter = (data) => {
   const tasks = ((data as any).tasks ?? []) as Array<Record<string, any>>;
   const nextCursor = (data as any).nextCursor as string | null;
@@ -1819,7 +1840,7 @@ export const formatTaskList: Formatter = (data) => {
   const lines = tasks.map((t) => {
     const who = taskWho(t);
     const labels = taskLabels(t);
-    return `${String(t.status).padEnd(9)} ${taskTypeColumn(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${labels ? `  ${labels}` : ''}`;
+    return `${String(t.status).padEnd(9)} ${taskPlaybookColumn(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${labels ? `  ${labels}` : ''}`;
   });
   // The cursor only encodes the active order's key, so it has to be replayed against the
   // same filters — printing a bare command would silently paginate a different query.
@@ -2496,29 +2517,51 @@ function taskFileLine(file: TaskFileView): string {
   return `  ${fileLabel(file.artifact)}  [${id}]  ${folder ? `${folder.slug} · ` : ''}${taskFileRelationship(file)}`;
 }
 
+/** The roles a playbook's defaults fill, in words. */
+const PLAYBOOK_ROLE_WORDS: Record<string, string> = { assignee: 'assignee', reviewer: 'reviewer' };
+
 /**
- * A task's definition (task definitions plan M4), on `rip task show` and the start printers: its type
- * and id, its purpose, a cleanup definition's limits, its review, and the instructions: on a pickup (`text` sent) their version, who
- * saved them and the text whole; on a whole read the version alone. A typed task with no live
- * definition says why.
+ * A write receipt's `playbookDefaults` (playbooks plan P4): the playbook the write gave the task, how the
+ * reference matched (by name or shorthand: send its id from here on), the empty roles its defaults filled,
+ * the roles the task holds that differ from them, and the review in force. A read carries none.
  */
-function taskDefinitionLines(t: Record<string, any>): string[] {
-  if (t.definition === null) {
-    return [`Definition: none${t.definitionNote === 'archived' ? ` (the definition of ${t.type} is archived)` : ` (${t.type} has no task definition here)`}`];
-  }
-  const d = t.definition as Record<string, any> | undefined;
-  if (!d) return [];
+function playbookDefaultsLines(d: Record<string, any> | null | undefined): string[] {
+  if (!d || typeof d !== 'object' || !d.playbook) return [];
+  const roles = (list: unknown) => (Array.isArray(list) && list.length ? list.map((role) => PLAYBOOK_ROLE_WORDS[role] ?? String(role)).join(', ') : 'none');
+  const matched = MATCH_WORDS[String(d.match)];
+  const review = d.review ? (d.review.required ? `required, by ${d.review.reviewer ? principalWho(d.review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}` : 'none') : '-';
+  return [
+    `Playbook defaults (${playbookName(d.playbook.name)}  [${d.playbook.id}]${matched ? `, matched ${matched}; send its id from here on` : ''}):`,
+    `  filled:   ${roles(d.filled)}`,
+    `  kept:     ${roles(d.overridden)}${Array.isArray(d.overridden) && d.overridden.length ? ' (they differ from its defaults)' : ''}`,
+    `  review:   ${review}`,
+  ];
+}
+
+/**
+ * The playbook a task follows (playbooks plan P4; it was the task's definition, task definitions plan M4),
+ * on `rip task show` and the start printers, when the read carries it whole (its review sent): its
+ * instructions version, its corrections in force (counted on a whole read), its description, a cleanup
+ * playbook's limits, its review, and on a pickup (`text` sent) the instructions whole with who saved
+ * them, then the corrections whole. An archived playbook requires nothing and carries no instructions.
+ * The head's `Playbook:` line names it; a task that follows none prints nothing here.
+ */
+function taskPlaybookLines(t: Record<string, any>): string[] {
+  const d = t.playbook as Record<string, any> | null | undefined;
+  if (!d || typeof d !== 'object' || !('review' in d)) return [];
+  if (d.archived) return [`Playbook instructions: none (the playbook is archived: it requires nothing until restored, rip playbook update ${d.id} --restore)`];
   const instructions = d.instructions as Record<string, any> | null;
-  const version = instructions ? `instructions v${instructions.version}` : 'no instructions';
-  const lines = [`Definition: ${d.type}  [${d.id}]  ${version}`];
+  const lines = [`Playbook instructions: ${instructions ? `v${instructions.version}` : 'none'}`];
   // A whole read counts the corrections in force (corrections and outcomes plan M2); a pickup carries them whole, below.
   if (typeof d.correctionsInForce === 'number' && d.correctionsInForce > 0) {
-    lines.push(`Corrections: ${d.correctionsInForce} in force (rip definition show ${d.id} prints them)`);
+    lines.push(`Corrections: ${d.correctionsInForce} in force (rip playbook show ${d.id} prints them)`);
   }
-  if (d.purpose) lines.push(`Purpose:    ${d.purpose}`);
-  // A cleanup definition's limits (plan M15b): the rule whoever does the work keeps to, as `rip definition show` prints it.
+  if (d.description) lines.push(`Description: ${terminalText(String(d.description))}`);
+  // A cleanup playbook's limits (plan M15b): the rule whoever does the work keeps to, as `rip playbook show` prints it.
   if (d.cleanup) lines.push(`Files it considers: ${limitsWords(d.cleanup)}.`);
-  lines.push(`Review:     ${definitionReviewWords(d.review)}`);
+  lines.push(`Review:     ${playbookReviewWords(d.review)}`);
+  // The instructions' links (links plan L6), before their text, as the pickup sends them.
+  lines.push(...contentLinksLines(instructions?.contentLinks));
   if (instructions && typeof instructions.text === 'string') {
     lines.push('', `Instructions (v${instructions.version}, saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}):`, ...indented(instructions.text));
   }
@@ -2549,7 +2592,7 @@ function correctionSource(source: Record<string, any> | null | undefined): strin
 }
 
 /**
- * A correction as a definition read and the list print it (corrections and outcomes plan M12): its
+ * A correction as a playbook read and the list print it (corrections and outcomes plan M12): its
  * text whole, then its id, when, who recorded it and where from, its why, and once retired when, by
  * whom and the instructions version it was folded into.
  */
@@ -2588,8 +2631,8 @@ function startedByLines(by: Record<string, any> | null | undefined, inputFile?: 
   // A fold's task (corrections and outcomes plan M9): its cause is the fold, not a kind of event, so `when` is null.
   if (by.source === 'instructions_update') {
     lines.push(by.instructionsUpdate
-      ? `Started by Tokenrip: to update the instructions of ${by.instructionsUpdate.definition.type} with its corrections  [${by.instructionsUpdate.definition.id}]`
-      : "Started by Tokenrip: to update a task definition's instructions with its corrections (its draft has since been removed)");
+      ? `Started by Tokenrip: to update the instructions of ${playbookName(by.instructionsUpdate.playbook?.name)} with its corrections  [${by.instructionsUpdate.playbook?.id}]`
+      : "Started by Tokenrip: to update a playbook's instructions with its corrections (its draft has since been removed)");
     if (by.unaddressed) lines.push(`${pad}named no doer: ${UNADDRESSED_WORDS[by.unaddressed] ?? by.unaddressed}`);
     return lines;
   }
@@ -2616,24 +2659,53 @@ function startedByLines(by: Record<string, any> | null | undefined, inputFile?: 
 }
 
 /**
- * What finishing the task will start, as things stand (`whenDone`): each follow-on with its doer and
- * title, each trigger listening for its type, or the hand-back to the agent that submitted it; "nothing
- * starts" for none. Null (done or cancelled) prints nothing. More triggers than listed name the list.
+ * Whom a follow-on's or a rule's task will go to: the doer it names; else, from a server that sends `willGoTo`
+ * (links plan L10), its playbook's doer by name, or no one when the playbook names none; an older server's entry
+ * "its playbook's doer".
+ */
+function followOnWho(entry: Record<string, any>): string {
+  if (entry.assignee) return principalWho(entry.assignee as TaskPrincipalView);
+  if (!('willGoTo' in entry)) return "its playbook's doer";
+  return entry.willGoTo
+    ? `its playbook's doer, ${principalWho(entry.willGoTo as TaskPrincipalView)}`
+    : 'no one yet (its playbook names no doer: anyone who can edit tasks takes it)';
+}
+
+/** The playbook a follow-on or a rule starts, by name with its id: "Publish  [<id>]"; "a task" for none. */
+function startsPlaybookWords(p: Record<string, any> | null | undefined): string {
+  return p && typeof p === 'object' ? `${playbookName(p.name)}  [${p.id}]${p.archived ? ' (archived)' : ''}` : 'a task';
+}
+
+/**
+ * What finishing the task will start, as things stand (`whenDone`): each follow-on with its playbook,
+ * doer and title, each rule listening for its playbook, or the hand-back to the agent that submitted it;
+ * "nothing starts" for none. Null (done or cancelled) prints nothing. More rules than listed name the list.
  */
 function whenDoneLines(t: Record<string, any>): string[] {
   const entries = t.whenDone as Array<Record<string, any>> | null | undefined;
   if (!Array.isArray(entries)) return [];
-  const who = (entry: Record<string, any>) => (entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer");
+  const who = followOnWho;
   const rows = entries.map((entry) => {
     if (entry.by === 'submitter') return `a new task for ${who(entry)}, handed back on approval`;
-    if (entry.by === 'trigger') return `${entry.type} for ${who(entry)} (trigger ${entry.trigger?.id})${delayWords(entry.delay)}`;
-    return `${entry.type ?? 'a task'} for ${who(entry)}, "${entry.title}"${delayWords(entry.delay)}`;
+    if (entry.by === 'trigger') return `${startsPlaybookWords(entry.playbook)} for ${who(entry)} (trigger ${entry.trigger?.id})${delayWords(entry.delay)}`;
+    return `${startsPlaybookWords(entry.playbook)} for ${who(entry)}, "${entry.title}"${delayWords(entry.delay)}`;
   });
-  if (typeof t.whenDoneTriggersTotal === 'number') {
-    rows.push(`(${t.whenDoneTriggersTotal} triggers listen for ${t.type}: rip trigger list --workspace-id ${t.workspaceId} --listening-for ${t.type})`);
+  if (typeof t.whenDoneTriggersTotal === 'number' && t.playbook && typeof t.playbook === 'object') {
+    rows.push(`(${t.whenDoneTriggersTotal} rules listen for ${playbookName(t.playbook.name)}: rip trigger list --workspace-id ${t.workspaceId} --source ${t.playbook.id})`);
   }
   if (!rows.length) return ['When done:  nothing starts'];
-  return rows.map((row, i) => `${i === 0 ? 'When done:  ' : '            '}${row}`);
+  // A follow-on's hand-on (links plan L10): the server's sentence under it, and the command that makes it standing
+  // (adds the rule, or turns on the one that is off). Server-built text, cleaned for the terminal as every server string is.
+  const notes = entries.map((entry) => {
+    const handOn = entry.by === 'then_start' && entry.handOn && typeof entry.handOn === 'object' ? entry.handOn as Record<string, any> : null;
+    if (!handOn) return [];
+    const label = handOn.next?.tool === 'trigger_update' ? 'Turn the rule on' : 'Make it standing';
+    return [
+      ...(handOn.message ? [`              ${terminalText(String(handOn.message))}`] : []),
+      ...(handOn.next?.cli ? [`              ${label}: ${terminalText(String(handOn.next.cli))}`] : []),
+    ];
+  });
+  return rows.flatMap((row, i) => [`${i === 0 ? 'When done:  ' : '            '}${row}`, ...(notes[i] ?? [])]);
 }
 
 /** The file a file's start began with, as it is now (`input.file`, task reads whole plan M1). */
@@ -2682,9 +2754,9 @@ function thenStartLines(t: Record<string, any>): string[] {
   if (entries === null) return ['Then start: the default'];
   if (!entries.length) return ["Then start: nothing (the workspace's triggers still apply)"];
   return entries.map((entry, i) => {
-    const who = entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : "its definition's doer";
+    const who = followOnWho(entry);
     const title = entry.title ? `"${entry.title}"` : "with this task's title";
-    return `${i === 0 ? 'Then start: ' : '            '}${entry.type ?? 'a task'} for ${who}, ${title}${delayWords(entry.delay)}`;
+    return `${i === 0 ? 'Then start: ' : '            '}${startsPlaybookWords(entry.playbook)} for ${who}, ${title}${delayWords(entry.delay)}`;
   });
 }
 
@@ -2723,7 +2795,10 @@ function triggerWhenOnly(when: Record<string, any>, long: boolean): string {
     const trash = folder.inTrash ? ' (in the trash: starts nothing)' : '';
     return long ? `a file arrives in ${folder.slug}  [${folder.id}]${trash}` : `when a file arrives in ${folder.slug}${trash}`;
   }
-  return long ? `a ${when.type} task is done` : `when a ${when.type} task is done`;
+  // A completion rule (playbooks plan P4): a task that follows its playbook done.
+  const source = when.playbook && typeof when.playbook === 'object'
+    ? `${playbookName(when.playbook.name)}${long ? `  [${when.playbook.id}]` : ''}${when.playbook.archived ? ' (archived)' : ''}` : 'a playbook';
+  return long ? `a task of ${source} is done` : `when a task of ${source} is done`;
 }
 
 /** One start of a trigger: when, its state, its depth, its cause, and the task it started. */
@@ -2740,7 +2815,7 @@ function triggerFiringLine(firing: Record<string, any>): string {
 }
 
 /**
- * `rip trigger add|show|on|off` (chains and triggers plan M9): the trigger, on or off, the definition
+ * `rip trigger add|show|on|off` (chains and triggers plan M9): the trigger, on or off, the playbook
  * it starts, its when (a schedule's next due time; a folder in the trash), who added it, its last start,
  * what waits, its page, and on `show` its starts, newest first, with the command for older ones.
  */
@@ -2748,13 +2823,26 @@ export const formatTrigger: Formatter = (data) => {
   const t = data as Record<string, any>;
   const lines = [
     `Trigger ${t.id}  ${t.on ? 'on' : 'off'}`,
-    `Starts:     ${t.definition?.type}  [${t.definition?.id}]${t.definition?.archived ? '  (archived: starts nothing until restored)' : ''}`,
+    // The workspace its rule is in (review fix B3); a server before it sends none.
+    ...(t.workspace ? [`Workspace:  ${terminalText(String(t.workspace.name))} (${terminalText(String(t.workspace.slug))})  [${t.workspace.id}]`] : []),
+    `Starts:     ${playbookName(t.playbook?.name)}  [${t.playbook?.id}]${t.playbook?.archived ? '  (archived: starts nothing until restored)' : ''}`,
     `When:       ${triggerWhenWords(t.when ?? {}, true, t.delay)}`,
     `Added:      ${t.addedAt} by ${t.addedBy ? principalWho(t.addedBy as TaskPrincipalView) : '-'}`,
     `Last start: ${t.lastStart ? `${t.lastStart.at}, ${startTaskRef(t.lastStart.task)}` : 'none yet'}`,
   ];
   if (t.waiting > 0) lines.push(`Waiting:    ${t.waiting} start${t.waiting === 1 ? '' : 's'}`);
   lines.push(`Page:       ${t.page}`);
+  // A repeated completion rule (playbooks plan P5): the one that holds the pair, as it stands, nothing written.
+  if (t.existing === true) {
+    lines.push('', 'Already there: this rule existed, so nothing was written.');
+    if (!t.on) lines.push(`It is off: rip trigger on ${t.id} --why "…" turns it on.`);
+    // A delay that differs from the one sent (`sentDelay`), in words, with the command that makes it the one sent.
+    if ('sentDelay' in t) {
+      if (t.sentDelay === null) lines.push(`Its delay is ${t.delay}; you sent none: rip trigger update ${t.id} --no-delay --why "…" removes it.`);
+      else if (t.delay === null) lines.push(`It has no delay (its tasks are To do at once), not the ${t.sentDelay} you sent: rip trigger update ${t.id} --delay ${t.sentDelay} --why "…" sets yours.`);
+      else lines.push(`Its delay is ${t.delay}, not the ${t.sentDelay} you sent: rip trigger update ${t.id} --delay ${t.sentDelay} --why "…" sets yours.`);
+    }
+  }
   if (Array.isArray(t.firings)) {
     if (!t.firings.length) lines.push('', 'Starts: none yet');
     else lines.push('', 'Starts (newest first):', ...t.firings.map(triggerFiringLine));
@@ -2763,14 +2851,14 @@ export const formatTrigger: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** `rip trigger list`: one line per trigger, on or off, the definition it starts, its when, its last start and what waits, then the next page. */
+/** `rip trigger list`: one line per trigger, on or off, the playbook it starts, its when, its last start and what waits, then the next page. */
 export const formatTriggerList: Formatter = (data) => {
   const triggers = ((data as any).triggers ?? []) as Array<Record<string, any>>;
   if (!triggers.length) return 'No triggers.';
   const lines = triggers.map((t) => {
     const last = t.lastStart ? `last start ${t.lastStart.at}` : 'no start yet';
     const waiting = t.waiting > 0 ? `  ${t.waiting} waiting` : '';
-    return `${(t.on ? 'on' : 'off').padEnd(3)}  ${t.definition?.type}${t.definition?.archived ? ' (archived)' : ''}  ${triggerWhenWords(t.when ?? {}, false, t.delay)}  ${last}${waiting}  [${t.id}]`;
+    return `${(t.on ? 'on' : 'off').padEnd(3)}  ${playbookName(t.playbook?.name)}${t.playbook?.archived ? ' (archived)' : ''}  ${triggerWhenWords(t.when ?? {}, false, t.delay)}  ${last}${waiting}  [${t.id}]`;
   });
   if ((data as any).nextCursor) lines.push('', `More: re-run with the same filters plus --cursor ${(data as any).nextCursor}`);
   return lines.join('\n');
@@ -2852,6 +2940,8 @@ interface TokenripWorkView {
   resumesAt: string | null;
   filesRead: number | null;
   filesToRead: number | null;
+  /** While paused for `incomplete_links` (links plan L7): the source it waits on, why, and the repair. */
+  incompleteLinks?: { source: { kind: string; id: string; name: string | null } | null; reason: string | null; repair: string } | null;
 }
 
 /**
@@ -2875,6 +2965,18 @@ function tokenripWorkLine(work: TokenripWorkView | null | undefined): string | n
   }
   if (work.pausedFor === 'model_unavailable') {
     return `Paused: Tokenrip's model is unavailable. It resumes by itself${work.resumesAt ? `; next try at ${work.resumesAt}` : ''}.${read}`;
+  }
+  if (work.pausedFor === 'incomplete_links') {
+    const again = work.resumesAt ? `It checks again at ${work.resumesAt}.` : 'It checks again by itself.';
+    const links = work.incompleteLinks;
+    if (!links) return `Paused: Tokenrip could not read the links of the guide or a playbook's instructions. ${again}${read}`;
+    // Not known now (Tokenrip names it at its next check), or not one this key may read: the server's repair says what to do.
+    if (!links.source) return `Paused: Tokenrip could not read the links of the guide or a playbook's instructions${links.reason ? ` (${terminalText(links.reason)})` : ''}. ${terminalText(links.repair)} ${again}${read}`;
+    const name = terminalText(String(links.source.name ?? 'Untitled'));
+    const what = links.source.kind === 'playbook'
+      ? `the instructions of the playbook ${name} [${links.source.id}] protect through their links`
+      : `the file ${name} [${links.source.id}] protects through its links`;
+    return `Paused: Tokenrip cannot tell which files ${what}${links.reason ? ` (${terminalText(links.reason)})` : ''}. ${terminalText(links.repair)} ${again}${read}`;
   }
   // The hold (`held`), and a cause this CLI does not know: Tokenrip's own stop, with no time of its own.
   return `Paused: Tokenrip's work is paused until Tokenrip resumes it.${read}`;
@@ -2917,16 +3019,19 @@ export const formatTask: Formatter = (data) => {
     `Revision:   ${t.revision ?? '-'}`,
     `Status:     ${statusWords(t)}`,
     ...scheduledLines(t),
-    `Type:       ${t.type ?? '-'}`,
+    ...('playbook' in t ? [`Playbook:   ${playbookRefWords(t.playbook, 'none')}`] : []),
     `Labels:     ${taskLabels(t) || '-'}`,
   ];
   if (t.assignee) lines.push(`For:        ${principalLine(t.assignee as TaskPrincipalView)}`);
   if ('reviewer' in t) lines.push(`Reviewer:   ${t.reviewer ? principalLine(t.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`);
   if (t.holder && t.status === 'doing') lines.push(`Doing:      ${taskHolderLine(t.holder as TaskHolderView)}`);
+  lines.push(...playbookDefaultsLines(t.playbookDefaults));
   // File assessments and cleanup plan M12: where Tokenrip's work on it stands, while it is Tokenrip's turn or hold.
   const work = tokenripWorkLine(t.tokenrip as TokenripWorkView | null | undefined);
   if (work) lines.push(`Progress:   ${work}`);
   lines.push(...taskAnswerLines(t));
+  // A whole read for the agent who would do it (links plan L10): the start, ready to run, and what it returns.
+  if (t.next?.cli) lines.push(`Next:       ${terminalText(String(t.next.cli))}`, ...(t.next.message ? [`            ${terminalText(String(t.next.message))}`] : []));
   if (t.parentId) lines.push(`Parent:     ${t.parentId}`);
   if (t.completedAt) lines.push(`Completed:  ${t.completedBy ? principalWho(t.completedBy as TaskPrincipalView) : (t.completedById ?? '-')} at ${t.completedAt}`);
   if (t.status === 'cancelled' && t.cancelledAt) {
@@ -2946,7 +3051,8 @@ export const formatTask: Formatter = (data) => {
   if (t.result) lines.push(t.status === 'failed' ? `Report:     ${t.result}` : `Result:     ${t.result}`);
   lines.push(...thenStartLines(t));
   lines.push(...whenDoneLines(t));
-  if ('definition' in t) lines.push('', ...taskDefinitionLines(t));
+  const playbookBlock = taskPlaybookLines(t);
+  if (playbookBlock.length) lines.push('', ...playbookBlock);
   if (inputFile) lines.push(...inputFileLines(inputFile, ((t.links ?? []) as TaskLinkView[]).find((link) => link.artifact?.id === inputFile.id)?.artifact?.version?.id ?? null));
   // A pickup's input (chains and triggers plan M5): the finished task's approved text, else its result.
   if (typeof t.input?.text === 'string') lines.push('', "Input (the approved text, or the finished task's result):", ...indented(t.input.text));
@@ -3007,7 +3113,7 @@ export const formatTask: Formatter = (data) => {
 
 /**
  * `rip task decide` (corrections and outcomes plan M12): the task, then the correction the decision
- * recorded when one was sent: in force for every task of the type, how many of how many, and whether
+ * recorded when one was sent: in force for every task of the playbook, how many of how many, and whether
  * the person is told (the email follows their notice setting); or that the same text was already in force and nothing was recorded.
  * A guest's correction is posted as their comment on the task's thread instead (`correctionPosted`), and says so.
  */
@@ -3020,7 +3126,7 @@ export const formatDecision: Formatter = (data) => {
   if (!c || typeof c !== 'object') return formatTask(data);
   const line = c.existing
     ? `Correction: ${c.id}  already in force (the same text), so nothing was recorded (${c.inForce} of ${c.limit})`
-    : `Correction: ${c.id}  in force for every task of this type (${c.inForce} of ${c.limit})${c.personTold ? "; the account's operator is told (by their notice setting) and can retire it on its page" : ''}`;
+    : `Correction: ${c.id}  in force for every task of this playbook (${c.inForce} of ${c.limit})${c.personTold ? "; the account's operator is told (by their notice setting) and can retire it on its page" : ''}`;
   return `${formatTask(data)}\n\n${line}`;
 };
 
@@ -3095,7 +3201,7 @@ export const formatTrashList: Formatter = (data) => {
   const lines = [`Trash (${items.length} item${items.length === 1 ? '' : 's'}, newest first):`];
   for (const item of items) {
     // Tokenrip itself (`tokenrip: true`) moved it, carrying out a cleanup list a person approved.
-    const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : item.deletedBy.alias ?? item.deletedBy.id) : 'unknown';
+    const by = item.deletedBy ? (item.deletedBy.tokenrip ? 'Tokenrip' : (item.deletedBy.alias ? terminalText(item.deletedBy.alias) : item.deletedBy.id)) : 'unknown';
     lines.push(`  ${item.type}  ${item.id}  ${fileLabel(item)}`);
     lines.push(`    deleted ${item.deletedAt} by ${by}; purges ${item.purgeAt}`);
     // A list and a named thread have no revision (lists plan P3): their entry names the workspace alone.
@@ -3256,7 +3362,7 @@ interface CheckWorkspaceView {
   id: string;
   slug: string;
   name: string;
-  waiting?: { count: number; items: Array<{ id: string; title: string; type: string | null; to: 'do' | 'decide' | 'answer' }>; hasMore: boolean };
+  waiting?: { count: number; items: Array<{ id: string; title: string; playbook: { id: string; name: string } | null; to: 'do' | 'decide' | 'answer' }>; hasMore: boolean };
   /** The messages in the key's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
@@ -3395,7 +3501,7 @@ export const formatCheck: Formatter = (data) => {
   for (const entry of d.workspaces) {
     lines.push(entry.name === entry.slug ? entry.name : `${entry.name} (${entry.slug})`);
     for (const item of entry.waiting?.items ?? []) {
-      lines.push(`  ${CHECK_WAITING_WORDS[item.to] ?? item.to}: ${item.title}  [${item.id}]${item.type ? `  ${item.type}` : ''}`);
+      lines.push(`  ${CHECK_WAITING_WORDS[item.to] ?? item.to}: ${item.title}  [${item.id}]${waitingPlaybookWords(item.playbook)}`);
     }
     if (entry.waiting?.hasMore) {
       lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
@@ -3453,7 +3559,7 @@ const HARNESS_NAMES: Record<string, string> = {
 
 /** A harness slug as people say it; an unknown slug (one recorded before the list) prints as is. */
 function harnessName(slug: string): string {
-  return HARNESS_NAMES[slug] ?? slug;
+  return HARNESS_NAMES[slug] ?? terminalText(slug);
 }
 
 /** A verb's action, the text after its last dot: `artifact.rows_changed` prints `rows_changed`. */
@@ -3475,7 +3581,9 @@ function whoWords(who: { mine: boolean; alias?: string | null; accountId?: strin
   return who.agentId ? `${personWords(who)}  [agent:${who.agentId}]` : personWords(who);
 }
 
-function personWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; tokenrip?: boolean }): string {
+function personWords(raw: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; tokenrip?: boolean }): string {
+  // A key's name has no character rule: cleaned for the terminal (review fix B1).
+  const who = { ...raw, agentName: raw.agentName ? terminalText(raw.agentName) : raw.agentName };
   if (who.tokenrip) return 'Tokenrip';
   if (who.mine) {
     if (who.inBrowser) return who.agentName ? `You · ${who.agentName} · in the browser` : 'You · in the browser';
@@ -3491,7 +3599,8 @@ function personWords(who: { mine: boolean; alias?: string | null; accountId?: st
 /** `type  title  [id]`, or `type:id` from a server that sends no title (before session-log M3). */
 function subjectWords(subject: Record<string, any> | undefined): string {
   if (!subject || !('title' in subject)) return `${subject?.type ?? '-'}:${subject?.id ?? '-'}`;
-  let title = subject.title;
+  // A playbook's title is its name, free text a member chose: cleaned for the terminal (playbooks plan P4).
+  let title = subject.type === 'playbook' && subject.title != null ? playbookName(subject.title) : subject.title;
   if (title == null) title = '(gone)';
   else if (subject.gone) title = `${title} (gone)`;
   // A purged artifact has no id to print.
@@ -3528,7 +3637,7 @@ function sessionChangeLines(change: Record<string, any>, indent: string): string
   }
   const rows = change.rows;
   if (rows) line += `  +${rows.added ?? 0} ~${rows.updated ?? 0} -${rows.deleted ?? 0} rows`;
-  // A definition's corrections, as rows are counted: those added and retired, then how many its instructions update included.
+  // A playbook's corrections, as rows are counted: those added and retired, then how many its instructions update included.
   const corrections = change.corrections;
   if (corrections?.added || corrections?.retired) line += `  +${corrections.added ?? 0} -${corrections.retired ?? 0} corrections`;
   if (corrections?.included) line += `  (${corrections.included} included)`;
@@ -3590,7 +3699,7 @@ export const formatWorkspaceSessions = (data: unknown, workspace?: string, filte
  * `rip workspace load` in human mode is the first thing an agent reads, so it carries everything the
  * load returned, in its order (check and map plan M9): the workspace and what the reader may do; the
  * guide and its text (a cut guide ends with the command that reads it whole); the reader's
- * definitions, what waits on it and the unread messages in its threads, each naming its thread; the
+ * playbooks, what waits on it and the unread messages in its threads, each naming its thread; the
  * task counts; the named threads (named threads and mentions plan M10); the lists, each with its open
  * count and purpose's first line (lists plan M10); the folders, each with its
  * description, what a file added there starts and its recent files, with the command that lists the
@@ -3618,9 +3727,9 @@ export const formatWorkspaceLoad: Formatter = (data) => {
 
   // The guide, written by the workspace's members, before anything else of the work.
   if ('guide' in value) lines.push(...loadGuideLines(value.guide));
-  // Then the task definitions (task definitions plan M6), what waits on the agent and its messages. A
-  // server from before definitions sends none of these keys, and nothing is printed for them.
-  if (value.definitions) lines.push(...loadDefinitionsLines(value.definitions, workspaceId));
+  // Then the playbooks (playbooks plan P4; task definitions plan M6), what waits on the agent and its
+  // messages. A server from before them sends none of these keys, and nothing is printed for them.
+  if (value.playbooks) lines.push(...loadPlaybooksLines(value.playbooks, workspaceId));
   const waiting = value.waiting ?? null;
   const waitingItems: Array<Record<string, any>> = Array.isArray(waiting?.items) ? waiting.items : [];
   // How this key is told about what waits on it (`reach`, reactor and delivery design § 5.8); a server
@@ -3664,7 +3773,8 @@ export const formatWorkspaceLoad: Formatter = (data) => {
 function loadGuideLines(guide: Record<string, any> | null | undefined): string[] {
   if (!guide) return ['', 'Guide: none'];
   const text = String(guide.text ?? '');
-  const lines = ['', `Guide: ${fileLabel(guide)}  [${guide.artifactId}]`, ...text.split('\n').map((line) => `  ${line}`)];
+  // Its links (links plan L6) before its text, as load sends them.
+  const lines = ['', `Guide: ${fileLabel(guide)}  [${guide.artifactId}]`, ...contentLinksLines(guide.contentLinks, '  '), ...text.split('\n').map((line) => `  ${line}`)];
   if (guide.truncated) {
     const left = Math.max(0, Number(guide.sizeBytes ?? 0) - new TextEncoder().encode(text).length);
     lines.push(`  … ${left} more bytes: rip artifact cat ${guide.artifactId}`);
@@ -3709,7 +3819,7 @@ function loadFolderLines(folders: Record<string, any>, workspaceId: string): str
     const description = folder.description
       ? (folder.descriptionTruncated ? `${String(folder.description).replace(/\.$/, '')}…` : String(folder.description))
       : null;
-    const parts = [description, starts.length ? `Starts ${starts.join(', ')}` : null, counted(files, 'file', 'files')].filter((part): part is string => Boolean(part));
+    const parts = [description, starts.length ? `Starts ${starts.map(playbookName).join(', ')}` : null, counted(files, 'file', 'files')].filter((part): part is string => Boolean(part));
     const name = folder.slug == null ? 'Files in no folder' : String(folder.slug);
     const recent: Array<Record<string, any>> = Array.isArray(folder.recent) ? folder.recent : [];
     const list = folder.slug == null
@@ -3760,8 +3870,8 @@ function trimmedCount(shown: number, total: unknown): string {
   return typeof total === 'number' && total > shown ? `${shown} of ${total}` : String(shown);
 }
 
-/** A definition's review in words: required, by whom; or none, with who turned it off and when. */
-function definitionReviewWords(review: Record<string, any> | undefined): string {
+/** A playbook's review in words: required, by whom; or none, with who turned it off and when. */
+function playbookReviewWords(review: Record<string, any> | undefined): string {
   if (!review) return '-';
   if (review.required) return `required, by ${review.reviewer ? principalWho(review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`;
   return review.offBy ? `none (turned off by ${principalWho(review.offBy as TaskPrincipalView)} at ${review.offAt ?? '-'})` : 'none';
@@ -3774,9 +3884,9 @@ const ROUTINE_KIND_WORDS: Record<string, string> = {
 };
 
 /**
- * A definition's routine in words (file assessments and cleanup plan M12): its name, then what its kind
+ * A playbook's routine in words (file assessments and cleanup plan M12): its name, then what its kind
  * does, or that it is idle while someone other than Tokenrip is the doer (design § 5.3: the doer decides
- * who does the work). Null for a definition with none, or from a server before routines.
+ * who does the work). Null for a playbook with none, or from a server before routines.
  */
 function routineWords(d: Record<string, any>): string | null {
   const routine = d.routine as { name?: unknown; kind?: unknown } | null | undefined;
@@ -3794,9 +3904,9 @@ const CLEANUP_LEVEL_WORDS: Record<string, string> = {
 };
 
 /**
- * A cleanup definition's limits in words, exactly as the server's `limitsWords` says them
+ * A cleanup playbook's limits in words, exactly as the server's `limitsWords` says them
  * (apps/backend/src/api/service/cleanup-list.ts, which the list's head and the dashboard use;
- * `definition-commands.test.ts` holds the two equal): the levels it considers, then each day limit
+ * `playbook-commands.test.ts` holds the two equal): the levels it considers, then each day limit
  * that is not 0. "rated Low or None, unread for 30 days or more and unchanged for 30 days or more".
  */
 function limitsWords(limits: { maxImportance: string; unreadDays: number; unchangedDays: number }): string {
@@ -3808,62 +3918,171 @@ function limitsWords(limits: { maxImportance: string; unreadDays: number; unchan
   return [CLEANUP_LEVEL_WORDS[limits.maxImportance] ?? 'of any importance', ...(dayParts.length ? [dayParts.join(' and ')] : [])].join(', ');
 }
 
-/** The add-on and version a definition was made from, as the read names them; null for one made by hand. */
+/** The add-on and version a playbook was made from, as the read names them; null for one made by hand. */
 function madeFromWords(d: Record<string, any>, short: boolean): string | null {
   const made = d.madeFrom as { addOn?: unknown; version?: unknown } | null | undefined;
   if (!made || typeof made.addOn !== 'string') return null;
   return short ? `made from ${made.addOn} v${made.version}` : `the add-on ${made.addOn}, version ${made.version}`;
 }
 
+/** A workspace as a playbook read names it: "Content (content)", the name cleaned for the terminal; the id stays beside it where it is printed. */
+function playbookWorkspaceWords(ws: Record<string, any> | null | undefined): string {
+  if (!ws) return '-';
+  const name = terminalText(String(ws.name ?? '')).trim();
+  return name ? `${name} (${ws.slug})` : String(ws.slug ?? ws.id);
+}
+
+/** A playbook's name as the terminal prints it: control, format and bidi characters dropped (the server allows them in a name); `--json` keeps it as sent. */
+export function playbookName(name: unknown): string {
+  return terminalText(String(name ?? '')).trim() || '(no visible characters)';
+}
+
+/** How a read matched its reference, when it was not by id: the name or the shorthand may change, the id never does. */
+const MATCH_WORDS: Record<string, string> = { name: 'by its name', shorthand: 'by its shorthand' };
+
 /**
- * `rip definition show|create|update` (task definitions plan M2) — one task definition: its type,
- * id, workspace, purpose, who does it (`agent:<handle>`, as `--doer` takes it; `Tokenrip` for Tokenrip
- * itself), the routine Tokenrip runs for it and, for a cleanup definition, the files it considers (its
- * limits, plan M15b), its review, revision (for `--expected-revision`), whether it is archived, the
- * add-on it was made from, its page in the dashboard, and its instructions whole with their version, who
- * saved them, when and the stated why.
+ * `rip playbook show|create|update` (playbooks plan P4; it was `rip definition`) — one playbook: its
+ * name and id, its workspace, how the reference matched when not by id, whether a write changed anything
+ * (`changed`), its description, who does it (`agent:<handle>`, as `--doer` takes it; `Tokenrip` for
+ * Tokenrip itself), the routine Tokenrip runs for it and, for a cleanup playbook, the files it considers,
+ * its review, revision (for `--expected-revision`), whether it is archived (with the command that
+ * restores it), the add-on it was made from, its page in the dashboard, and its instructions whole with
+ * their version, who saved them, when and the stated why.
  */
-export const formatDefinition: Formatter = (data) => {
+export const formatPlaybook: Formatter = (data) => {
   const d = data as Record<string, any>;
   const instructions = d.instructions as Record<string, any> | null | undefined;
   const routine = routineWords(d);
   const madeFrom = madeFromWords(d, false);
+  const matched = MATCH_WORDS[String(d.match)];
+  // A page is about connections (review fix M13): the page alone, its header naming the playbook read.
+  if (d.workflowPage) return workflowLines(d).join('\n');
   const lines = [
-    `${d.type}`,
+    playbookName(d.name),
     `ID:         ${d.id}`,
-    `Workspace:  ${d.workspaceId}`,
-    `Purpose:    ${d.purpose ?? '(none)'}`,
+    `Workspace:  ${playbookWorkspaceWords(d.workspace)}  [${d.workspace?.id ?? d.workspaceId}]`,
+    ...(matched ? [`Matched:    ${matched}; send its id (${d.id}) from here on`] : []),
+    ...(typeof d.changed === 'boolean' ? [`Changed:    ${d.changed ? 'yes' : 'no (nothing was written)'}`] : []),
+    `Description: ${d.description == null ? '(none)' : terminalText(String(d.description))}`,
     `Done by:    ${d.doer ? principalLine(d.doer as TaskPrincipalView) : 'nobody'}`,
     ...(routine ? [`Routine:    ${routine}`] : []),
     ...(d.cleanup ? [`Files it considers: ${limitsWords(d.cleanup)}.`] : []),
-    `Review:     ${definitionReviewWords(d.review)}`,
+    `Review:     ${playbookReviewWords(d.review)}`,
     `Revision:   ${d.revision ?? '-'}`,
-    `Archived:   ${d.archived ? `yes, since ${d.archivedAt ?? '-'} (rip definition update ${d.id} --restore)` : 'no'}`,
+    `Archived:   ${d.archived ? `yes, since ${d.archivedAt ?? '-'} (rip playbook update ${d.id} --restore)` : 'no'}`,
     ...(madeFrom ? [`Made from:  ${madeFrom}`] : []),
   ];
   if (d.page) lines.push(`Page:       ${d.page}`);
   if (instructions) {
+    // The instructions' links (links plan L6): a read's block, or a save's receipt.
+    lines.push(...contentLinksLines(instructions.contentLinks));
     const saved = `saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}${instructions.why ? `: ${instructions.why}` : ''}`;
     lines.push(`Instructions (v${instructions.version}${d.instructionsVersion && d.instructionsVersion !== instructions.version ? ` of ${d.instructionsVersion}` : ''}, ${saved}):`,
       ...(instructions.text ? indented(instructions.text) : ['  (empty)']));
   } else {
+    // With no instructions, what links to the playbook rides on the playbook itself (links plan L6).
+    lines.push(...contentLinksLines(d.contentLinks));
     lines.push('Instructions: (none)');
   }
-  lines.push(...definitionCorrectionLines(d));
+  lines.push(...playbookCorrectionLines(d));
   if (Array.isArray(d.numbers)) lines.push(...numbersLines(d.numbers as Array<Record<string, any>>));
-  // A save that included corrections (plan M10): the instructions update's task that waited on a person, and what the save did to it.
+  lines.push(...workflowLines(d));
+  // A save that included corrections: the instructions update's task that waited on a person, and what the save did to it.
   if (d.instructionsUpdateTask) lines.push(`Instructions update task: ${d.instructionsUpdateTask.id}  ${d.instructionsUpdateTask.status}${d.instructionsUpdateTask.status === 'done' ? ' (this save finished it)' : ' (left as it was)'}`);
   if (d.createdAt) lines.push(`Created:    ${d.createdAt}`);
   if (d.updatedAt) lines.push(`Updated:    ${d.updatedAt}`);
+  // A create or rename that made the playbook's name findable (links plan L6).
+  lines.push(...linksMatchedLines(d.linksMatched));
   return lines.join('\n');
 };
 
 /**
- * A definition's corrections in force, whole and oldest first, with how many it may hold, then the
+ * `rip playbook show` (playbooks plan P5): what starts the playbook and what its finished work starts.
+ * Every read carries its immediate connections (`connections`); `--workflow` the map from it, nearest
+ * first, with its rules turned off and recent starts (`workflow`); `--direction` a page of one
+ * playbook's connections (`workflowPage`). Each relationship names its rule (trigger id, for `rip
+ * trigger show|on|update`), what starts what, its wait, and whether it would start now; each playbook its
+ * name (cleaned for the terminal) and id, its doer and review; a clipped direction prints the whole
+ * command that pages it. A server before P5 sends none of them, and prints nothing.
+ */
+function workflowLines(d: Record<string, any>): string[] {
+  const view = (d.workflowPage ?? d.workflow ?? d.connections) as Record<string, any> | undefined;
+  if (!view || !Array.isArray(view.relationships)) return [];
+  const nodes = new Map<string, Record<string, any>>((view.playbooks as Array<Record<string, any>> ?? []).map((p) => [String(p.id), p]));
+  const named = (id: string | null) => {
+    if (id === null) return '-';
+    const p = nodes.get(id);
+    return p ? `${playbookName(p.name)}  [${id}]` : `[${id}]`;
+  };
+  const wait = (rel: Record<string, any>) => (rel.delay ? `, Scheduled ${rel.delay} after` : '');
+  const idle = (rel: Record<string, any>) => (rel.starts ? '' : rel.folder?.inTrash ? ' (starts nothing: its folder is in the trash)' : ' (starts nothing while the playbook is archived)');
+  const relLine = (rel: Record<string, any>) => {
+    const from = rel.kind === 'schedule'
+      ? `${terminalText(String(rel.schedule?.words ?? rel.schedule?.cron ?? ''))} (${rel.schedule?.timeZone})${rel.schedule?.nextDueAt ? `, next ${rel.schedule.nextDueAt}` : ''}`
+      : rel.kind === 'file_added' ? `a file added to folder ${terminalText(String(rel.folder?.slug ?? ''))}  [${rel.folder?.id}]` : `${named(rel.from)} done`;
+    return `  ${from} -> ${named(rel.to)}${wait(rel)}${idle(rel)}${rel.loop ? ' (a loop)' : ''}  [trigger ${rel.trigger}]`;
+  };
+  // Whom a started task is for, as the server says it (startsFor); a server that sends none is read from the doer.
+  const startsFor = (p: Record<string, any>): string => p.startsFor ?? (p.doer && p.doerStands !== false ? 'doer' : 'nobody');
+  const nodeLine = (p: Record<string, any>) => {
+    const whom = startsFor(p);
+    const named = p.doer ? principalLine(p.doer as TaskPrincipalView) : 'no doer';
+    const gone = !!p.doer && p.doerStands === false;
+    const doer = whom === 'no_task'
+      ? `${named}${gone ? ' (can no longer take work here)' : ''} (archived: the rules into it start nothing until it is restored)`
+      : whom === 'nobody' ? `${named} (${gone ? 'can no longer take work here: ' : ''}a started task is for nobody)` : named;
+    const review = p.review?.required ? `review by ${p.review.reviewer ? principalWho(p.review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}` : 'no review';
+    return `  ${'distance' in p ? `${p.distance}. ` : ''}${playbookName(p.name)}  [${p.id}]${p.archived ? ' (archived)' : ''}: ${doer}; ${review}`;
+  };
+  const lines: string[] = [];
+  if (d.workflowPage) {
+    const paged = view.playbook === d.id && d.name !== undefined ? `${playbookName(d.name)}  [${d.id}]` : named(view.playbook);
+    lines.push(`Connections of ${paged}, ${view.direction}:`);
+  } else if (d.workflow) {
+    lines.push(`Workflow (nearest first, at most ${view.limits?.playbooks} playbooks and ${view.limits?.relationships} relationships${view.complete ? '' : '; clipped'}):`);
+    lines.push(...(view.playbooks as Array<Record<string, any>>).map(nodeLine));
+  } else {
+    lines.push(`Connections (one step each way; --workflow shows the map):`);
+  }
+  lines.push(...(view.relationships.length ? (view.relationships as Array<Record<string, any>>).map(relLine) : ['  (no rules)']));
+  if (d.workflowPage) {
+    if (view.playbooks.length) lines.push('Playbooks:', ...(view.playbooks as Array<Record<string, any>>).map(nodeLine));
+    if (view.nextCursor) lines.push(`More: rip playbook show ${d.id} --direction ${view.direction} --cursor ${view.nextCursor}`);
+  }
+  for (const clip of (view.clipped as Array<Record<string, any>> | undefined) ?? []) {
+    lines.push(`More ${clip.direction} of ${named(clip.playbook)}: rip playbook show ${d.id} --direction ${clip.direction} --cursor ${clip.cursor}`);
+  }
+  for (const note of (view.notes as Array<Record<string, any>> | undefined) ?? []) lines.push(`Note: ${terminalText(String(note.text))}`);
+  if (d.workflow) {
+    const off = view.off as { rules: Array<Record<string, any>>; more: boolean };
+    if (off?.rules.length) {
+      lines.push(`Turned off${off.more ? ' (more: rip trigger list)' : ''}:`);
+      for (const rule of off.rules) {
+        const other = rule.playbook ? `${playbookName(rule.playbook.name)}  [${rule.playbook.id}]` : rule.kind === 'schedule' ? `${rule.schedule?.cron} (${rule.schedule?.timeZone})` : `folder ${terminalText(String(rule.folder?.slug ?? ''))}`;
+        lines.push(`  ${rule.direction === 'incoming' ? `from ${other}` : `to ${other}`}  [trigger ${rule.trigger}] (rip trigger on ${rule.trigger} --why "…")`);
+      }
+    }
+    if (view.recentStarts?.length) {
+      lines.push('Recent starts:');
+      for (const start of view.recentStarts as Array<Record<string, any>>) {
+        lines.push(`  ${start.at}  ${start.task ? `${terminalText(String(start.task.title))}  [${start.task.id}] ${start.task.status}` : '(task gone)'}  [trigger ${start.trigger}]`);
+      }
+      // The rules into it are clipped: the list covers those shown, not those past the clip.
+      if (view.recentStartsClipped) lines.push('  (only the rules into it shown above: rip trigger show <trigger> reads the starts of a rule past the clip)');
+    } else if (view.recentStartsClipped) {
+      // None listed, but the rules into it are clipped: said, so an empty list is never read as no starts.
+      lines.push('Recent starts: none from the rules into it shown above; rip trigger show <trigger> reads the starts of a rule past the clip');
+    }
+  }
+  return lines;
+}
+
+/**
+ * A playbook's corrections in force, whole and oldest first, with how many it may hold, then the
  * fold that waits (corrections and outcomes plan M12): being drafted, or a draft waiting on a person
  * with its task. A server before corrections sends no `corrections`, and prints nothing.
  */
-function definitionCorrectionLines(d: Record<string, any>): string[] {
+function playbookCorrectionLines(d: Record<string, any>): string[] {
   const block = d.corrections as { inForce?: Array<Record<string, any>>; limit?: number } | undefined;
   const lines: string[] = [];
   if (block && Array.isArray(block.inForce)) {
@@ -3891,7 +4110,7 @@ function waitWords(ms: number | null | undefined): string {
   return `${Math.floor(minutes / (24 * 60))}d ${Math.floor((minutes % (24 * 60)) / 60)}h`;
 }
 
-/** `rip definition show --numbers`: the eight weeks as a table, the current week first (design § 5.9). */
+/** `rip playbook show --numbers`: the eight weeks as a table, the current week first (design § 5.9). */
 function numbersLines(weeks: Array<Record<string, any>>): string[] {
   const row = (week: string, done: string, reviewed: string, sentBack: string, corrections: string, wait: string) =>
     `  ${week.padEnd(10)}  ${done.padStart(4)}  ${reviewed.padStart(8)}  ${sentBack.padStart(9)}  ${corrections.padStart(11)}  ${wait}`;
@@ -3905,11 +4124,11 @@ function numbersLines(weeks: Array<Record<string, any>>): string[] {
 /**
  * `rip correction add|retire` (corrections and outcomes plan M12): the correction, in force or retired
  * (when, by whom, folded into which version), its text whole, who recorded it, why and from where, how
- * many the definition holds in force of how many, and on an add whether the person is told (by their notice setting) and the
+ * many the playbook holds in force of how many, and on an add whether the person is told (by their notice setting) and the
  * page where a person retires it. An add whose text was already in force says nothing was recorded,
  * and nothing about telling anyone: that correction's author is not this caller. A guest's add records
  * none (`correction` null): it prints the comment its text was posted as (`correctionPosted`), on the
- * named task's thread or in the workspace thread, and the definition's page.
+ * named task's thread or in the workspace thread, and the playbook's page.
  */
 export const formatCorrection: Formatter = (data) => {
   const r = data as Record<string, any>;
@@ -3918,7 +4137,7 @@ export const formatCorrection: Formatter = (data) => {
     const where = posted.taskId ? `on the thread of task ${posted.taskId}` : 'in the workspace thread';
     const lines = [
       `Posted as your comment ${where} (message ${posted.messageId}); not recorded as a correction`,
-      `In force:   ${r.inForce} of ${r.limit} on this definition (every pickup of its type carries them)`,
+      `In force:   ${r.inForce} of ${r.limit} on this playbook (every pickup of its tasks carries them)`,
     ];
     if (r.page) lines.push(`Page:       ${r.page}`);
     return lines.join('\n');
@@ -3936,7 +4155,7 @@ export const formatCorrection: Formatter = (data) => {
   if (c.why) lines.push(`Why:        ${c.why}`);
   lines.push(`Source:     ${correctionSource(c.source) ?? 'none (recorded with no task)'}`);
   lines.push(`Recorded:   ${c.createdAt}`);
-  lines.push(`In force:   ${r.inForce} of ${r.limit} on this definition (every pickup of its type carries them)`);
+  lines.push(`In force:   ${r.inForce} of ${r.limit} on this playbook (every pickup of its tasks carries them)`);
   if (r.personTold && !r.existing) lines.push("Told:       the account's operator is told (by their notice setting) and can retire it on its page");
   if (r.page) lines.push(`Page:       ${r.page}`);
   return lines.join('\n');
@@ -3944,7 +4163,7 @@ export const formatCorrection: Formatter = (data) => {
 
 /** What `rip correction list` asked for, so the next page's command is printed whole. */
 export interface CorrectionListRequest {
-  definition: string;
+  playbook: string;
   workspaceId?: string;
   retired?: boolean;
   cursor?: string;
@@ -3974,48 +4193,73 @@ export function formatCorrectionList(data: Record<string, unknown>, request: Cor
       request.limit !== undefined ? `--limit ${request.limit}` : '',
       `--cursor ${workspaceShellArgument(page.nextCursor)}`,
     ].filter(Boolean).join(' ');
-    lines.push('', `More: rip correction list ${workspaceShellArgument(request.definition)} ${flags}`);
+    lines.push('', `More: rip correction list ${workspaceShellArgument(request.playbook)} ${flags}`);
   }
   return lines.join('\n');
 }
 
+/** What `rip playbook list` asked for, so the next page's command is printed whole. */
+export interface PlaybookListRequest {
+  search?: string;
+  archived?: string;
+  limit?: string;
+}
+
 /**
- * `rip definition list` — one row per definition (its type, id, revision, review, who does it, its
- * open tasks and current instructions version, and its routine and the add-on it was made from when it
- * has them), its purpose under it; then the types used on tasks here with no definition, and the
- * cursor of the next page.
+ * `rip playbook list` (playbooks plan P4; it was `rip definition list`) — its workspace and how many of
+ * how many, then one row per playbook (its name, id, revision, review, who does it, its open tasks and
+ * current instructions version, its routine and the add-on it was made from when it has them, archived),
+ * its description under it; then the whole command that reads the next page. An empty page says how to
+ * make the first one.
  */
-export const formatDefinitionList: Formatter = (data) => {
-  const definitions = ((data as any).definitions ?? []) as Array<Record<string, any>>;
-  const undefinedTypes = ((data as any).undefinedTypes ?? []) as Array<{ type: string; tasks: number }>;
+export function formatPlaybookList(data: Record<string, unknown>, request: PlaybookListRequest = {}): string {
+  const playbooks = ((data as any).playbooks ?? []) as Array<Record<string, any>>;
+  const ws = (data as any).workspace as Record<string, any> | null | undefined;
   const nextCursor = (data as any).nextCursor as string | null | undefined;
-  if (!definitions.length && !undefinedTypes.length && !nextCursor) return 'No task definitions.';
-  const lines = definitions.length ? definitions.flatMap((d) => {
+  const where = ws ? ` in ${playbookWorkspaceWords(ws)}` : '';
+  const wsFlag = ws?.id ? ` --workspace-id ${ws.id}` : '';
+  if (!playbooks.length && !nextCursor) {
+    const match = request.search !== undefined ? ` match ${JSON.stringify(terminalText(request.search))}` : '';
+    return `No playbooks${where}${match}. Make one: rip playbook create <name>${wsFlag}`;
+  }
+  const total = (data as any).total;
+  const count = typeof total === 'number' && total > playbooks.length ? `${playbooks.length} shown of ${total}` : String(playbooks.length);
+  const lines = [`Playbooks${where}${ws?.id ? `  [${ws.id}]` : ''}: ${count}`, ...playbooks.flatMap((d) => {
     const review = d.review?.required ? 'review required' : 'no review';
     const doer = d.doer ? `by ${principalWho(d.doer as TaskPrincipalView)}` : 'nobody';
     const instructions = d.instructionsVersion ? `instructions v${d.instructionsVersion}` : 'no instructions';
     const routine = typeof d.routine?.name === 'string' ? `  routine ${d.routine.name}${d.doer?.tokenrip ? '' : ' (idle: Tokenrip is not the doer)'}` : '';
     const madeFrom = madeFromWords(d, true);
-    const row = `${String(d.type).padEnd(24)}  [${d.id}]  revision ${d.revision ?? '-'}  ${review}  ${doer}  ${d.openTasks ?? 0} open  ${instructions}${routine}${madeFrom ? `  ${madeFrom}` : ''}${d.archived ? '  archived' : ''}`;
-    return d.purpose ? [row, `  ${d.purpose}`] : [row];
-  }) : ['No task definitions.'];
-  if (undefinedTypes.length) {
-    lines.push('', 'Used on tasks here, not defined:', ...undefinedTypes.map((u) => `  ${u.type}  ${u.tasks} task${u.tasks === 1 ? '' : 's'}`));
+    const row = `${playbookName(d.name).padEnd(24)}  [${d.id}]  revision ${d.revision ?? '-'}  ${review}  ${doer}  ${d.openTasks ?? 0} open  ${instructions}${routine}${madeFrom ? `  ${madeFrom}` : ''}${d.archived ? '  archived' : ''}`;
+    return d.description ? [row, `  ${terminalText(String(d.description))}`] : [row];
+  })];
+  if (nextCursor) {
+    const flags = [
+      wsFlag.trim(),
+      request.search !== undefined ? `--search ${workspaceShellArgument(request.search)}` : '',
+      request.archived ? `--archived ${request.archived}` : '',
+      request.limit !== undefined ? `--limit ${request.limit}` : '',
+      `--cursor ${workspaceShellArgument(nextCursor)}`,
+    ].filter(Boolean).join(' ');
+    lines.push('', `More: rip playbook list ${flags}`);
   }
-  if (nextCursor) lines.push('', `More: --cursor ${nextCursor}`);
   return lines.join('\n');
-};
+}
 
-/** `rip definition versions` — each saved version newest first: its number, length, who saved it, when and the stated why. */
-export const formatDefinitionVersions: Formatter = (data) => {
+/** `rip playbook versions` — each saved version newest first: its number, length, who saved it, when and the stated why, and how many corrections it worked in; then the command for the next page. */
+export function formatPlaybookVersions(data: Record<string, unknown>, request: { playbook?: string; workspaceId?: string } = {}): string {
   const versions = ((data as any).versions ?? []) as Array<Record<string, any>>;
   if (!versions.length) return 'No saved instructions.';
   const lines = versions.map((v) =>
-    `v${v.version}  ${v.chars} chars  saved by ${principalWho(v.savedBy as TaskPrincipalView)} at ${v.savedAt}${v.why ? `: ${v.why}` : ''}`);
+    `v${v.version}  ${v.chars} chars  saved by ${principalWho(v.savedBy as TaskPrincipalView)} at ${v.savedAt}${v.why ? `: ${v.why}` : ''}${typeof v.included === 'number' && v.included > 0 ? `  (worked in ${v.included} correction${v.included === 1 ? '' : 's'})` : ''}`);
   const nextCursor = (data as any).nextCursor;
-  if (nextCursor) lines.push('', `More: --cursor ${nextCursor}`);
+  if (nextCursor) {
+    const ref = request.playbook !== undefined ? `${workspaceShellArgument(request.playbook)} ` : '<playbook> ';
+    const ws = request.workspaceId !== undefined ? `--workspace-id ${workspaceShellArgument(request.workspaceId)} ` : '';
+    lines.push('', `More: rip playbook versions ${ref}${ws}--cursor ${nextCursor}`);
+  }
   return lines.join('\n');
-};
+}
 
 /**
  * One output on a line (leverage plan M5): its status, kind, where it went and its reference, who
@@ -4026,7 +4270,7 @@ function outputLine(o: Record<string, any>): string {
   if (o.target) words.push(`to ${o.target}`);
   if (o.ref) words.push(o.ref);
   if (o.agent) words.push(`by ${principalWho(o.agent as TaskPrincipalView)}`);
-  else if (o.recordedBy) words.push(`by ${o.recordedBy.alias ? `~${o.recordedBy.alias}` : o.recordedBy.id}`);
+  else if (o.recordedBy) words.push(`by ${accountName(o.recordedBy)}`);
   words.push(`[${o.id}]`);
   // What it achieved (corrections and outcomes plan M12), newest first, on the line under it.
   const outcomes = Array.isArray(o.outcomes) ? o.outcomes as Array<Record<string, any>> : [];
@@ -4064,7 +4308,7 @@ export const formatOutput: Formatter = (data) => {
   if (Array.isArray(o.labels) && o.labels.length) lines.push(`Labels:     ${o.labels.join(', ')}`);
   if (o.file) lines.push(`File:       ${o.file.artifact}${o.file.version ? `  version ${o.file.version.number}` : ''}`);
   lines.push(`Approval:   ${approval}`);
-  lines.push(`Recorded:   ${o.createdAt} by ${o.agent ? principalWho(o.agent as TaskPrincipalView) : (o.recordedBy?.alias ? `~${o.recordedBy.alias}` : o.recordedBy?.id ?? '-')}`);
+  lines.push(`Recorded:   ${o.createdAt} by ${o.agent ? principalWho(o.agent as TaskPrincipalView) : (o.recordedBy ? accountName(o.recordedBy) : '-')}`);
   // What it achieved (corrections and outcomes plan M12): each outcome newest first, when it was observed and who recorded it.
   const outcomes = Array.isArray(o.outcomes) ? o.outcomes as Array<Record<string, any>> : [];
   if (outcomes.length) {
@@ -4088,22 +4332,28 @@ export const formatOutputList: Formatter = (data) => {
 };
 
 /**
- * Load's task definitions (task definitions plan M6): yours (the doer is this agent key) by type, id
- * and purpose, then the others by type and purpose, each list with how many there are when load cut
- * it, and the command that lists them all. No instruction text: a pickup carries it.
+ * Load's playbooks (playbooks plan P4; task definitions plan M6): yours (the doer is this agent key) by
+ * name, id and description, then the others the same way, each list with how many there are when load
+ * cut it, and the command that lists them all; descriptions load cut say so. No instruction text: a
+ * pickup carries it.
  */
-function loadDefinitionsLines(definitions: Record<string, any>, workspaceId: string): string[] {
-  const mine: Array<Record<string, any>> = Array.isArray(definitions.mine) ? definitions.mine : [];
-  const others: Array<Record<string, any>> = Array.isArray(definitions.others) ? definitions.others : [];
-  const list = `rip definition list --workspace-id ${workspaceShellArgument(workspaceId)}`;
-  const lines = loadSection(`Your task definitions (${trimmedCount(mine.length, definitions.mineTotal)}):`,
-    mine.map((d) => `  ${d.type}  [${d.id}]${d.purpose ? `  ${d.purpose}` : ''}`));
-  if (typeof definitions.mineTotal === 'number' && definitions.mineTotal > mine.length) lines.push(`  More: ${list}`);
-  lines.push(`Other task definitions (${trimmedCount(others.length, definitions.othersTotal)}):`,
-    ...(others.length ? others.map((d) => `  ${d.type}${d.purpose ? `  ${d.purpose}` : ''}`) : ['  (none)']));
-  if (definitions.othersPurposeCut && others.length) lines.push(`  (purposes cut to fit; ${list})`);
-  if (typeof definitions.othersTotal === 'number' && definitions.othersTotal > others.length) lines.push(`  More: ${list}`);
+function loadPlaybooksLines(playbooks: Record<string, any>, workspaceId: string): string[] {
+  const mine: Array<Record<string, any>> = Array.isArray(playbooks.mine) ? playbooks.mine : [];
+  const others: Array<Record<string, any>> = Array.isArray(playbooks.others) ? playbooks.others : [];
+  const list = `rip playbook list --workspace-id ${workspaceShellArgument(workspaceId)}`;
+  const row = (d: Record<string, any>) => `  ${playbookName(d.name)}${d.id ? `  [${d.id}]` : ''}${d.description ? `  ${terminalText(String(d.description))}` : ''}`;
+  const lines = loadSection(`Your playbooks (${trimmedCount(mine.length, playbooks.mineTotal)}):`, mine.map(row));
+  if (typeof playbooks.mineTotal === 'number' && playbooks.mineTotal > mine.length) lines.push(`  More: ${list}`);
+  lines.push(`Other playbooks (${trimmedCount(others.length, playbooks.othersTotal)}):`, ...(others.length ? others.map(row) : ['  (none)']));
+  if (playbooks.othersDescriptionCut && others.length) lines.push(`  (descriptions cut to fit; ${list})`);
+  if (typeof playbooks.othersTotal === 'number' && playbooks.othersTotal > others.length) lines.push(`  More: ${list}`);
   return lines;
+}
+
+/** A waiting item's playbook on its row: its name, `…` when load cut it, and its id. */
+function waitingPlaybookWords(p: Record<string, any> | null | undefined): string {
+  if (!p || typeof p !== 'object') return '';
+  return `  playbook ${playbookName(p.name)}${p.nameCut ? '…' : ''} [${p.id}]`;
 }
 
 const WAITING_WORDS: Record<string, string> = { decide: 'decide', answer: 'answer', do: 'do', retry: 'retry' };
@@ -4118,9 +4368,11 @@ function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, works
   const rows = items.map((t) => {
     const reason = String(WAITING_WORDS[t.waiting] ?? t.waiting).padEnd(9);
     const deciding = t.waiting === 'decide' || t.waiting === 'answer';
-    return `  ${reason}  ${t.title}  [${t.id}]${deciding && t.revision != null ? `  revision ${t.revision}` : ''}${t.latestRound ? `  ${roundWords(t.latestRound)}` : ''}`;
+    return `  ${reason}  ${t.title}  [${t.id}]${deciding && t.revision != null ? `  revision ${t.revision}` : ''}${t.latestRound ? `  ${roundWords(t.latestRound)}` : ''}${waitingPlaybookWords(t.playbook)}`;
   });
   const lines = loadSection(`Waiting on you (${items.length}${hasMore ? '+' : ''}):`, rows);
+  // A playbook name load cut to fit (playbooks plan P4): its id is whole, one read away.
+  if (items.some((t) => t.playbook?.nameCut)) lines.push('  (playbook names cut to fit: rip playbook show <id> reads one whole)');
   for (const reason of Object.keys(WAITING_NEXT)) {
     if (items.some((t) => t.waiting === reason)) lines.push(`  ${WAITING_NEXT[reason]}`);
   }
@@ -4409,3 +4661,214 @@ export const formatSkillInstall: Formatter = (data) => {
   lines.push('', `Run rip${runAs ? ` --agent ${runAs}` : ''} skill install --target ${d.target} again after skills are published, renamed or deleted.`);
   return lines.join('\n');
 };
+
+/** Where a written name leads now, against the item its link holds (`drift`), and what to do. */
+/** Why an expression leads nowhere the reader can open, and what to do. */
+const LINK_REASON_WORDS: Record<string, string> = {
+  waiting: 'waiting: no item has this name yet (it matches the first one made with it)',
+  ambiguous: 'ambiguous: choose one and write it instead',
+  wait_limit: 'not waiting: too many links already wait for this name; link the item by its id once it exists',
+  unavailable: 'unavailable: missing, or not one you can open',
+};
+
+/** One item a links page names: its kind, its name (cleaned for the terminal), folder and id, whole. */
+function linkItemWords(item: Record<string, any>): string {
+  const name = item.name == null ? '(no name)' : terminalText(String(item.name));
+  const folder = item.folder ? `  ${terminalText(String(item.folder))}` : '';
+  const team = item.team?.slug ? `  team ${terminalText(String(item.team.slug))}` : '';
+  return `${item.kind}  ${name}${folder}${team}  [${item.id}]${item.archived ? '  archived' : ''}`;
+}
+
+/**
+ * `rip links` — a page of an item's links or backlinks. Links: each destination the reader can open by
+ * kind, name, folder and id, then each expression leading to it (its key and first byte, its pinned
+ * version and fragment, and where a written name now leads when that moved), then what leads nowhere the
+ * reader can open with its reason, choices and repair (each with the link to write). Backlinks: each
+ * current source by kind, name, id and workspace, when its version was saved, and its excerpt. Then the
+ * indexing line (what the index does not hold, never paging) and the command for the next page. Names
+ * and excerpts are cleaned for the terminal; ids, cursors and the links to write are never cut.
+ */
+export function formatLinkList(data: Record<string, unknown>): string {
+  const page = data as Record<string, any>;
+  const item = page.item ?? {};
+  const next = page.page?.next as Record<string, any> | null | undefined;
+  const lines: string[] = [];
+  if (page.direction === 'backlinks') {
+    const rows = (page.backlinks ?? []) as Array<Record<string, any>>;
+    const total = page.counts?.backlinks ?? rows.length;
+    lines.push(`Backlinks of ${item.kind} ${item.id}: ${total === 0 ? 'none' : `${total} current source${total === 1 ? '' : 's'}${rows.length < total ? ` (${rows.length} on this page)` : ''}`}`);
+    for (const row of rows) {
+      const source = row.source ?? {};
+      const workspace = source.workspace ? `  in ${terminalText(String(source.workspace.name))} (${source.workspace.slug})` : '';
+      lines.push(`  ${linkItemWords({ kind: source.kind, id: source.id, name: source.name })}${workspace}  saved ${row.savedAt}  version ${row.versionId}`);
+      if (row.excerpt) lines.push(`    ${JSON.stringify(terminalText(String(row.excerpt)))}`);
+    }
+  } else {
+    const counts = page.counts ?? {};
+    const source = page.source ?? {};
+    const destinations = counts.links ?? 0;
+    const where = `Links in ${source.kind} ${source.id} (version ${source.versionId ?? 'none'})`;
+    // A version never indexed: its counts are not zero links, they are not known.
+    if (page.indexing?.reason === 'unknown') lines.push(`${where}: not known (this version's links were never indexed; see Indexing)`);
+    else {
+      const legacy = Number(counts.unconfirmed) ? `, ${counts.unconfirmed} written before links (not links yet)` : '';
+      lines.push(`${where}: ${destinations} destination${destinations === 1 ? '' : 's'}, ${counts.expressions ?? 0} expression${counts.expressions === 1 ? '' : 's'}, ${counts.unavailable ?? 0} leading nowhere you can open${legacy}`);
+    }
+    for (const group of (page.links ?? []) as Array<Record<string, any>>) {
+      lines.push(`  ${linkItemWords(group.target ?? {})}`);
+      if (group.target?.reach?.message) lines.push(`    ${terminalText(String(group.target.reach.message))}`);
+      if (group.continued) lines.push('    (continued from the previous page)');
+      for (const expression of (group.expressions ?? []) as Array<Record<string, any>>) {
+        const pinned = expression.version ? `  pinned version ${expression.version}` : '';
+        const fragment = expression.fragment ? `  #${terminalText(String(expression.fragment))}` : '';
+        lines.push(`    ${terminalText(String(expression.key))}  at byte ${expression.firstOffset}${pinned}${fragment}`);
+        // A written name that now leads elsewhere: the server's sentence, a note (the link still opens its item).
+        if (expression.driftNote) lines.push(`      ${terminalText(String(expression.driftNote))}`);
+      }
+      if (group.continues) lines.push('    … more of this destination\'s expressions on the next page');
+    }
+    const unavailable = (page.unavailable ?? []) as Array<Record<string, any>>;
+    if (unavailable.length) lines.push('Leading nowhere you can open:');
+    for (const view of unavailable) {
+      lines.push(`  ${terminalText(String(view.key))}  at byte ${view.firstOffset}  ${LINK_REASON_WORDS[view.reason] ?? view.reason}${view.retry ? ' (your next save of this text may find the skill)' : ''}`);
+      for (const choice of (view.choices ?? []) as Array<Record<string, any>>) lines.push(`    ${linkItemWords(choice)}  write ${choice.insert}`);
+      if (view.more) lines.push('    … more choices: link the one you mean by its id');
+      if (view.repair) lines.push(`    Use this ${view.repair.kind}: ${linkItemWords(view.repair)}  write ${view.repair.insert}`);
+    }
+    // Names written before links were indexed (links plan L10): not links yet, read as written; the server says what they are once.
+    const unconfirmed = (page.unconfirmed ?? []) as Array<Record<string, any>>;
+    if (unconfirmed.length) {
+      lines.push('Written before links were indexed (not links yet):');
+      if (page.unconfirmedMessage) lines.push(`  ${terminalText(String(page.unconfirmedMessage))}`);
+    }
+    for (const view of unconfirmed) {
+      lines.push(`  ${terminalText(String(view.key))}  at byte ${view.firstOffset}`);
+      for (const choice of (view.choices ?? []) as Array<Record<string, any>>) lines.push(`    finds ${linkItemWords(choice)}  write ${choice.insert}`);
+      if (view.more) lines.push('    … it finds more: link the one you mean by its id');
+    }
+  }
+  if (page.indexing?.message) lines.push(`Indexing: ${terminalText(String(page.indexing.message))}`);
+  if (next) {
+    const flags = [
+      next.direction === 'backlinks' ? '--backlinks' : '',
+      next.version ? `--version-id ${next.version}` : '',
+      `--limit ${next.limit}`,
+      `--cursor ${workspaceShellArgument(next.cursor)}`,
+    ].filter(Boolean).join(' ');
+    lines.push('', `More: rip links ${next.kind} ${workspaceShellArgument(next.item)} ${flags}`);
+  }
+  return lines.join('\n');
+}
+
+/** One item a `contentLinks` block or a `linksMatched` receipt names: its name (cleaned for the terminal), kind and id whole, folder, team, archived. */
+function linkedItemWords(item: Record<string, any>): string {
+  const name = item.name == null ? '(no name)' : terminalText(String(item.name));
+  const folder = item.folder ? ` in ${terminalText(String(item.folder))}` : '';
+  const team = item.team?.slug ? ` team ${terminalText(String(item.team.slug))}` : '';
+  return `${name} (${item.kind} ${item.id})${folder}${team}${item.archived ? ' archived' : ''}`;
+}
+
+/** One expression leading to a destination: its key, then its pinned version and fragment, when any (a drift's sentence prints on its own line). */
+function linkExpressionWords(expression: Record<string, any>): string {
+  const notes = [
+    expression.version ? `pinned version ${expression.version}` : '',
+    expression.fragment ? `#${terminalText(String(expression.fragment))}` : '',
+  ].filter(Boolean);
+  return `${terminalText(String(expression.key))}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
+
+/**
+ * A version's `contentLinks` block (links plan L6), as the server sent it, never resolved here: its
+ * message, each destination the reader can open with the expressions leading to it and, under it, its notes
+ * in the server's words (a drifted name's `driftNote`, a skill's reach: each still opens, so never `!`), what
+ * leads nowhere the reader can open with its choices and repair (`!`: what needs attention), the names
+ * written before links were indexed (no `!`: not links yet, with the server's sentence once and what each finds
+ * now; a save's receipt gives each choice's link to write) (each choice with the link
+ * to write), the indexing line when not every link was indexed, what the reply left out, a save's limits
+ * and notices (a receipt), and the command that reads the whole mapping. Names, ids and the links to
+ * write only: a linked item's contents are never in it. An absent block prints nothing.
+ */
+export function contentLinksLines(block: unknown, indent = ''): string[] {
+  if (!block || typeof block !== 'object') return [];
+  const b = block as Record<string, any>;
+  const lines = [`Links: ${terminalText(String(b.message ?? ''))}`];
+  for (const group of (b.links ?? []) as Array<Record<string, any>>) {
+    const expressions = ((group.expressions ?? []) as Array<Record<string, any>>).map(linkExpressionWords).join(', ');
+    lines.push(`  ${linkedItemWords(group.target ?? {})}${expressions ? `  ← ${expressions}` : ''}`);
+    for (const expression of (group.expressions ?? []) as Array<Record<string, any>>) {
+      if (expression.driftNote) lines.push(`      ${terminalText(String(expression.driftNote))}`);
+    }
+    if (group.target?.reach?.message) lines.push(`      ${terminalText(String(group.target.reach.message))}`);
+  }
+  for (const view of (b.unavailable ?? []) as Array<Record<string, any>>) {
+    lines.push(`  ! ${terminalText(String(view.key))}: ${LINK_REASON_WORDS[view.reason] ?? view.reason}${view.retry ? ' (your next save of this text may find the skill)' : ''}`);
+    for (const choice of (view.choices ?? []) as Array<Record<string, any>>) lines.push(`      ${linkedItemWords(choice)}  write ${choice.insert}`);
+    if (view.more) lines.push('      … more choices: link the one you mean by its id');
+    if (view.repair) lines.push(`      Use this ${view.repair.kind}: ${linkedItemWords(view.repair)}  write ${view.repair.insert}`);
+  }
+  // Names written before links were indexed (links plan L10): no `!`, the server's sentence once, then each with what it
+  // finds now (a read: the item and its id; a save's receipt: each choice with the link to write).
+  const unconfirmed = (b.unconfirmed ?? []) as Array<Record<string, any>>;
+  if (unconfirmed.length) lines.push(`  Not links yet: ${terminalText(String(b.unconfirmedMessage ?? ''))}`.trimEnd());
+  for (const view of unconfirmed) {
+    lines.push(`    ${terminalText(String(view.key))}`);
+    for (const find of (view.finds ?? []) as Array<Record<string, any>>) lines.push(`      finds ${linkedItemWords(find)}`);
+    for (const choice of (view.choices ?? []) as Array<Record<string, any>>) lines.push(`      finds ${linkedItemWords(choice)}  write ${choice.insert}`);
+    if (view.more) lines.push('      … it finds more');
+  }
+  if (b.indexing && b.indexing.complete === false) lines.push(`  Not indexed: ${terminalText(String(b.indexing.message ?? b.indexing.reason))}`);
+  const omitted = (b.omitted ?? {}) as Record<string, number>;
+  const mappings = (Number(omitted.links) || 0) + (Number(omitted.unavailable) || 0) + (Number(omitted.unconfirmed) || 0);
+  const said = [
+    Number(omitted.attention) ? `${omitted.attention} needing attention` : '',
+    Number(omitted.notes) ? `${omitted.notes} with a note` : '',
+    Number(omitted.unconfirmed) ? `${omitted.unconfirmed} written before links` : '',
+  ].filter(Boolean);
+  if (mappings) lines.push(`  Left out: ${mappings} mapping${mappings === 1 ? '' : 's'}${said.length ? ` (${said.join(', ')})` : ''}`);
+  if (Number(omitted.previews)) lines.push(`  Left out: ${omitted.previews} choice${omitted.previews === 1 ? '' : 's'}, repair${omitted.previews === 1 ? '' : 's'} or notice${omitted.previews === 1 ? '' : 's'}`);
+  for (const limit of (b.limits ?? []) as Array<Record<string, any>>) {
+    lines.push(`  Limit: ${limit.reason}${limit.firstSkippedOffset == null ? '' : ` at byte ${limit.firstSkippedOffset}`}: ${terminalText(String(limit.repair ?? ''))}`);
+  }
+  for (const notice of (b.notices ?? []) as Array<Record<string, any>>) {
+    const detail = [notice.kind ? `kind ${notice.kind}` : '', notice.bytes != null ? `${notice.bytes} bytes` : ''].filter(Boolean).join(', ');
+    lines.push(`  Notice: ${notice.reason} at bytes ${notice.firstOffset}-${notice.endOffset}${detail ? ` (${detail})` : ''}`);
+  }
+  if (b.next?.cli) lines.push(`  Read all: ${b.next.cli}`);
+  // On an item's own read: what links to it, and the command that lists it.
+  if (b.backlinks && typeof b.backlinks === 'object') {
+    const count = Number(b.backlinks.count) || 0;
+    const shown = b.backlinks.more ? `more than ${count}` : String(count);
+    lines.push(`  Backlinks: ${shown} current source${count === 1 && !b.backlinks.more ? '' : 's'}${b.backlinks.next?.cli ? `: ${b.backlinks.next.cli}` : ''}`);
+  }
+  return lines.map((line) => `${indent}${line}`);
+}
+
+/**
+ * A write's `linksMatched` receipt (links plan L6): how many sources the write's name made waiting links
+ * match, each previewed source by name, kind, id and version with the expressions that matched, whether
+ * there are more, and the command that reads the workspace's changes. An absent receipt prints nothing.
+ */
+export function linksMatchedLines(receipt: unknown, indent = ''): string[] {
+  if (!receipt || typeof receipt !== 'object') return [];
+  const r = receipt as Record<string, any>;
+  const matched = Number(r.matched) || 0;
+  const lines = [`Matched waiting links in ${matched} source${matched === 1 ? '' : 's'}:`];
+  for (const row of (r.preview ?? []) as Array<Record<string, any>>) {
+    const keys = ((row.expressions ?? []) as unknown[]).map((key) => terminalText(String(key))).join(', ');
+    lines.push(`  ${linkedItemWords(row.source ?? {})} version ${row.versionId}${keys ? `: ${keys}` : ''}`);
+  }
+  if (r.more) lines.push('  … and more');
+  if (r.next?.cli) lines.push(`  Changes: ${r.next.cli}`);
+  return lines.map((line) => `${indent}${line}`);
+}
+
+/**
+ * A receipt as it reads (`formatReadable`), then its `linksMatched` when the write made a waited name
+ * findable, through the printer that cleans its names and keys for the terminal: `rip workspace adopt`,
+ * `rip artifact move` (with `--folder` and with `--unfiled`).
+ */
+export const formatWithLinksMatched: Formatter = (data) => {
+  const { linksMatched, ...rest } = data;
+  return [formatReadable(rest), ...linksMatchedLines(linksMatched)].join('\n');
+};
+export const formatWorkspaceAdopted: Formatter = formatWithLinksMatched;

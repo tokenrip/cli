@@ -118,14 +118,27 @@ function findEntry(entries: SkillCatalogEntry[], name: string, slug: string | un
 function notFound(entries: SkillCatalogEntry[], name: string, slug?: string): CliError {
   const where = slug ? ` in team "${slug}"` : ' among your personal skills';
   const teams = slug ? [] : entries.filter((e) => e.name === name && e.owner.kind === 'team').map((e) => (e.owner as { slug: string }).slug);
-  const teamHint = teams.length ? ` Team skills by that name: ${teams.map((t) => `rip skill get ${name} --team ${t}`).join(', ')}.` : '';
+  const teamHint = teams.length ? ` Team skills by that name: ${teams.map((t) => `rip skill get ${t}/${name}`).join(', ')}.` : '';
   return new CliError(
     'SKILL_NOT_FOUND',
-    `No skill named "${name}"${where} is in reach of ${identityLabel()}.${teamHint} If the skill belongs to another account's operator or team, run the command as that agent (--agent <name>; see rip account list), or list what this agent can reach with rip skill list.`,
+    `No skill named "${name}"${where} is in reach of ${identityLabel()}.${teamHint} A skill is named by its id, its page URL, its name (a personal skill), or team/name (a team's skill, as links write it; or the name with --team). If the skill belongs to another account's operator or team, run the command as that agent (--agent <name>; see rip account list), or list what this agent can reach with rip skill list.`,
   );
 }
 
-/** A skill reference (name, id or link) → its id. Names resolve through the caller's catalog. */
+/**
+ * A reference written `team/name`, the form links write (`[[skill:team/name]]`): its team and name. Null for any
+ * other: a skill's name holds no slash (the server refuses one), and an id or a link is read before this.
+ */
+function teamQualified(ref: string): { team: string; name: string } | null {
+  const slash = ref.indexOf('/');
+  if (slash <= 0 || slash !== ref.lastIndexOf('/') || slash === ref.length - 1) return null;
+  return { team: ref.slice(0, slash), name: ref.slice(slash + 1) };
+}
+
+/**
+ * A skill reference (name, `team/name`, id or link) → its id. Names resolve through the caller's catalog: a name
+ * alone among its personal skills, with `--team` or written `team/name` (the form links write) that team's.
+ */
 async function locate(ref: string, team: string | undefined, requireAuth: boolean): Promise<{ client: AxiosInstance; id: string; name?: string }> {
   const linked = skillIdFromLink(ref);
   if (linked) {
@@ -133,10 +146,13 @@ async function locate(ref: string, team: string | undefined, requireAuth: boolea
     return { client: requireAuth ? requireAuthClient().client : optionalAuthClient().client, id: linked };
   }
   const { client } = requireAuthClient();
-  const slug = team ? await teamSlug(client, team) : undefined;
+  const qualified = team === undefined ? teamQualified(ref) : null;
+  const name = qualified ? qualified.name : ref;
+  const given = qualified ? qualified.team : team;
+  const slug = given ? await teamSlug(client, given) : undefined;
   const entries = await fetchCatalog(client);
-  const entry = findEntry(entries, ref, slug);
-  if (!entry) throw notFound(entries, ref, slug);
+  const entry = findEntry(entries, name, slug);
+  if (!entry) throw notFound(entries, name, slug);
   return { client, id: entry.id, name: entry.name };
 }
 

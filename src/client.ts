@@ -462,7 +462,9 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
           ...Object.fromEntries(['field', 'fields', 'status', 'currentVersionId', 'currentRevision', 'currentWorkspaceRevision', 'currentTableRevision', 'reason', 'holder', 'reviewer', 'latestRound', 'task', 'output',
             'usedBytes', 'limitBytes', 'addedBytes', 'usedActions', 'limitActions', 'resetsAt', 'plan', 'path', 'available', 'availableTruncated', 'column', 'rule', 'resource', 'now',
             // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the question's choices.
-            'asks', 'options']
+            'asks', 'options',
+            // A reviewed playbook a write would leave (playbooks plan P4, INVALID_FIELD reason reviewed_playbook).
+            'playbook']
             .filter(field => data[field as keyof typeof data] !== undefined).map(field => [field, data[field as keyof typeof data]])),
           // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
           ...(errorCode === 'TOO_MANY_ROWS' || errorCode === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
