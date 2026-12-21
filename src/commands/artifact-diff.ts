@@ -1,5 +1,6 @@
 import { optionalAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
+import { problems } from '../input.js';
 import { outputSuccess } from '../output.js';
 import { formatVersionDiff } from '../formatters.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -14,15 +15,17 @@ export async function artifactDiff(
   input: string | undefined,
   options: { versionId?: string; fromVersionId?: string; base?: string },
 ): Promise<void> {
+  const found = problems();
   if (options.fromVersionId && options.base) {
-    throw new CliError('INVALID_ARGS', 'Name one starting point: --from-version-id (a range) or --base (a version to compare with), not both.');
+    found.add(new CliError('INVALID_ARGS', 'Name one starting point: --from-version-id (a range) or --base (a version to compare with), not both.'));
   }
   if (input !== undefined && options.versionId) {
-    throw new CliError('INVALID_ARGS', 'A version id names its artifact: give the artifact or --version-id, not both.');
+    found.add(new CliError('INVALID_ARGS', 'A version id names its artifact: give the artifact or --version-id, not both.'));
   }
   if (input === undefined && !options.versionId) {
-    throw new CliError('INVALID_ARGS', 'Name the artifact (its current version), or --version-id for one version.');
+    found.add(new CliError('INVALID_ARGS', 'Name the artifact (its current version), or --version-id for one version.'));
   }
+  found.throwIfAny();
   const { client } = optionalAuthClient();
   const params: Record<string, string> = options.versionId
     ? { id: options.versionId }

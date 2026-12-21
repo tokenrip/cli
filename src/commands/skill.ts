@@ -6,6 +6,7 @@ import type { AxiosInstance } from 'axios';
 import { optionalAuthClient, requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
 import { loadIdentities, resolveCurrentIdentity, signInsForAccount } from '../identities.js';
+import { problems } from '../input.js';
 import { outputSuccess } from '../output.js';
 import { loadTeams, resolveTeam } from '../teams.js';
 import { SKIP_DIRS, walkFiles } from '../walk-files.js';
@@ -137,13 +138,16 @@ function teamQualified(ref: string): { team: string; name: string } | null {
 
 /**
  * A skill reference (name, `team/name`, id or link) → its id. Names resolve through the caller's catalog: a name
- * alone among its personal skills, with `--team` or written `team/name` (the form links write) that team's.
+ * alone among its personal skills, with `--team` or written `team/name` (the form links write) that team's. A
+ * `--team` beside an id or link is sent with a read of it for the server to judge (complete refusals design
+ * § 5.4): the skill's own team is taken, another is refused on `team`, and one out of reach reads as unknown.
  */
 async function locate(ref: string, team: string | undefined, requireAuth: boolean): Promise<{ client: AxiosInstance; id: string; name?: string }> {
   const linked = skillIdFromLink(ref);
   if (linked) {
-    if (team) throw new CliError('INVALID_ARGS', '--team selects a skill by name; a link or id already names one skill.');
-    return { client: requireAuth ? requireAuthClient().client : optionalAuthClient().client, id: linked };
+    const { client } = requireAuth ? requireAuthClient() : optionalAuthClient();
+    if (team) await client.get(`/v0/skills/${linked}`, { params: { team: resolveTeam(team) } });
+    return { client, id: linked };
   }
   const { client } = requireAuthClient();
   const qualified = team === undefined ? teamQualified(ref) : null;
@@ -241,11 +245,13 @@ export async function skillList(options: { team?: string }): Promise<void> {
  * or id is read with whatever identity exists (none is needed for a link-shared skill).
  */
 export async function skillGet(ref: string, options: { team?: string; file?: string; dir?: string }): Promise<void> {
-  if (options.file !== undefined && options.dir) throw new CliError('INVALID_ARGS', 'Use either --file or --dir, not both.');
+  const found = problems();
+  if (options.file !== undefined && options.dir) found.add(new CliError('INVALID_ARGS', 'Use either --file or --dir, not both.'));
   if (options.file !== undefined && options.file.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-    throw new CliError('INVALID_ARGS', `--file takes a path from the skill's file list, such as references/style.md (got "${options.file}").`);
+    found.add(new CliError('INVALID_ARGS', `--file takes a path from the skill's file list, such as references/style.md.`));
   }
-  if (options.dir) assertEmptyTarget(path.resolve(options.dir));
+  if (options.dir) found.run(() => assertEmptyTarget(path.resolve(options.dir!)));
+  found.throwIfAny();
   const { client, id } = await locate(ref, options.team, false);
   if (options.file !== undefined) {
     const res = await client.get(fileUrl(id, options.file), { responseType: 'arraybuffer' });
@@ -291,11 +297,13 @@ function encodeFile(filePath: string, data: Buffer): PublishFile {
  * refused, never uploaded silently.
  */
 export async function skillPublish(folder: string, options: { team?: string; expectedVersion?: string | number }): Promise<void> {
-  const explicit = options.expectedVersion === undefined ? undefined : parseExpectedVersion(options.expectedVersion);
+  const found = problems();
+  const explicit = options.expectedVersion === undefined ? undefined : found.run(() => parseExpectedVersion(options.expectedVersion!));
   const root = path.resolve(folder);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-    throw new CliError('DIR_NOT_FOUND', `Directory not found: ${root}`);
+    found.add(new CliError('DIR_NOT_FOUND', `Directory not found: ${root}`));
   }
+  found.throwIfAny();
   const walked = walkFiles(root, { strict: true });
   if (!walked.some((f) => f.path === ENTRY_FILE)) {
     throw new CliError('INVALID_SKILL', `No ${ENTRY_FILE} at the root of ${root}. A skill folder needs ${ENTRY_FILE} with name and description frontmatter.`, { reason: 'missing_entry' });
@@ -380,7 +388,7 @@ export async function skillPublish(folder: string, options: { team?: string; exp
 function parseExpectedVersion(value: string | number): number {
   const n = typeof value === 'number' ? value : /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
   if (!Number.isSafeInteger(n) || n < 0) {
-    throw new CliError('INVALID_ARGS', `--expected-version takes a version number (0 for a skill that must not exist yet), got "${value}".`);
+    throw new CliError('INVALID_ARGS', `--expected-version takes a version number (0 for a skill that must not exist yet).`);
   }
   return n;
 }
@@ -411,7 +419,7 @@ export async function skillDelete(ref: string, options: { team?: string }): Prom
 export async function skillInstall(options: { target?: string }, deps: { homeDir: string } = { homeDir: os.homedir() }): Promise<void> {
   const target = options.target ?? defaultSkillTarget(process.env);
   if (!isSkillTarget(target)) {
-    throw new CliError('INVALID_ARGS', `--target must be one of ${SKILL_TARGETS.join(', ')} (got "${target}").`);
+    throw new CliError('INVALID_ARGS', `--target must be one of ${SKILL_TARGETS.join(', ')}.`);
   }
   const { client, apiUrl } = requireAuthClient();
   // The stubs pin the local identity with --agent; an API key in the environment has no local identity.

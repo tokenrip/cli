@@ -1,23 +1,42 @@
-import { CliError, toCliError, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { CliError, placeWords, toCliError, type CliProblem, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
 import { choiceWords, formatReadable, playbookName, principalWho, taskAnswerLines, taskHolderLine, terminalText, verdictWords, type Formatter } from './formatters.js';
 
+/** The option of the running command that fills an API input (`optionFor`, `usage.ts`); a library caller has none. */
+let optionOf: (field: string, path?: string, place?: string) => string | undefined = () => undefined;
+
+/** Name refused inputs by the options of the command that runs (`cli.ts`, before its action). */
+export function setOptionNames(find: typeof optionOf): void {
+  optionOf = find;
+}
+
+/**
+ * A refused input in the words typed: the option that fills it, else the API's name for it, and the place below it
+ * ({@link placeWords}). With no field, the place alone. A place holds a column's name, so it is cleaned for the terminal.
+ */
+function inputWords(code: string, details: DomainErrorDetails): string | undefined {
+  const { field, path } = details;
+  const place = placeWords(code, details);
+  const words = field === undefined ? place : optionOf(field, path, place) ?? `${field}${place ? ` (${place})` : ''}`;
+  return words && terminalText(words);
+}
+
 let forceJson = false;
-let configHuman = false;
+/** The output format the config file names, when it names one. */
+let configFormat: unknown;
 
 export function setForceJson(value: boolean): void {
   forceJson = value;
 }
 
-export function setConfigHuman(value: boolean): void {
-  configHuman = value;
+export function setConfigFormat(value: unknown): void {
+  configFormat = value;
 }
 
 function isJsonMode(): boolean {
   if (forceJson) return true;
   if (process.env.TOKENRIP_OUTPUT === 'json') return true;
   if (process.env.TOKENRIP_OUTPUT === 'human') return false;
-  if (configHuman) return false;
-  return false;
+  return configFormat === 'json';
 }
 
 /**
@@ -98,8 +117,12 @@ export function outputError(err: CliError): never {
     console.log(JSON.stringify({
       ok: false, error: err.code, message: err.message,
       ...(err.details ? { details: err.details } : {}),
+      ...(err.errors ? { errors: err.errors } : {}),
+      ...(err.moreErrors ? { moreErrors: err.moreErrors } : {}),
       ...(err.partial ? { partial: err.partial } : {}),
     }));
+  } else if (err.errors?.length) {
+    printProblems(err, err.errors);
   } else {
     // The server's message can spell back free text a member chose (a playbook's name): cleaned for the
     // terminal, its lines kept; --json prints it as sent.
@@ -112,113 +135,144 @@ export function outputError(err: CliError): never {
       if (details.responseReceived !== undefined) console.error(`HTTP response received: ${details.responseReceived ? 'yes' : 'no'}`);
       if (details.httpStatus !== undefined) console.error(`HTTP status: ${details.httpStatus}`);
     } else if (details && !Array.isArray(details)) {
-      if (details.currentVersionId) console.error(`Current version: ${details.currentVersionId}`);
-      if (err.code === 'CONFLICT' && details.current) console.error(`Current version: v${details.current.number}`);
-      if (details.currentRevision) console.error(`Current revision: ${details.currentRevision}`);
-      if (details.currentWorkspaceRevision) console.error(`Current workspace revision: ${details.currentWorkspaceRevision}`);
-      if (details.currentTableRevision) console.error(`Current table revision: ${details.currentTableRevision}`);
-      if ((err.code === 'TOO_MANY_ROWS' || err.code === 'ROWS_TOO_LARGE') && details.actual !== undefined) {
-        console.error(`Limit: ${details.limit} ${err.code === 'TOO_MANY_ROWS' ? 'rows' : 'bytes of row values'} per call (sent ${details.actual})`);
-      }
-      if (err.code === 'CONFLICT') console.error('Read the current resource and reconcile your changes before another write.');
-      // The server's message names the read that supplies the token; the line adds the field and its flag.
-      if (err.code === 'PRECONDITION_REQUIRED' && details.field) console.error(`Required field: ${details.field} (${flagOf(details.field)}).`);
-      // Any refusal naming its input (self-describing responses M2); a precondition and a scope keep their own line.
-      if (details.field && !requiredField(err.code, details.field)) console.error(`Field: ${details.field}${details.path ? ` (${details.path})` : ''}`);
-      if (details.available) console.error(`${availableLabel(err.code)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? " (more in the table's schema)" : ''}`);
-      if (details.column !== undefined) console.error(`Header column ${details.column}`);
-      if (err.code === 'INVALID_SCOPE' && details.field === 'workspaceId') console.error(`Required field: ${details.field}. Supply the workspace identity or omit workspace-only fields.`);
-      if (details.fields?.length) console.error(`Omit incompatible fields: ${details.fields.join(', ')}. ${err.code === 'INELIGIBLE_STORAGE' ? 'Workspace content cannot use independently public storage.' : 'To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link'}`);
-      if (details.reason) console.error(`Reason: ${details.reason}`);
-      // Playbooks plan P4: the other input of a call in two workspaces, and a reference that changed under the lock.
-      if (details.other) console.error(`Other input: ${details.other} (in another workspace)`);
-      if (details.resolved && details.now && typeof details.now === 'object') {
-        console.error(`Named then: ${playbookName(details.resolved.name)}  [${details.resolved.id}]`);
-        console.error(`Names now:  ${playbookName(details.now.name)}  [${details.now.id}]`);
-      }
-      // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the
-      // question's choices numbered as --option takes them, printed without their control characters.
-      if (details.asks) console.error(`Round asks: ${details.asks === 'answer' ? 'an answer to a question' : 'approval of a draft'}`);
-      if (details.options) console.error(details.options.length ? ['Choices:', ...details.options.map((option) => `  ${choiceWords(option)}`)].join('\n') : 'Choices: none');
-      // A time not after now (task scheduling plan M8): the server's clock it was compared with.
-      if (typeof details.now === 'string') console.error(`Now: ${details.now}`);
-      if (err.code === 'VERSION_IN_USE' && details.task) console.error(`In use by: task ${details.task}, round ${details.round}`);
-      // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
-      // holder, reviewer and status are the ones printed when it has them; the top-level fields an
-      // older server sends (window task-refusal-flat-fields-window) are the fallback, so none prints twice.
-      const answer: TaskAnswerDetails | undefined = details.task && typeof details.task === 'object' ? details.task : undefined;
-      const holder = answer && 'holder' in answer ? answer.holder : details.holder;
-      if (holder) console.error(`Held by: ${taskHolderLine(holder)}`);
-      // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
-      if (details.trigger) console.error(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
-      if (details.output) console.error(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
-      // Corrections and outcomes plan M12: a full playbook with its page, a full output, a fold naming corrections not in force.
-      if (err.code === 'CORRECTIONS_FULL' && details.playbook) {
-        console.error(`Corrections: ${details.inForce} of ${details.limit} in force on ${playbookName(details.playbook.name)}  [${details.playbook.id}]`);
-        console.error(`Page: ${details.page}`);
-      }
-      // Playbooks plan P4: the playbook holding a name, an archived one, or the reviewed one a refusal is about.
-      if (err.code === 'PLAYBOOK_NAME_TAKEN' && details.playbook) console.error(`Held by: ${playbookRefWords(details.playbook)}`);
-      else if (err.code !== 'CORRECTIONS_FULL' && details.playbook) console.error(`Playbook: ${playbookRefWords(details.playbook)}`);
-      if (err.code === 'OUTCOMES_FULL' && details.count !== undefined) console.error(`Outcomes: ${details.count} of ${details.limit} on this output`);
-      if (details.corrections?.length) console.error(`Not in force: ${details.corrections.join(', ')}`);
-      // Lists plan M10: the entries a call named that are not there or not open, and who removed one.
-      if (details.entryIds?.length) console.error(`${err.code === 'INVALID_FROM_ENTRIES' ? "Not entries of the task's workspace" : 'Not entries of this list'}: ${details.entryIds.join(', ')}`);
-      for (const entry of details.entries ?? []) console.error(`Not open: ${entry.id}, ${entryRemovalWords(entry)}`);
-      if (details.removedBy && details.removedAt) console.error(`Removed: ${entryRemovalWords({ removedBy: details.removedBy, removedAt: details.removedAt, taskId: details.taskId })}`);
-      // Named threads and mentions plan M12: the thread holding a name, the workspace's named threads, the cap, and what a thread with no name belongs to.
-      if (err.code === 'THREAD_EXISTS' && details.id) {
-        console.error(`Held by: thread ${details.id}${details.inTrash && details.purgeAt ? `, in the trash until ${details.purgeAt}, when it is purged and the name is free` : ''}`);
-      } else if (details.inTrash && details.purgeAt) console.error(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
-      // File names plan M5: the file holding a name, by its name and id (by its id alone when its name did not cross).
-      if (err.code === 'NAME_TAKEN' && details.id) console.error(`Held by: ${details.name ? `${details.name}  [${details.id}]` : `file ${details.id}`}`);
-      if (details.threads) console.error(`Threads: ${details.threads.length ? details.threads.join(', ') : '(none: the workspace has no named threads)'}`);
-      if (err.code === 'THREAD_LIMIT' && details.limit !== undefined) console.error(`Limit: ${details.limit} named threads in a workspace; one in the trash does not count`);
-      if (details.belongsTo) console.error(`Belongs to: ${details.belongsTo === 'task' ? (details.taskId ? `task ${details.taskId}` : 'a task') : 'the workspace: it is the workspace thread'}`);
-      const reviewer = details.reviewer !== undefined || err.code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
-      if (reviewer !== undefined) console.error(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
-      const status = details.status ?? answer?.status;
-      if (status) console.error(`Status: ${status}`);
-      // A Scheduled task's answer (task scheduling plan M8): when it becomes To do.
-      if (answer?.scheduledFor) console.error(`Scheduled: ${answer.scheduledFor}`);
-      if (details.latestRound !== undefined) console.error(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never submitted)'}`);
-      // Who the task waits on and what the caller can do now: details, printed in every mode.
-      if (answer) for (const line of taskAnswerLines(answer)) console.error(line);
-      if (err.code === 'RATE_LIMITED' && details.retryAfterSeconds !== undefined) console.error(`Retry after: ${details.retryAfterSeconds} s`);
-      if (details.used !== undefined && details.limit !== undefined) console.error(`Workspaces: ${details.used} of ${details.limit}${details.plan ? ` (${details.plan})` : ''}`);
-      if (err.code === 'INVALID_ASSIGNEE' || err.code === 'INVALID_REVIEWER') {
-        const named = (details.candidates ?? []) as PrincipalCandidateDetails[];
-        if (named.length) console.error(`Candidates: ${named.map(principalCandidateWords).join(', ')}`);
-      } else if (err.code === 'PLAYBOOK_NOT_FOUND' || isPlaybookChoices(details)) {
-        for (const line of playbookChoiceLines(details)) console.error(line);
-      } else {
-        for (const candidate of (details.candidates ?? []) as Array<WorkspaceCandidateDetails | ItemCandidateDetails>) {
-          if (!('slug' in candidate)) {
-            // A links read's candidate names its kind and folder too: the repair needs both.
-            const kind = candidate.kind ? `  ${candidate.kind}` : '';
-            const folder = candidate.folder === undefined ? '' : `  ${candidate.folder === null ? '(unfiled)' : `in ${terminalText(candidate.folder)}`}`;
-            console.error(`Candidate: ${candidate.id}${kind}  ${candidate.title == null ? 'Untitled' : terminalText(candidate.title)}${folder}`);
-            continue;
-          }
-          // An ambiguous slug's workspaces say whose each is; a WORKSPACE_REQUIRED's give the slug to send.
-          if (!candidate.home) {
-            console.error(`Candidate: ${candidate.id}  ${candidate.slug}  ${candidate.name}`);
-            continue;
-          }
-          const home = candidate.home === 'personal' ? 'personal' : `team ${candidate.home.team}`;
-          console.error(`Candidate: ${candidate.id}  ${home}  ${candidate.name}`);
-        }
-        if (details.candidatesTruncated) console.error('More workspaces than listed: rip workspace list');
-      }
+      printDetails(err.code, details, (line) => console.error(line));
     }
   }
 
   // The next step, on stderr whether or not it is a terminal (agents read piped stderr), in every
   // output mode: stdout stays the command's data.
-  const hint = errorHint(err);
-  if (hint) console.error(`Hint: ${hint}`);
+  // The command's own hint stands for the first problem's (the refusal's code and details are that one's).
+  const others = (err.errors ?? []).slice(1).map(({ code, message, ...details }) => err.hints?.[code] ?? errorHint(new CliError(code, message, details)));
+  const hints = [errorHint(err), ...others];
+  for (const hint of new Set(hints)) if (hint) console.error(`Hint: ${hint}`);
 
   process.exit(1);
+}
+
+/**
+ * One line for each detail of a refusal, as `--json` carries them. In a list of problems (`listed`) the
+ * input stands before the message, so no line repeats it.
+ */
+function printDetails(code: string, details: DomainErrorDetails, write: (line: string) => void, listed = false): void {
+  // Every detail passes here: text another account chose reaches the terminal with no control character and no line break.
+  const print = (line: string): void => write(terminalText(line));
+  if (details.currentVersionId) print(`Current version: ${details.currentVersionId}`);
+  if (code === 'CONFLICT' && details.current) print(`Current version: v${details.current.number}`);
+  if (details.currentRevision) print(`Current revision: ${details.currentRevision}`);
+  if (details.currentWorkspaceRevision) print(`Current workspace revision: ${details.currentWorkspaceRevision}`);
+  if (details.currentTableRevision) print(`Current table revision: ${details.currentTableRevision}`);
+  if ((code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE') && details.actual !== undefined) {
+    print(`Limit: ${details.limit} ${code === 'TOO_MANY_ROWS' ? 'rows' : 'bytes of row values'} per call (sent ${details.actual})`);
+  }
+  if (code === 'CONFLICT') print('Read the current resource and reconcile your changes before another write.');
+  // The server's message names the read that supplies the token; the line adds the field and its flag.
+  if (!listed && code === 'PRECONDITION_REQUIRED' && details.field) {
+    const option = optionOf(details.field, details.path);
+    print(`Required field: ${details.field}${option ? ` (${option})` : ''}.`);
+  }
+  // Any refusal naming its input (self-describing responses M2); a precondition and a scope keep their own line.
+  if (!listed && details.field && !requiredField(code, details.field)) print(`Field: ${inputWords(code, details)}`);
+  if (details.available) print(`${availableLabel(code)}: ${details.available.join(', ') || '(none)'}${details.availableTruncated ? " (more in the table's schema)" : ''}`);
+  if (typeof details.column === 'number') print(`Header column ${details.column}`);
+  if (!listed && code === 'INVALID_SCOPE' && details.field === 'workspaceId') print(`Required field: ${inputWords(code, details)}. Supply the workspace identity or omit workspace-only fields.`);
+  if (details.reason) print(`Reason: ${details.reason}`);
+  // Playbooks plan P4: the other input of a call in two workspaces, and a reference that changed under the lock.
+  if (details.other) print(`Other input: ${details.other} (in another workspace)`);
+  if (details.resolved && details.now && typeof details.now === 'object') {
+    print(`Named then: ${playbookName(details.resolved.name)}  [${details.resolved.id}]`);
+    print(`Names now:  ${playbookName(details.now.name)}  [${details.now.id}]`);
+  }
+  // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the
+  // question's choices numbered as --option takes them, printed without their control characters.
+  if (details.asks) print(`Round asks: ${details.asks === 'answer' ? 'an answer to a question' : 'approval of a draft'}`);
+  if (details.options) print(details.options.length ? 'Choices:' : 'Choices: none');
+  for (const option of details.options ?? []) print(`  ${choiceWords(option)}`);
+  // A time not after now (task scheduling plan M8): the server's clock it was compared with.
+  if (typeof details.now === 'string') print(`Now: ${details.now}`);
+  if (code === 'VERSION_IN_USE' && details.task) print(`In use by: task ${details.task}, round ${details.round}`);
+  // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
+  // holder, reviewer and status are the ones printed when it has them; the top-level fields an
+  // older server sends (window task-refusal-flat-fields-window) are the fallback, so none prints twice.
+  const answer: TaskAnswerDetails | undefined = details.task && typeof details.task === 'object' ? details.task : undefined;
+  const holder = answer && 'holder' in answer ? answer.holder : details.holder;
+  if (holder) print(`Held by: ${taskHolderLine(holder)}`);
+  // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
+  if (details.trigger) print(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
+  if (details.output) print(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
+  // Corrections and outcomes plan M12: a full playbook with its page, a full output, a fold naming corrections not in force.
+  if (code === 'CORRECTIONS_FULL' && details.playbook) {
+    print(`Corrections: ${details.inForce} of ${details.limit} in force on ${playbookName(details.playbook.name)}  [${details.playbook.id}]`);
+    print(`Page: ${details.page}`);
+  }
+  // Playbooks plan P4: the playbook holding a name, an archived one, or the reviewed one a refusal is about.
+  if (code === 'PLAYBOOK_NAME_TAKEN' && details.playbook) print(`Held by: ${playbookRefWords(details.playbook)}`);
+  else if (code !== 'CORRECTIONS_FULL' && details.playbook) print(`Playbook: ${playbookRefWords(details.playbook)}`);
+  if (code === 'OUTCOMES_FULL' && details.count !== undefined) print(`Outcomes: ${details.count} of ${details.limit} on this output`);
+  if (details.corrections?.length) print(`Not in force: ${details.corrections.join(', ')}`);
+  // Lists plan M10: the entries a call named that are not there or not open, and who removed one.
+  if (details.entryIds?.length) print(`${code === 'INVALID_FROM_ENTRIES' ? "Not entries of the task's workspace" : 'Not entries of this list'}: ${details.entryIds.join(', ')}`);
+  for (const entry of details.entries ?? []) print(`Not open: ${entry.id}, ${entryRemovalWords(entry)}`);
+  if (details.removedBy && details.removedAt) print(`Removed: ${entryRemovalWords({ removedBy: details.removedBy, removedAt: details.removedAt, taskId: details.taskId })}`);
+  // Named threads and mentions plan M12: the thread holding a name, the workspace's named threads, the cap, and what a thread with no name belongs to.
+  if (code === 'THREAD_EXISTS' && details.id) {
+    print(`Held by: thread ${details.id}${details.inTrash && details.purgeAt ? `, in the trash until ${details.purgeAt}, when it is purged and the name is free` : ''}`);
+  } else if (details.inTrash && details.purgeAt) print(`Held by: a list in the trash until ${details.purgeAt}, when it is purged and the name is free`);
+  // File names plan M5: the file holding a name, by its name and id (by its id alone when its name did not cross).
+  if (code === 'NAME_TAKEN' && details.id) print(`Held by: ${details.name ? `${details.name}  [${details.id}]` : `file ${details.id}`}`);
+  if (details.threads) print(`Threads: ${details.threads.length ? details.threads.join(', ') : '(none: the workspace has no named threads)'}`);
+  if (code === 'THREAD_LIMIT' && details.limit !== undefined) print(`Limit: ${details.limit} named threads in a workspace; one in the trash does not count`);
+  if (details.belongsTo) print(`Belongs to: ${details.belongsTo === 'task' ? (details.taskId ? `task ${details.taskId}` : 'a task') : 'the workspace: it is the workspace thread'}`);
+  const reviewer = details.reviewer !== undefined || code !== 'REVIEW_NOT_YOURS' ? details.reviewer : answer?.reviewer;
+  if (reviewer !== undefined) print(`Reviewer: ${reviewer ? principalWho(reviewer) : 'any person who can edit tasks'}`);
+  const status = details.status ?? answer?.status;
+  if (status) print(`Status: ${status}`);
+  // A Scheduled task's answer (task scheduling plan M8): when it becomes To do.
+  if (answer?.scheduledFor) print(`Scheduled: ${answer.scheduledFor}`);
+  if (details.latestRound !== undefined) print(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never submitted)'}`);
+  // Who the task waits on and what the caller can do now: details, printed in every mode.
+  if (answer) for (const line of taskAnswerLines(answer)) print(line);
+  if (code === 'RATE_LIMITED' && details.retryAfterSeconds !== undefined) print(`Retry after: ${details.retryAfterSeconds} s`);
+  if (details.used !== undefined && details.limit !== undefined) print(`Workspaces: ${details.used} of ${details.limit}${details.plan ? ` (${details.plan})` : ''}`);
+  if (code === 'INVALID_ASSIGNEE' || code === 'INVALID_REVIEWER') {
+    const named = (details.candidates ?? []) as PrincipalCandidateDetails[];
+    if (named.length) print(`Candidates: ${named.map(principalCandidateWords).join(', ')}`);
+  } else if (code === 'PLAYBOOK_NOT_FOUND' || isPlaybookChoices(details)) {
+    for (const line of playbookChoiceLines(details)) print(line);
+  } else {
+    for (const candidate of (details.candidates ?? []) as Array<WorkspaceCandidateDetails | ItemCandidateDetails>) {
+      if (!('slug' in candidate)) {
+        // A links read's candidate names its kind and folder too: the repair needs both.
+        const kind = candidate.kind ? `  ${candidate.kind}` : '';
+        const folder = candidate.folder === undefined ? '' : `  ${candidate.folder === null ? '(unfiled)' : `in ${terminalText(candidate.folder)}`}`;
+        print(`Candidate: ${candidate.id}${kind}  ${candidate.title == null ? 'Untitled' : terminalText(candidate.title)}${folder}`);
+        continue;
+      }
+      // An ambiguous slug's workspaces say whose each is; a WORKSPACE_REQUIRED's give the slug to send.
+      if (!candidate.home) {
+        print(`Candidate: ${candidate.id}  ${candidate.slug}  ${candidate.name}`);
+        continue;
+      }
+      const home = candidate.home === 'personal' ? 'personal' : `team ${candidate.home.team}`;
+      print(`Candidate: ${candidate.id}  ${home}  ${candidate.name}`);
+    }
+    if (details.candidatesTruncated) print('More workspaces than listed: rip workspace list');
+  }
+}
+
+/**
+ * Several problems, each on its own line under the refusal's heading: the option that fills the input,
+ * what is wrong, then its details. What the server closes a message with follows the list.
+ */
+function printProblems(err: CliError, problems: readonly CliProblem[]): void {
+  const [heading, ...closing] = terminalText(err.message, true).split('\n');
+  console.error(`Error [${err.code}]: ${heading}`);
+  for (const { code, message, ...details } of problems) {
+    const input = inputWords(code, details);
+    console.error(`  ${input ? `${input}  ` : ''}${terminalText(message, true).replaceAll('\n', '\n  ')}`);
+    printDetails(code, details, (line) => console.error(`    ${line}`), true);
+  }
+  if (err.moreErrors) console.error(`  and ${err.moreErrors} more`);
+  if (closing.length > 0) console.error(closing.join('\n'));
 }
 
 /** Whether a refusal's candidates are playbooks (an ambiguous playbook reference), told by their `workspace`. */
@@ -226,14 +280,9 @@ function isPlaybookChoices(details: DomainErrorDetails): boolean {
   return Array.isArray(details.candidates) && details.candidates.length > 0 && details.candidates.every((c) => 'workspace' in c);
 }
 
-/** The flag that sends a contract field: its name in kebab case (`expectedRevision` → `--expected-revision`), as every command spells it. */
 /** Who removed an entry and when, and the task it became: `removed by ~alek at <time>; made into task <id>`. */
 function entryRemovalWords(removal: Omit<EntryRemovalDetails, 'id'>): string {
   return `removed by ${principalWho(removal.removedBy)} at ${removal.removedAt}${removal.taskId ? `; made into task ${removal.taskId}` : ''}`;
-}
-
-function flagOf(field: string): string {
-  return `--${field.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`;
 }
 
 /** One principal a refusal offers, as the value to send: `agent:<handle> (name)`, `me (name)`, `@alias` or the account id. */
@@ -278,6 +327,7 @@ export const PLAYBOOK_AMBIGUOUS_HINT = 'Name the playbook by its id: a Candidate
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
+  if (err.hints?.[err.code]) return err.hints[err.code];
   if (err.code === 'ACTIONS_LIMIT_REACHED' && !err.details) return ACTIONS_GUEST_HINT;
   if (err.code === 'RATE_LIMITED' && (!err.details || Array.isArray(err.details) || err.details.retryAfterSeconds === undefined)) return RATE_LIMITED_WAITLESS_HINT;
   if (err.code === 'THREAD_NOT_FOUND' && err.details && !Array.isArray(err.details) && err.details.field === 'id') return THREAD_NOT_FOUND_ID_HINT;
@@ -367,7 +417,7 @@ export const ERROR_HINTS: Record<string, string> = {
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',
   AMBIGUOUS_REFERENCE: 'Name it by its id.',
-  PRECONDITION_REQUIRED: 'Required field names the input and, in brackets, the flag that sends it; the read the message names returns its current value.',
+  PRECONDITION_REQUIRED: 'Send the option the refusal names; the read the message names returns its current value.',
   WORKSPACE_REQUIRED: 'No workspace was named, and none could be taken as the only one: --workspace-id takes the id or slug of a Candidate line (rip workspace list lists every workspace), or name a task whose workspace is meant (--parent-id on the task commands, --task on the output commands). No Candidate line: no workspace lets this key do this.',
   MAINTENANCE: 'Tokenrip is paused for maintenance. Nothing was changed. Run the command again after the time in the message.',
   RATE_LIMITED: 'That request changed nothing. Wait (see Retry after, when shown), then run the command again.',

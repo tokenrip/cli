@@ -1,5 +1,5 @@
 import axios, { AxiosInstance, AxiosError, AxiosHeaders, type AxiosRequestConfig, type InternalAxiosRequestConfig, type AxiosResponse, type AxiosAdapter, type CancelToken } from 'axios';
-import { CliError, safeErrorDetails, type TransportErrorDetails } from './errors.js';
+import { CliError, safeErrorDetails, type CliErrorDetails, type CliProblem, type DomainErrorDetails, type TransportErrorDetails } from './errors.js';
 import { createProxyAgentOwner } from './proxy-agents.js';
 import { CLI_VERSION } from './version.js';
 
@@ -209,6 +209,40 @@ function isPlainObject(data: unknown): data is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+/** What a refusal's body carries about its code, checked (`safeErrorDetails`): the whole body's, or one listed problem's. */
+function refusalDetails(code: string, data: Record<string, unknown>): CliErrorDetails | undefined {
+  // A trashed refusal (410 DELETED / WORKSPACE_DELETED, or 409 WORKSPACE_DELETED on restore) carries its dates in `data`.
+  const trashed = (code === 'DELETED' || code === 'WORKSPACE_DELETED')
+    && data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data as Record<string, unknown> : {};
+  return safeErrorDetails(code, Array.isArray(data.details) ? data.details : {
+    ...trashed,
+    ...(data.details && typeof data.details === 'object' ? data.details : {}),
+    ...Object.fromEntries(['field', 'status', 'currentVersionId', 'currentRevision', 'currentWorkspaceRevision', 'currentTableRevision', 'reason', 'holder', 'reviewer', 'latestRound', 'task', 'output',
+      'usedBytes', 'limitBytes', 'addedBytes', 'usedActions', 'limitActions', 'resetsAt', 'plan', 'path', 'available', 'availableTruncated', 'row', 'column', 'rule', 'resource', 'now',
+      // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the question's choices.
+      'asks', 'options',
+      // A reviewed playbook a write would leave (playbooks plan P4, INVALID_FIELD reason reviewed_playbook).
+      'playbook']
+      .filter(field => data[field] !== undefined).map(field => [field, data[field]])),
+    // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
+    ...(code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
+    // So does a CSV import's bound on cells, rows or one row's bytes (`INVALID_CSV`).
+    ...(code === 'INVALID_CSV' ? { limit: data.limit } : {}),
+  });
+}
+
+/** The problems a refusal lists, each with its own checked details; one with no code or message is dropped. */
+function refusalProblems(errors: unknown): CliProblem[] {
+  if (!Array.isArray(errors)) return [];
+  return (errors as unknown[]).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const { code, message, ...facts } = entry as Record<string, unknown>;
+    if (typeof code !== 'string' || typeof message !== 'string') return [];
+    const details = refusalDetails(code, facts);
+    return [{ code, message, ...(Array.isArray(details) ? {} : details as DomainErrorDetails | undefined) }];
+  });
+}
+
 /**
  * Put the why where the route reads it: a GET's or HEAD's query, a JSON object body, a `form-data`
  * field, or a body of its own on a DELETE, POST, PUT or PATCH that has none. A why already in the
@@ -367,7 +401,6 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
         message?: string;
         details?: unknown;
         field?: unknown;
-        fields?: unknown;
         status?: unknown;
         currentVersionId?: unknown;
         currentRevision?: unknown;
@@ -397,7 +430,9 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
         resource?: unknown;
         /** A trashed refusal's dates (`DELETED`, `WORKSPACE_DELETED`). */
         data?: unknown;
-        errors?: Array<{ code?: string; message?: string }>;
+        /** Several problems in one refusal: each as a refusal of its own would say it, and how many more. */
+        errors?: unknown;
+        moreErrors?: unknown;
       }>,
     ) => {
       if (error instanceof CliError) throw error;
@@ -453,35 +488,21 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
         const errorCode = data.error ?? 'API_ERROR';
         let message = data.message || 'Unknown API error';
         const fieldLines: string[] = [];
-        // A trashed refusal (410 DELETED / WORKSPACE_DELETED, or 409 WORKSPACE_DELETED on restore) carries its dates in `data`.
-        const trashed = (errorCode === 'DELETED' || errorCode === 'WORKSPACE_DELETED')
-          && data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data as Record<string, unknown> : {};
-        const safeDetails = safeErrorDetails(errorCode, Array.isArray(data.details) ? data.details : {
-          ...trashed,
-          ...(data.details && typeof data.details === 'object' ? data.details : {}),
-          ...Object.fromEntries(['field', 'fields', 'status', 'currentVersionId', 'currentRevision', 'currentWorkspaceRevision', 'currentTableRevision', 'reason', 'holder', 'reviewer', 'latestRound', 'task', 'output',
-            'usedBytes', 'limitBytes', 'addedBytes', 'usedActions', 'limitActions', 'resetsAt', 'plan', 'path', 'available', 'availableTruncated', 'column', 'rule', 'resource', 'now',
-            // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the question's choices.
-            'asks', 'options',
-            // A reviewed playbook a write would leave (playbooks plan P4, INVALID_FIELD reason reviewed_playbook).
-            'playbook']
-            .filter(field => data[field as keyof typeof data] !== undefined).map(field => [field, data[field as keyof typeof data]])),
-          // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
-          ...(errorCode === 'TOO_MANY_ROWS' || errorCode === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
-          // So does a CSV import's bound on cells, rows or one row's bytes (`INVALID_CSV`), with the row it names.
-          ...(errorCode === 'INVALID_CSV' ? { limit: data.limit, row: data.row } : {}),
-        });
+        const safeDetails = refusalDetails(errorCode, data);
         for (const issue of Array.isArray(safeDetails) ? safeDetails : []) {
           const path = (issue.path ?? []).join('.');
           fieldLines.push(`  ${path || '(root)'}: ${issue.message ?? 'invalid'}`);
         }
-        for (const issue of Array.isArray(data.errors) ? data.errors : []) {
-          fieldLines.push(`  ${issue.code ?? 'error'}: ${issue.message ?? 'invalid'}`);
-        }
         if (fieldLines.length > 0) {
           message += `\n${fieldLines.join('\n')}`;
         }
-        throw new CliError(errorCode, message, safeDetails);
+        const refusal = new CliError(errorCode, message, safeDetails);
+        const problems = refusalProblems(data.errors);
+        if (problems.length > 0) {
+          refusal.errors = problems;
+          if (typeof data.moreErrors === 'number' && Number.isSafeInteger(data.moreErrors) && data.moreErrors > 0) refusal.moreErrors = data.moreErrors;
+        }
+        throw refusal;
       }
       if (error.response?.status === 413) {
         throw new CliError('PAYLOAD_TOO_LARGE', `Payload too large — the server rejected the request body. Use \`rip artifact upload\` for large files, or the server's admin can raise \`client_max_body_size\`.`);

@@ -17,6 +17,7 @@ export async function forkArtifact(
     title?: string;
     folder?: string;
     team?: string;
+    visibility?: string;
   },
 ): Promise<void> {
   if (identifier !== undefined && options.versionId) {
@@ -33,6 +34,7 @@ export async function forkArtifact(
   if (options.title) body.title = options.title;
   if (options.folder) body.folder = options.folder;
   if (options.team) body.team = resolveTeam(options.team);
+  if (options.visibility) body.visibility = options.visibility;
 
   const res = await client.post('/v0/forks', body);
   outputSuccess(res.data.data, formatArtifactCreated);

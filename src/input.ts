@@ -1,4 +1,74 @@
-import { CliError } from './errors.js';
+import { CliError, refuseTogether } from './errors.js';
+import { parseJsonObjectOption } from './json.js';
+
+/** What a command finds wrong itself, kept and refused together before any request (complete refusals design § 5.7). */
+export interface Problems {
+  /** The check's value, or undefined when it refused. Anything thrown that is no refusal (a bug) is thrown on. */
+  run<T>(check: () => T): T | undefined;
+  add(refusal: CliError): void;
+  /** A read of stdin, done by `throwIfAny` once nothing else is wrong: a command already refused never waits for input. */
+  last(read: () => void): void;
+  /** Throw what was kept: one refusal as it is, several as one. With nothing kept, do the `last` reads, then throw what they kept. */
+  throwIfAny(): void;
+}
+
+export function problems(): Problems {
+  const kept: CliError[] = [];
+  const reads: Array<() => void> = [];
+  const add = (refusal: CliError): void => {
+    const each = refusal.errors?.map(({ code, message, ...details }) => new CliError(code, message, details)) ?? [refusal];
+    for (const one of each) if (!kept.some(({ code, message }) => code === one.code && message === one.message)) kept.push(one);
+  };
+  const run = <T>(check: () => T): T | undefined => {
+    try {
+      return check();
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      add(error);
+      return undefined;
+    }
+  };
+  const refuse = (): void => {
+    if (kept.length === 1) throw kept[0];
+    if (kept.length > 1) throw refuseTogether(kept.map(({ code, message, details }) => ({ code, message, ...(Array.isArray(details) ? {} : details) })));
+  };
+  return {
+    add,
+    run,
+    last: (read) => { reads.push(read); },
+    throwIfAny() {
+      refuse();
+      for (const read of reads.splice(0)) run(read);
+      refuse();
+    },
+  };
+}
+
+/** `1st`, `2nd`, `3rd`, `11th`, … */
+function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  return `${n}${teen ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'}`;
+}
+
+/**
+ * Each item as `read` reads it; every one it refuses is in the refusal. A refusal never repeats what
+ * was typed (it may be a secret), so among several items it says which one by its place.
+ */
+export function readEach<I, T>(items: readonly I[], read: (item: I) => T): T[] {
+  const found = problems();
+  const values = items.map((item, index) => found.run(() => {
+    try {
+      return read(item);
+    } catch (error) {
+      if (!(error instanceof CliError) || items.length < 2 || error.errors) throw error;
+      const placed = new CliError(error.code, `${error.message.replace(/\.$/, '')} (the ${ordinal(index + 1)} of ${items.length} given).`, error.details);
+      placed.hint = error.hint;
+      throw placed;
+    }
+  }));
+  found.throwIfAny();
+  return values as T[];
+}
 
 /**
  * `--expected-revision` (or `flag`): the revision read, a decimal whole number of at least 1 (never
@@ -7,14 +77,44 @@ import { CliError } from './errors.js';
 export function parseRevision(value: string, readWith = 'rip task show <id>', flag = '--expected-revision'): number {
   const revision = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
   if (!Number.isSafeInteger(revision)) {
-    throw new CliError('INVALID_ARGUMENT', `${flag} must be a whole number of at least 1: the revision you read (${readWith}), got "${value}".`);
+    throw new CliError('INVALID_ARGUMENT', `${flag} must be a whole number of at least 1: the revision you read (${readWith}).`);
   }
   return revision;
 }
 
+/**
+ * A revision per item (`--expected-revisions '{"<row id>":3}'`): a JSON object of whole numbers of at
+ * least 1. An empty value, or an object that names no id, is refused, never dropped: the write would go
+ * through unguarded.
+ */
+export function parseRevisionMap(value: string, flag: string): Record<string, number> {
+  const revisions = parseJsonObjectOption(value, flag);
+  if (Object.keys(revisions).length === 0) {
+    throw new CliError('INVALID_ARGUMENT', `${flag} gives each id the revision you read; it names no id, so nothing would be guarded. Leave it out to write without a guard.`);
+  }
+  for (const revision of Object.values(revisions)) {
+    if (!Number.isSafeInteger(revision) || (revision as number) < 1) {
+      throw new CliError('INVALID_ARGUMENT', `${flag} gives each id the revision you read, a whole number of at least 1; one id has something else.`);
+    }
+  }
+  return revisions as Record<string, number>;
+}
+
+/** `--expected-version-id`: an empty one (an unset shell variable) is refused, never dropped, or the write would go through unguarded. */
+export function parseExpectedVersionId(value: string): string {
+  if (value.trim() === '') throw new CliError('INVALID_ARGUMENT', '--expected-version-id is empty: give the currentVersionId you read (rip artifact get <artifact>), or leave it out.');
+  return value;
+}
+
+/** A decimal number option (`2`, `0.5`); the server holds its range. JSON would send anything else as null, which reads as not sent. */
+export function parseDecimal(value: string, flag: string): number {
+  if (!/^\d*\.?\d+$/.test(value)) throw new CliError('INVALID_ARGUMENT', `${flag} must be a number, such as 2 or 0.5.`);
+  return Number(value);
+}
+
 export function parseNonNegativeInteger(value: string, option: string): number {
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+  const parsed = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(parsed)) {
     throw new CliError('INVALID_ARGUMENT', `${option} must be a non-negative integer`);
   }
   return parsed;
@@ -37,18 +137,6 @@ export function parseHistoryOption(value: string): HistoryOption {
 /** The body field for an optional `--history`: absent when the flag is not given. */
 export function historyField(value: string | undefined): { history?: HistoryOption } {
   return value === undefined ? {} : { history: parseHistoryOption(value) };
-}
-
-/**
- * Validate supplied create scope before dry runs, filesystem reads or routing: standalone sharing
- * fields beside `--workspace-id` are refused.
- */
-export function assertWorkspaceCreationScope(input: { workspaceId?: string; visibility?: string; team?: string; folder?: string; publicAsset?: boolean }): void {
-  if (input.workspaceId) {
-    const fields = (['visibility', 'team'] as const).filter(field => input[field] !== undefined);
-    if (fields.length) throw new CliError('WORKSPACE_AUTHORITY', 'Omit standalone sharing fields for workspace content. To open a workspace file to anyone with its URL, publish it, then run: rip artifact patch <id> --visibility link', { fields });
-    if (input.publicAsset) throw new CliError('INELIGIBLE_STORAGE', 'Workspace content cannot use independently public storage. Omit --public-asset.', { fields: ['publicAsset'] });
-  }
 }
 
 /**

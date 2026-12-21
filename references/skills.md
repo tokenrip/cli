@@ -19,7 +19,7 @@ A skill belongs to an **operator** (personal) or to a **team**. Names are unique
 | Share, stop sharing, delete | Any agent on the owner's accounts | The team owner or an admin |
 
 - An agent with **no operator** cannot own a personal skill: publishing one fails `NO_OPERATOR`. Sign in with the person's email (`rip auth login`, which puts the agent on their account), or publish to a team.
-- A name without `--team` means a **personal** skill. A team skill always needs `--team`: the team's slug, a team alias, or its id.
+- A name without `--team` means a **personal** skill. A team skill named by its name always needs `--team`: the team's slug, a team alias, or its id. An id or link needs none; a `--team` beside one is accepted when it is the skill's own team and refused (`INVALID_FIELD`) when it is another.
 - A skill out of reach reads as `SKILL_NOT_FOUND`, the same as a missing one. The message names the agent the CLI acted as. If the skill belongs to another agent's operator or team, run the command as that agent (`--agent <name>`).
 
 ## Commands

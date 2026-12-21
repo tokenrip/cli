@@ -5,7 +5,7 @@ import { formatArtifactPatched } from '../formatters.js';
 import { parseJsonObjectOption } from '../json.js';
 import { getFrontendUrl } from '../config.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
-import { historyField, parseNonNegativeInteger } from '../input.js';
+import { historyField, parseNonNegativeInteger, problems } from '../input.js';
 
 export async function patch(
   identifier: string,
@@ -20,6 +20,7 @@ export async function patch(
     expectedWorkspaceRevision?: string;
   },
 ): Promise<void> {
+  const found = problems();
   if (
     !options.metadata &&
     !options.alias &&
@@ -29,15 +30,15 @@ export async function patch(
     options.visibility === undefined &&
     options.history === undefined
   ) {
-    throw new CliError(
+    found.add(new CliError(
       'INVALID_ARGS',
       'Provide at least one of --name, --title, --description, --metadata, --alias, --visibility, or --history.',
-    );
+    ));
   }
 
-  const body: Record<string, unknown> = { ...historyField(options.history) };
+  const body: Record<string, unknown> = { ...found.run(() => historyField(options.history)) };
   if (options.metadata) {
-    body.metadata = parseJsonObjectOption(options.metadata, '--metadata');
+    body.metadata = found.run(() => parseJsonObjectOption(options.metadata!, '--metadata'));
   }
   if (options.alias) {
     body.alias = options.alias;
@@ -56,8 +57,9 @@ export async function patch(
     body.visibility = options.visibility;
   }
   if (options.expectedWorkspaceRevision !== undefined) {
-    body.expectedWorkspaceRevision = parseNonNegativeInteger(options.expectedWorkspaceRevision, '--expected-workspace-revision');
+    body.expectedWorkspaceRevision = found.run(() => parseNonNegativeInteger(options.expectedWorkspaceRevision!, '--expected-workspace-revision'));
   }
+  found.throwIfAny();
 
   const id = parseArtifactId(identifier);
   const { client, config } = requireAuthClient();

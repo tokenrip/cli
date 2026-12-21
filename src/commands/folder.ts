@@ -1,7 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { formatFolder, formatFolderList, formatTrashed, formatWithLinksMatched } from '../formatters.js';
-import { assertWorkspaceCreationScope, historyField, parseNonNegativeInteger } from '../input.js';
+import { historyField, parseNonNegativeInteger, problems } from '../input.js';
 import { CliError } from '../errors.js';
 import { resolveTeam } from '../teams.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -9,8 +9,8 @@ import { namedFields } from './publish.js';
 
 /**
  * Where a folder slug lives: `--team` (a local alias or a slug) or `--workspace-id`; neither means a
- * personal folder. A folder id stands alone, so it takes neither (the server refuses `team` beside
- * one). Plan M8: one set of routes, `/v0/folders`, for every kind.
+ * personal folder. A folder id needs neither; a `--team` beside one is sent, and the server takes the
+ * folder's own team and refuses another. Plan M8: one set of routes, `/v0/folders`, for every kind.
  */
 type FolderScope = { team?: string; workspaceId?: string };
 
@@ -33,7 +33,6 @@ const folderPath = (folder: string) => `/v0/folders/${encodeURIComponent(folder)
  * with `--description` saying what it holds.
  */
 export async function folderCreate(slug: string, options: FolderScope & { description?: string }): Promise<void> {
-  assertWorkspaceCreationScope(options);
   const { client } = requireAuthClient();
   const { data } = await client.post('/v0/folders', {
     slug, ...(options.description !== undefined ? { description: options.description } : {}), ...scopeOf(options),
@@ -60,8 +59,8 @@ export async function folderDelete(
   folder: string,
   options: FolderScope & { expectedWorkspaceRevision?: string },
 ): Promise<void> {
-  const { client } = requireAuthClient();
   const body = { ...scopeOf(options), ...optionalRevision(options.expectedWorkspaceRevision) };
+  const { client } = requireAuthClient();
   const { data } = await client.delete(folderPath(folder), Object.keys(body).length ? { data: body } : {});
   outputSuccess(data.data, formatTrashed);
 }
@@ -87,17 +86,19 @@ export async function folderUpdate(
   folder: string,
   options: FolderScope & { history?: string; description?: string | false; expectedWorkspaceRevision?: string },
 ): Promise<void> {
+  const found = problems();
   if (options.history === undefined && options.description === undefined) {
-    throw new CliError('INVALID_ARGS', 'Provide --history, --description or --no-description.');
+    found.add(new CliError('INVALID_ARGS', 'Provide --history, --description or --no-description.'));
   }
   if (options.history !== undefined && options.description !== undefined) {
-    throw new CliError('INVALID_ARGS', 'Change one thing per call: --history or --description.');
+    found.add(new CliError('INVALID_ARGS', 'Change one thing per call: --history or --description.'));
   }
   const body = {
-    ...historyField(options.history),
+    ...found.run(() => historyField(options.history)),
     ...(options.description !== undefined ? { description: options.description === false ? null : options.description } : {}),
-    ...scopeOf(options), ...optionalRevision(options.expectedWorkspaceRevision),
+    ...scopeOf(options), ...found.run(() => optionalRevision(options.expectedWorkspaceRevision)),
   };
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.patch(folderPath(folder), body);
   outputSuccess(data.data, formatFolder);
@@ -121,16 +122,18 @@ export async function folderEmpty(
  * resolves the folder; a move always names its destination.
  */
 export async function artifactMove(identifier: string, options: { folder?: string; team?: string; unfiled?: boolean; expectedWorkspaceRevision?: string }): Promise<void> {
-  if (options.unfiled && options.folder) throw new CliError('INVALID_ARGS', 'Provide --folder or --unfiled, not both');
-  if (!options.unfiled && !options.folder) throw new CliError('MISSING_FIELD', 'Provide --folder <id-or-slug> or --unfiled');
-  if (options.unfiled && options.team) throw new CliError('INVALID_ARGS', '--team scopes a folder slug: leave it out with --unfiled');
+  const found = problems();
+  if (options.unfiled && options.folder) found.add(new CliError('INVALID_ARGS', 'Provide --folder or --unfiled, not both'));
+  if (!options.unfiled && !options.folder) found.add(new CliError('MISSING_FIELD', 'Provide --folder <id-or-slug> or --unfiled'));
+  if (options.unfiled && options.team) found.add(new CliError('INVALID_ARGS', '--team scopes a folder slug: leave it out with --unfiled'));
   const id = parseArtifactId(identifier);
-  const { client } = requireAuthClient();
   const body = {
     folder: options.unfiled ? null : options.folder!,
     ...(options.team ? { team: resolveTeam(options.team) } : {}),
-    ...optionalRevision(options.expectedWorkspaceRevision),
+    ...found.run(() => optionalRevision(options.expectedWorkspaceRevision)),
   };
+  found.throwIfAny();
+  const { client } = requireAuthClient();
   const { data } = await client.patch(`/v0/artifacts/${id}`, body);
   // An unfiled file keeps its name, and says so when Tokenrip numbered it (file names plan M5); either move
   // says what a waited name it made findable matched (`linksMatched`), printed cleaned for the terminal.

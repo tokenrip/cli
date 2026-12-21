@@ -1,7 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
-import { pathSegment, playbookFlag } from '../input.js';
+import { pathSegment, playbookFlag, problems } from '../input.js';
 import { formatTrigger, formatTriggerList } from '../formatters.js';
 
 /**
@@ -40,10 +40,12 @@ function invalid(message: string): CliError {
 function whenOf(options: TriggerAddOptions): Record<string, string> {
   const given = ([['whenDone', '--when-done'], ['schedule', '--schedule'], ['whenFileAdded', '--when-file-added']] as const)
     .filter(([key]) => options[key] !== undefined);
+  const found = problems();
   if (given.length !== 1) {
-    throw invalid(`Give exactly one of --when-done <name|id>, --schedule "<cron>" and --when-file-added <folder>${given.length ? `, not ${given.map(([, flag]) => flag).join(' and ')}` : ''}: a trigger has one when.`);
+    found.add(invalid(`Give exactly one of --when-done <name|id>, --schedule "<cron>" and --when-file-added <folder>${given.length ? `, not ${given.map(([, flag]) => flag).join(' and ')}` : ''}: a trigger has one when.`));
   }
-  if (options.timeZone !== undefined && options.schedule === undefined) throw invalid('--time-zone goes with --schedule: it is the zone the schedule is read in.');
+  if (options.timeZone !== undefined && options.schedule === undefined) found.add(invalid('--time-zone goes with --schedule: it is the zone the schedule is read in.'));
+  found.throwIfAny();
   if (options.whenDone !== undefined) return { kind: 'task_done', playbook: options.whenDone };
   if (options.schedule !== undefined) return { kind: 'schedule', cron: options.schedule, ...(options.timeZone !== undefined ? { timeZone: options.timeZone } : {}) };
   return { kind: 'file_added', folder: options.whenFileAdded! };
@@ -64,9 +66,11 @@ export async function triggerAdd(playbook: string, options: TriggerAddOptions): 
 }
 
 export async function triggerList(options: { workspaceId: string; playbook?: string; source?: string; cursor?: string; limit?: string }): Promise<void> {
+  const found = problems();
   const q = new URLSearchParams({ workspaceId: options.workspaceId });
-  if (options.playbook !== undefined) q.set('playbook', playbookFlag(options.playbook));
-  if (options.source !== undefined) q.set('source', playbookFlag(options.source, '--source'));
+  if (options.playbook !== undefined) found.run(() => q.set('playbook', playbookFlag(options.playbook!)));
+  if (options.source !== undefined) found.run(() => q.set('source', playbookFlag(options.source!, '--source')));
+  found.throwIfAny();
   if (options.cursor) q.set('cursor', options.cursor);
   if (options.limit) q.set('limit', options.limit);
   const { client } = requireAuthClient();

@@ -1,7 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { formatTrashed, formatWorkspace, formatWorkspaceAdopted, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
-import { historyField, parseNonNegativeInteger } from '../input.js';
+import { historyField, parseNonNegativeInteger, problems } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
 import { resolveTeam } from '../teams.js';
@@ -60,8 +60,10 @@ export async function workspaceMemberList(workspace: string): Promise<void> { co
 
 /** Standalone artifacts (one or more, ids, aliases or URLs) or one personal folder (`--folder`, id or slug) move in. */
 export async function workspaceAdopt(workspace: string, artifacts: string[], options: { folder?: string; destinationFolderId?: string }): Promise<void> {
-  if ((artifacts.length === 0) === (options.folder === undefined)) throw new CliError('INVALID_ARGUMENT', 'Name the artifacts to move in, or --folder, one of them');
-  if (options.folder !== undefined && options.destinationFolderId !== undefined) throw new CliError('INVALID_ARGUMENT', '--destination-folder-id goes with artifacts; a folder moves in as it is');
+  const found = problems();
+  if ((artifacts.length === 0) === (options.folder === undefined)) found.add(new CliError('INVALID_ARGUMENT', 'Name the artifacts to move in, or --folder, one of them'));
+  if (options.folder !== undefined && options.destinationFolderId !== undefined) found.add(new CliError('INVALID_ARGUMENT', '--destination-folder-id goes with artifacts; a folder moves in as it is'));
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.post(`${workspacePath(workspace)}/adopt`, {
     ...(options.folder !== undefined ? { folder: options.folder } : { artifactIds: artifacts.map(parseArtifactId) }),

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
+import { problems } from '../input.js';
 import { outputSuccess } from '../output.js';
 import { formatEndpointRemoved, formatEndpointSet, formatEndpointTest, formatMailbox, formatNoticeSettings } from '../formatters.js';
 
@@ -42,23 +43,25 @@ export async function notifySet(
   delivery: string | undefined,
   options: { forPerson?: boolean; tellPerson?: string },
 ): Promise<void> {
+  const found = problems();
   const named = [workspaceId, type, delivery].filter((value) => value !== undefined).length;
   if (named !== 0 && named !== 3) {
-    throw new CliError('INVALID_ARGUMENT', 'Give the workspace id, the type and the delivery together: rip notify set <workspace-id> <type> <off|soon|digest>.');
+    found.add(new CliError('INVALID_ARGUMENT', 'Give the workspace id, the type and the delivery together: rip notify set <workspace-id> <type> <off|soon|digest>.'));
   }
   if (named === 0 && options.tellPerson === undefined) {
-    throw new CliError('INVALID_ARGUMENT', 'Nothing to change. Give <workspace-id> <type> <off|soon|digest>, or --tell-person <on|off>.');
+    found.add(new CliError('INVALID_ARGUMENT', 'Nothing to change. Give <workspace-id> <type> <off|soon|digest>, or --tell-person <on|off>.'));
   }
   if (type !== undefined && REMOVED_NOTICE_TYPES.has(type)) {
-    throw new CliError('INVALID_ARGUMENT', `The type ${type} was removed. The types are addressed, mentions, messages, corrections (the person's own) and the follow kinds file_added, file_changed, task_done, task_open and entry_added (this agent's own).`);
+    found.add(new CliError('INVALID_ARGUMENT', `The type ${type} was removed. The types are addressed, mentions, messages, corrections (the person's own) and the follow kinds file_added, file_changed, task_done, task_open and entry_added (this agent's own).`));
   }
   if (options.forPerson && options.tellPerson !== undefined) {
-    throw new CliError('INVALID_ARGUMENT', "--tell-person is this agent's own switch; leave out --for-person.");
+    found.add(new CliError('INVALID_ARGUMENT', "--tell-person is this agent's own switch; leave out --for-person."));
   }
   const body: Record<string, unknown> = {};
   if (options.forPerson) body.for = 'person';
   if (named === 3) Object.assign(body, { workspaceId, type, delivery });
-  if (options.tellPerson !== undefined) body.tellPerson = parseOnOff(options.tellPerson);
+  if (options.tellPerson !== undefined) body.tellPerson = found.run(() => parseOnOff(options.tellPerson!));
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.patch('/v0/notifications', body);
   outputSuccess(data.data, formatNoticeSettings);
@@ -116,7 +119,9 @@ export async function notifyMailbox(address: string | undefined, options: { code
  */
 export async function notifyEndpointSet(address: string, options: EndpointHeaderOptions): Promise<void> {
   const headers = resolveEndpointHeaders(options);
+  // Signed in before stdin is read: a secret may be typed there.
   const { client } = requireAuthClient();
+  if (options.headerStdin) headers.push(...endpointHeadersFromStdin());
   const { data } = await client.post('/v0/notifications/endpoint', headers.length === 0 ? { address } : { address, headers });
   outputSuccess(data.data, formatEndpointSet);
 }
@@ -145,28 +150,33 @@ export interface EndpointHeaderOptions {
 }
 
 /**
- * The header lines, in this order: each `--header`, each variable `--header-env` names, then the
- * lines on stdin. Sources combine (a secret from a variable beside a plain `anthropic-version` line);
+ * The header lines, in this order: each `--header`, each variable `--header-env` names, then (read last,
+ * `endpointHeadersFromStdin`) the lines on stdin. Sources combine (a secret from a variable beside a plain `anthropic-version` line);
  * the server refuses more than five, a repeated name or a bad line, by its place. No message names a
- * value: an empty line or an empty variable is refused here by its flag or its variable's name.
+ * value, nor the name given to `--header-env`, which may be the header itself: one of several is refused
+ * by its place.
  */
 function resolveEndpointHeaders(options: EndpointHeaderOptions): string[] {
+  const found = problems();
   const lines: string[] = [];
   for (const line of options.header ?? []) {
     const value = line.trim();
-    if (!value) throw new CliError('INVALID_ARGUMENT', 'A --header line is empty. Give each as one line "Name: value", or leave it out.');
+    if (!value) found.add(new CliError('INVALID_ARGUMENT', 'A --header line is empty. Give each as one line "Name: value", or leave it out.'));
     lines.push(value);
   }
-  for (const name of (options.headerEnv ?? []).flatMap((names) => names.split(',')).map((n) => n.trim()).filter(Boolean)) {
+  const names = (options.headerEnv ?? []).flatMap((list) => list.split(',')).map((n) => n.trim()).filter(Boolean);
+  for (const [index, name] of names.entries()) {
     const value = process.env[name]?.trim();
-    if (!value) throw new CliError('INVALID_ARGUMENT', `Environment variable ${name} is empty or unset.`);
-    lines.push(value);
+    if (!value) found.add(new CliError('INVALID_ARGUMENT', `The environment variable --header-env names${names.length > 1 ? ` (name ${index + 1} of ${names.length})` : ''} is empty or unset.`));
+    else lines.push(value);
   }
-  if (options.headerStdin) {
-    const read = fs.readFileSync(0, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (read.length === 0) throw new CliError('INVALID_ARGUMENT', 'No header line received on stdin.');
-    lines.push(...read);
-  }
+  found.throwIfAny();
+  return lines;
+}
+
+function endpointHeadersFromStdin(): string[] {
+  const lines = fs.readFileSync(0, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) throw new CliError('INVALID_ARGUMENT', 'No header line received on stdin.');
   return lines;
 }
 

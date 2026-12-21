@@ -1,8 +1,8 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError, type DomainErrorDetails } from '../errors.js';
-import { parseRevision, playbookFlag } from '../input.js';
-import { textFrom } from '../text-input.js';
+import { parseDecimal, parseRevision, playbookFlag, problems, readEach, type Problems } from '../input.js';
+import { textFrom, textInto } from '../text-input.js';
 import { formatDecision, formatTask, formatTaskList, formatTaskStarted, formatTaskTimeline } from '../formatters.js';
 
 export interface TaskListOptions {
@@ -144,10 +144,10 @@ export function thenStartBody(values: string[] | false | undefined, defaultThenS
   }
   if (values === undefined) return undefined;
   if (values === false) return [];
-  return values.map((value) => {
+  return readEach(values, (value) => {
     if (/^\s*[[{]/.test(value)) {
       let parsed: unknown;
-      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start ${JSON.stringify(value)} is not valid JSON: a follow-on object is {"playbook": "...", "assignee": "...", "title": "...", "delay": "3d"}.`); }
+      try { parsed = JSON.parse(value); } catch { throw invalid(`--then-start is not valid JSON: a follow-on object is {"playbook": "...", "assignee": "...", "title": "...", "delay": "3d"}.`); }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalid('--then-start takes one follow-on (a JSON object, a doer or playbook:<name|id>); repeat it for more, not a JSON array.');
       if (Object.hasOwn(parsed, 'type')) throw invalid(THEN_START_JSON_TYPE_RETIRED);
       const extra = Object.keys(parsed).filter((key) => !FOLLOW_ON_KEYS.has(key));
@@ -173,11 +173,11 @@ function taskPath(id?: string, verb?: string): string {
 }
 
 export async function taskList(options: TaskListOptions): Promise<void> {
-  if (options.mine && options.unassigned) throw invalid('Use --mine or --unassigned, not both');
-  const { client } = requireAuthClient();
+  const found = problems();
+  if (options.mine && options.unassigned) found.add(invalid('Use --mine or --unassigned, not both'));
   const q = new URLSearchParams(home(options));
   if (options.status) q.set('status', options.status);
-  if (options.playbook !== undefined) q.set('playbook', playbookFlag(options.playbook));
+  if (options.playbook !== undefined) found.run(() => q.set('playbook', playbookFlag(options.playbook!)));
   const labels = labelFlags(options.label);
   if (labels.length) q.set('labels', labels.join(','));
   if (options.mine) q.set('assignee', 'me');
@@ -189,6 +189,8 @@ export async function taskList(options: TaskListOptions): Promise<void> {
   if (options.cursor) q.set('cursor', options.cursor);
   if (options.order) q.set('order', options.order);
   if (options.reviewer) q.set('reviewer', options.reviewer);
+  found.throwIfAny();
+  const { client } = requireAuthClient();
   const qs = q.toString();
   const { data } = await client.get(`${taskPath()}${qs ? `?${qs}` : ''}`);
   outputSuccess(data.data, formatTaskList);
@@ -201,7 +203,7 @@ export async function taskList(options: TaskListOptions): Promise<void> {
 export async function taskShow(id: string, options: { round?: string } = {}): Promise<void> {
   let query = '';
   if (options.round !== undefined) {
-    if (!/^[1-9][0-9]*$/.test(options.round)) throw invalid(`--round must be a whole number of at least 1: a round the task has, got "${options.round}".`);
+    if (!/^[1-9][0-9]*$/.test(options.round)) throw invalid(`--round must be a whole number of at least 1: a round the task has.`);
     query = `?${new URLSearchParams({ round: options.round })}`;
   }
   const { client } = requireAuthClient();
@@ -238,19 +240,18 @@ export async function taskTimeline(id: string): Promise<void> {
 }
 
 export async function taskAdd(title: string, options: TaskAddOptions): Promise<void> {
+  const found = problems();
   const body: Record<string, unknown> = { title, ...home(options) };
-  const text = textFrom(options.body, options.bodyFile, { inline: '--body', file: '--body-file' });
-  const { client } = requireAuthClient();
+  textInto(found, options.body, options.bodyFile, { inline: '--body', file: '--body-file' }, (text) => { if (text) body.body = text; });
   // `me`, account ids, aliases and every `agent:` form pass through; the server resolves them.
   if (options.assignee) body.assignee = options.assignee;
   if (options.reviewer) body.reviewer = options.reviewer;
-  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
+  if (options.playbook !== undefined) body.playbook = found.run(() => playbookFlag(options.playbook!));
   const labels = labelFlags(options.label);
   if (labels.length) body.labels = labels;
-  if (text) body.body = text;
-  const links = parseLinkFlags(options.link);
-  if (links.length) body.links = links;
-  const thenStart = thenStartBody(options.thenStart);
+  const links = found.run(() => parseLinkFlags(options.link));
+  if (links?.length) body.links = links;
+  const thenStart = found.run(() => thenStartBody(options.thenStart));
   if (thenStart !== undefined) body.thenStart = thenStart;
   // Task scheduling plan M8: each as given; the server reads the time and refuses both together.
   if (options.scheduledFor !== undefined) body.scheduledFor = options.scheduledFor;
@@ -260,9 +261,11 @@ export async function taskAdd(title: string, options: TaskAddOptions): Promise<v
     try {
       body.payload = JSON.parse(options.payload);
     } catch {
-      throw new CliError('INVALID_JSON', '--payload is not valid JSON.');
+      found.add(new CliError('INVALID_JSON', '--payload is not valid JSON.'));
     }
   }
+  found.throwIfAny();
+  const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(), body);
   outputSuccess(data.data, formatTask);
 }
@@ -274,7 +277,7 @@ function queuePosition(options: TaskUpdateOptions): string | { before: string } 
   const given = (['position', 'before', 'after'] as const).filter((flag) => options[flag] !== undefined);
   if (given.length > 1) throw invalid(`Give one of --position, --before and --after, not ${given.map((flag) => `--${flag}`).join(' and ')}: a task moves to one place.`);
   if (options.position !== undefined) {
-    if (options.position !== 'top' && options.position !== 'bottom') throw invalid(`--position takes top or bottom, got "${options.position}"; use --before or --after <id> to place it beside a task.`);
+    if (options.position !== 'top' && options.position !== 'bottom') throw invalid(`--position takes top or bottom; use --before or --after <id> to place it beside a task.`);
     return options.position;
   }
   if (options.before !== undefined) return { before: options.before };
@@ -283,30 +286,31 @@ function queuePosition(options: TaskUpdateOptions): string | { before: string } 
 }
 
 export async function taskUpdate(id: string, options: TaskUpdateOptions): Promise<void> {
-  const position = queuePosition(options);
-  const thenStart = thenStartBody(options.thenStart, options.defaultThenStart);
+  const found = problems();
+  const position = found.run(() => queuePosition(options));
+  const thenStart = found.run(() => thenStartBody(options.thenStart, options.defaultThenStart));
   const body: Record<string, unknown> = {};
-  if (options.expectedRevision !== undefined) body.expectedRevision = parseRevision(options.expectedRevision);
-  const text = textFrom(options.body, options.bodyFile, { inline: '--body', file: '--body-file' });
-  const { client } = requireAuthClient();
+  if (options.expectedRevision !== undefined) body.expectedRevision = found.run(() => parseRevision(options.expectedRevision!));
+  textInto(found, options.body, options.bodyFile, { inline: '--body', file: '--body-file' }, (text) => { body.body = text; });
   if (options.title !== undefined) body.title = options.title;
-  if (text !== undefined) body.body = text;
   if (options.assignee !== undefined) body.assignee = options.assignee;
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
-  if (options.playbook !== undefined) body.playbook = options.playbook === false ? null : playbookFlag(options.playbook);
+  if (options.playbook !== undefined) body.playbook = options.playbook === false ? null : found.run(() => playbookFlag(options.playbook as string));
   const addLabels = labelFlags(options.addLabel);
   if (addLabels.length) body.addLabels = addLabels;
   const removeLabels = labelFlags(options.removeLabel);
   if (removeLabels.length) body.removeLabels = removeLabels;
-  const addLinks = parseLinkFlags(options.link);
-  if (addLinks.length) body.addLinks = addLinks;
-  const removeLinks = parseLinkFlags(options.removeLink, '--remove-link', false);
-  if (removeLinks.length) body.removeLinks = removeLinks;
+  const addLinks = found.run(() => parseLinkFlags(options.link));
+  if (addLinks?.length) body.addLinks = addLinks;
+  const removeLinks = found.run(() => parseLinkFlags(options.removeLink, '--remove-link', false));
+  if (removeLinks?.length) body.removeLinks = removeLinks;
   if (position !== undefined) body.position = position;
   if (thenStart !== undefined) body.thenStart = thenStart;
   // Task scheduling plan M8: a time needs no revision; `--no-scheduled-for` clears it (To do now).
   if (options.scheduledFor !== undefined) body.scheduledFor = options.scheduledFor === false ? null : options.scheduledFor;
   if (options.delay !== undefined) body.delay = options.delay;
+  found.throwIfAny();
+  const { client } = requireAuthClient();
   const { data } = await client.patch(taskPath(id), body);
   outputSuccess(data.data, formatTask);
 }
@@ -318,7 +322,7 @@ export interface TaskStartOptions {
 /** Start a free task by its id, or renew your own hold (an agent's lease; never shorter). Your next task is {@link taskNext}. */
 export async function taskStart(id: string, options: TaskStartOptions): Promise<void> {
   const { client } = requireAuthClient();
-  const lease = options.leaseHours !== undefined ? { leaseHours: Number(options.leaseHours) } : {};
+  const lease = options.leaseHours !== undefined ? { leaseHours: parseDecimal(options.leaseHours, '--lease-hours') } : {};
   const { data } = await client.post(taskPath(id, 'start'), lease);
   outputSuccess(data.data, formatTask);
 }
@@ -340,7 +344,7 @@ export async function taskNext(options: TaskNextOptions): Promise<void> {
   const { client } = requireAuthClient();
   const body = {
     ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
-    ...(options.leaseHours !== undefined ? { leaseHours: Number(options.leaseHours) } : {}),
+    ...(options.leaseHours !== undefined ? { leaseHours: parseDecimal(options.leaseHours, '--lease-hours') } : {}),
   };
   const { data } = await client.post('/v0/tasks/start', body);
   outputSuccess(data.data, formatTaskStarted);
@@ -382,22 +386,22 @@ const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * `withVersion: false` (`--remove-link`) a version is refused: a link is removed by its target.
  */
 export function parseLinkFlags(raw: string[] | undefined, flag = '--link', withVersion = true): TaskLinkBody[] {
-  return (raw ?? []).map((item) => {
+  return readEach(raw ?? [], (item) => {
     const colon = item.indexOf(':');
-    if (colon < 1) throw new CliError('INVALID_LINKS', `${flag} expects artifact:<id> or url:<address>, got "${item}".`);
+    if (colon < 1) throw new CliError('INVALID_LINKS', `${flag} expects artifact:<id> or url:<address>.`);
     const type = item.slice(0, colon);
     const value = item.slice(colon + 1);
     if (type === 'url') return { url: value };
-    if (type !== 'artifact') throw new CliError('INVALID_LINKS', `${flag} type must be artifact or url, got "${type}".`);
+    if (type !== 'artifact') throw new CliError('INVALID_LINKS', `${flag} type must be artifact or url.`);
     // A page URL holds no "@"; a version follows the last one.
     const at = value.lastIndexOf('@');
     if (at <= 0) return { artifact: value };
-    if (!withVersion) throw new CliError('INVALID_LINKS', `${flag} names a link by its target only, without a version: "${item}".`);
+    if (!withVersion) throw new CliError('INVALID_LINKS', `${flag} names a link by its target only, without a version.`);
     const raw = value.slice(at + 1);
     const artifact = value.slice(0, at);
     if (VERSION_ID.test(raw)) return { artifact, version: raw };
     const version = /^[1-9][0-9]*$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isSafeInteger(version)) throw new CliError('INVALID_LINKS', `Bad version in "${item}": a number of at least 1, or a version id.`);
+    if (!Number.isSafeInteger(version)) throw new CliError('INVALID_LINKS', `${flag} has a bad version: a number of at least 1, or a version id.`);
     return { artifact, version };
   });
 }
@@ -413,32 +417,34 @@ export interface TaskResultOptions {
   resultText?: string;
 }
 
-function resultOf(options: TaskResultOptions): string | undefined {
+function resultInto(found: Problems, options: TaskResultOptions, body: Record<string, unknown>): void {
   if (options.result !== undefined && options.resultText !== undefined) {
-    throw new CliError('INVALID_ARGS', 'Give --result or --result-text, not both: --result-text is --result\'s older spelling.');
+    return found.add(new CliError('INVALID_ARGS', 'Give --result or --result-text, not both: --result-text is --result\'s older spelling.'));
   }
-  return textFrom(options.result ?? options.resultText, options.resultFile, { inline: '--result', file: '--result-file' });
+  textInto(found, options.result ?? options.resultText, options.resultFile, { inline: '--result', file: '--result-file' }, (text) => { body.result = text; });
 }
 
 /** Complete with what the work produced: links (`--link`) and what was done (`--result`, at most 64,000 characters). */
 export async function taskDone(id: string, options: { link?: string[] } & TaskResultOptions): Promise<void> {
-  const links = parseLinkFlags(options.link);
-  const result = resultOf(options);
+  const found = problems();
+  const links = found.run(() => parseLinkFlags(options.link));
+  const body: Record<string, unknown> = { ...(links?.length ? { links } : {}) };
+  resultInto(found, options, body);
+  found.throwIfAny();
   const { client } = requireAuthClient();
-  const body = { ...(links.length ? { links } : {}), ...(result !== undefined ? { result } : {}) };
   const { data } = await client.post(taskPath(id, 'complete'), body);
   outputSuccess(data.data, formatTask);
 }
 
 /** Won't do: To do or Doing → Cancelled (reopenable). */
 export async function taskCancel(id: string, options: { reason?: string; reasonFile?: string; expectedRevision?: string }): Promise<void> {
-  const expectedRevision = options.expectedRevision === undefined ? undefined : parseRevision(options.expectedRevision);
-  const reason = textFrom(options.reason, options.reasonFile, { inline: '--reason', file: '--reason-file' });
+  const found = problems();
+  const expectedRevision = options.expectedRevision === undefined ? undefined : found.run(() => parseRevision(options.expectedRevision!));
+  const body: Record<string, unknown> = { ...(expectedRevision !== undefined ? { expectedRevision } : {}) };
+  textInto(found, options.reason, options.reasonFile, { inline: '--reason', file: '--reason-file' }, (text) => { if (text) body.reason = text; });
+  found.throwIfAny();
   const { client } = requireAuthClient();
-  const { data } = await client.post(taskPath(id, 'cancel'), {
-    ...(reason ? { reason } : {}),
-    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-  });
+  const { data } = await client.post(taskPath(id, 'cancel'), body);
   outputSuccess(data.data, formatTask);
 }
 
@@ -460,7 +466,7 @@ export async function taskReopen(id: string, options: { assignee?: string | fals
  * (`--result` or `--result-file`): what went wrong and what was tried; it becomes the task's result.
  */
 export async function taskFail(id: string, options: { result?: string; resultFile?: string }): Promise<void> {
-  const result = resultOf(options);
+  const result = textFrom(options.result, options.resultFile, { inline: '--result', file: '--result-file' });
   if (result === undefined) throw invalid('A failed task needs its report: --result <text> or --result-file <path> (what went wrong and what was tried).');
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'fail'), { result });
@@ -468,16 +474,16 @@ export async function taskFail(id: string, options: { result?: string; resultFil
 }
 
 /**
- * The fields only a new task takes; on an existing task each is refused before any request. `noun`
- * names the new thing and `verb` what is done on an existing task (`question`, `ask`); `verb` is `noun` unless given.
+ * A new task needs `--title`; on an existing task, any task fields sent (`--title`, `--workspace-id`,
+ * `--parent-id`, `--body`, `--playbook`, `--label`) are passed through for the server to compare with
+ * the task (complete refusals design § 5.4: agreeing inputs succeed, disagreeing ones are refused there).
+ * `noun` names the new thing and `verb` what is done on an existing task (`submission`, `submit`);
+ * `verb` is `noun` unless given.
  */
-function newTaskFields(id: string | undefined, options: Record<string, unknown>, fields: Record<string, string>, noun: string, verb = noun): void {
-  if (id === undefined) {
-    if (!options.title) throw invalid(`A new ${noun} needs --title; to ${verb} on an existing task, pass its id.`);
-    return;
+function newTaskFields(id: string | undefined, options: Record<string, unknown>, noun: string, verb = noun): void {
+  if (id === undefined && !options.title) {
+    throw invalid(`A new ${noun} needs --title; to ${verb} on an existing task, pass its id.`);
   }
-  const given = Object.entries(fields).filter(([key]) => options[key] !== undefined).map(([, flag]) => flag);
-  if (given.length) throw invalid(`${given.join(', ')} ${given.length === 1 ? 'is' : 'are'} for a new task only; an existing task keeps its own.`);
 }
 
 export interface TaskSubmitOptions {
@@ -523,8 +529,9 @@ export function parseDraftArtifacts(raw: string[] | undefined): { artifact: stri
  * approves each draft file as it is now.
  */
 export function parseEditArtifacts(raw: string[] | undefined): { artifact: string; version: number | string }[] {
-  return parseDraftArtifacts(raw).map((entry, index) => {
-    if (entry.version === undefined) throw invalid(`--edit-artifact needs the current version: <id>@<version>, got "${raw![index]}".`);
+  return readEach(raw ?? [], (item) => {
+    const entry = parseDraftArtifacts([item])[0]!;
+    if (entry.version === undefined) throw invalid(`--edit-artifact needs the current version: <id>@<version>.`);
     return { artifact: entry.artifact, version: entry.version };
   });
 }
@@ -537,27 +544,24 @@ export function parseEditArtifacts(raw: string[] | undefined): { artifact: strin
  * material is its result.
  */
 export async function taskSubmit(id: string | undefined, options: TaskSubmitOptions): Promise<void> {
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', bodyFile: '--body-file' }, 'submission');
-  const draft = textFrom(options.draft, options.draftFile, { inline: '--draft', file: '--draft-file' });
-  const context = textFrom(options.body, options.bodyFile, { inline: '--body', file: '--body-file' });
-  const comment = textFrom(options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' });
-  const links = parseLinkFlags(options.link);
-  const draftArtifacts = parseDraftArtifacts(options.draftArtifact);
-  const thenStart = thenStartBody(options.thenStart);
+  const found = problems();
+  found.run(() => newTaskFields(id, options as Record<string, unknown>, 'submission', 'submit'));
   const body: Record<string, unknown> = {};
-  if (id === undefined) {
-    Object.assign(body, home(options));
-    body.title = options.title;
-    if (context !== undefined) body.body = context;
-  }
-  if (draft !== undefined) body.draft = draft;
-  if (draftArtifacts.length) body.draftArtifacts = draftArtifacts;
+  Object.assign(body, home(options));
+  if (options.title !== undefined) body.title = options.title;
+  textInto(found, options.draft, options.draftFile, { inline: '--draft', file: '--draft-file' }, (text) => { body.draft = text; });
+  textInto(found, options.body, options.bodyFile, { inline: '--body', file: '--body-file' }, (text) => { body.body = text; });
+  textInto(found, options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' }, (text) => { body.comment = text; });
+  const links = found.run(() => parseLinkFlags(options.link));
+  const draftArtifacts = found.run(() => parseDraftArtifacts(options.draftArtifact));
+  const thenStart = found.run(() => thenStartBody(options.thenStart));
+  if (draftArtifacts?.length) body.draftArtifacts = draftArtifacts;
   if (options.verb !== undefined) body.approveVerb = options.verb;
-  if (comment !== undefined) body.comment = comment;
-  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
+  if (options.playbook !== undefined) body.playbook = found.run(() => playbookFlag(options.playbook!));
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
-  if (links.length) body.links = links;
+  if (links?.length) body.links = links;
   if (thenStart !== undefined) body.thenStart = thenStart;
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'submit'), body);
   outputSuccess(data.data, formatTask);
@@ -586,20 +590,19 @@ export interface TaskAskOptions {
  * many, how long, none twice); the question's text and the new task's title are checked here first.
  */
 export async function taskAsk(id: string | undefined, options: TaskAskOptions): Promise<void> {
+  const found = problems();
   if (options.question === undefined && options.questionFile === undefined) {
-    throw invalid('A question needs its text: --question <text>, or --question-file <path> (- for stdin).');
+    found.add(invalid('A question needs its text: --question <text>, or --question-file <path> (- for stdin).'));
   }
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id' }, 'question', 'ask');
-  const question = textFrom(options.question, options.questionFile, { inline: '--question', file: '--question-file' });
+  found.run(() => newTaskFields(id, options as Record<string, unknown>, 'question', 'ask'));
   const body: Record<string, unknown> = {};
-  if (id === undefined) {
-    Object.assign(body, home(options));
-    body.title = options.title;
-  }
-  body.question = question;
+  Object.assign(body, home(options));
+  if (options.title !== undefined) body.title = options.title;
+  textInto(found, options.question, options.questionFile, { inline: '--question', file: '--question-file' }, (text) => { body.question = text; });
   if (options.option?.length) body.options = options.option;
-  if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
+  if (options.playbook !== undefined) body.playbook = found.run(() => playbookFlag(options.playbook!));
   if (options.reviewer !== undefined) body.reviewer = options.reviewer;
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'ask'), body);
   outputSuccess(data.data, formatTask);
@@ -622,21 +625,19 @@ export interface TaskReportOptions extends TaskResultOptions {
 
 /** Report work already done that needed no approval: a new task born Done, or a later result on a Done task. */
 export async function taskReport(id: string | undefined, options: TaskReportOptions): Promise<void> {
-  newTaskFields(id, options as Record<string, unknown>, { title: '--title', workspaceId: '--workspace-id', parentId: '--parent-id', body: '--body', bodyFile: '--body-file', playbook: '--playbook', label: '--label' }, 'report');
-  const links = parseLinkFlags(options.link);
-  const result = resultOf(options);
-  const details = textFrom(options.body, options.bodyFile, { inline: '--body', file: '--body-file' });
+  const found = problems();
+  found.run(() => newTaskFields(id, options as Record<string, unknown>, 'report'));
+  const links = found.run(() => parseLinkFlags(options.link));
   const body: Record<string, unknown> = {};
-  if (id === undefined) {
-    Object.assign(body, home(options));
-    body.title = options.title;
-    if (details !== undefined) body.body = details;
-    if (options.playbook !== undefined) body.playbook = playbookFlag(options.playbook);
-    const labels = labelFlags(options.label);
-    if (labels.length) body.labels = labels;
-  }
-  if (result !== undefined) body.result = result;
-  if (links.length) body.links = links;
+  Object.assign(body, home(options));
+  if (options.title !== undefined) body.title = options.title;
+  resultInto(found, options, body);
+  textInto(found, options.body, options.bodyFile, { inline: '--body', file: '--body-file' }, (text) => { body.body = text; });
+  if (options.playbook !== undefined) body.playbook = found.run(() => playbookFlag(options.playbook!));
+  const labels = labelFlags(options.label);
+  if (labels.length) body.labels = labels;
+  if (links?.length) body.links = links;
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.post(taskPath(id, 'report'), body);
   outputSuccess(data.data, formatTask);
@@ -695,42 +696,43 @@ function roundRefusalHint(id: string, details: DomainErrorDetails): string | und
 /**
  * Decide a review addressed to you: approve (optionally with edits), which finishes the task, send it back with a
  * comment, or answer the question its round asks (by a choice's number, in words, or both), which gives the task
- * back To do. A no is `rip task cancel` (plan D22). Every flag rule is checked before the edits file is read.
+ * back To do. A no is `rip task cancel` (plan D22).
  */
 export async function taskDecide(id: string, options: TaskDecideOptions): Promise<void> {
   const chosen = DECISIONS.filter(([flag]) => options[flag]);
+  // The rules below judge the decision, so without one nothing else is said.
   if (chosen.length !== 1) throw invalid('Give exactly one of --approve, --send-back and --answer. To say no, cancel the task: rip task cancel <id> [--reason <text>].');
   const decision = chosen[0]![1];
+  const found = problems();
+  const refuse = (message: string): void => found.add(invalid(message));
   const worded = options.comment !== undefined || options.commentFile !== undefined;
-  // --option repeats on `rip task ask`; here it names one choice, so a second is refused, never dropped.
-  const picks = options.option === undefined ? [] : [options.option].flat();
-  if (picks.length > 1) throw invalid('--option names one choice here: give it once, the number of the choice that answers the question.');
+  // --option repeats on `rip task ask`; here it names one choice, so another is refused, never dropped.
+  const picks = options.option === undefined ? [] : [...new Set([options.option].flat())];
+  if (picks.length > 1) refuse('--option names one choice here: give it once, the number of the choice that answers the question.');
   const option = picks[0];
-  if (decision !== 'answer' && option !== undefined) throw invalid('--option goes with --answer: the number of the choice that answers the question.');
+  if (decision !== 'answer' && option !== undefined) refuse('--option goes with --answer: the number of the choice that answers the question.');
   if (decision === 'answer' && option === undefined && !worded) {
-    throw invalid('An answer needs --option <n> (one of the question\'s choices, by its number), --comment (the answer in words), or both.');
+    refuse('An answer needs --option <n> (one of the question\'s choices, by its number), --comment (the answer in words), or both.');
   }
   if (option !== undefined && !(OPTION_NUMBER.test(option) && Number.isSafeInteger(Number(option)))) {
-    throw invalid('--option must be a whole number of at least 1: a choice\'s number, as rip task show <id> lists them.');
+    refuse('--option must be a whole number of at least 1: a choice\'s number, as rip task show <id> lists them.');
   }
-  if (decision !== 'approve' && options.editedDraftFile !== undefined) throw invalid('An edited draft goes with --approve: it is the text then approved.');
-  if (decision !== 'approve' && options.editArtifact?.length) throw invalid('--edit-artifact goes with --approve: it names the version of a draft artifact then approved.');
-  if (decision === 'send_back' && !worded) throw invalid('A send back needs --comment (or --comment-file): what to change before the next round.');
-  if (decision !== 'approve' && options.thenStart !== undefined) throw invalid('--then-start and --no-then-start go with --approve: what the approval starts.');
-  const thenStart = thenStartBody(options.thenStart);
-  const expectedRevision = parseRevision(options.expectedRevision);
-  const editedArtifacts = parseEditArtifacts(options.editArtifact);
-  // The comment's two forms are refused (textFrom) before either file is read.
-  const comment = textFrom(options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' });
-  const edited = textFrom(undefined, options.editedDraftFile, { inline: '--edited-draft-file', file: '--edited-draft-file' });
+  if (decision !== 'approve' && options.editedDraftFile !== undefined) refuse('An edited draft goes with --approve: it is the text then approved.');
+  if (decision !== 'approve' && options.editArtifact?.length) refuse('--edit-artifact goes with --approve: it names the version of a draft artifact then approved.');
+  if (decision === 'send_back' && !worded) refuse('A send back needs --comment (or --comment-file): what to change before the next round.');
+  if (decision !== 'approve' && options.thenStart !== undefined) refuse('--then-start and --no-then-start go with --approve: what the approval starts.');
+  const thenStart = found.run(() => thenStartBody(options.thenStart));
+  const expectedRevision = found.run(() => parseRevision(options.expectedRevision));
+  const editedArtifacts = found.run(() => parseEditArtifacts(options.editArtifact)) ?? [];
   const body: Record<string, unknown> = { expectedRevision, decision };
+  const edits: Record<string, unknown> = { ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
+  textInto(found, options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' }, (text) => { body.comment = text; });
+  textInto(found, undefined, options.editedDraftFile, { inline: '--edited-draft-file', file: '--edited-draft-file' }, (text) => { edits.text = text; });
+  found.throwIfAny();
   if (option !== undefined) body.option = Number(option);
-  if (comment !== undefined) body.comment = comment;
   if (thenStart !== undefined) body.thenStart = thenStart;
   if (options.correction !== undefined) body.correction = options.correction;
-  if (edited !== undefined || editedArtifacts.length) {
-    body.edits = { ...(edited !== undefined ? { text: edited } : {}), ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
-  }
+  if (Object.keys(edits).length) body.edits = edits;
   const { client } = requireAuthClient();
   try {
     const { data } = await client.post(taskPath(id, 'decide'), body);

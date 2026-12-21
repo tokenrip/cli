@@ -1,5 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
+import { parseRevisionMap, problems } from '../input.js';
 import { outputSuccess } from '../output.js';
 import { formatBulkResult } from '../formatters.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -12,56 +13,43 @@ export async function artifactBulk(
   action: string,
   options: { ids?: string; folder?: string; team?: string; unfiled?: boolean; expectedWorkspaceRevisions?: string },
 ): Promise<void> {
-  if (!VALID_ACTIONS.includes(action as BulkAction)) {
-    throw new CliError(
-      'INVALID_TYPE',
-      `Invalid action "${action}". Must be one of: ${VALID_ACTIONS.join(', ')}`,
-    );
-  }
+  const found = problems();
+  const refuse = (code: string, message: string): void => found.add(new CliError(code, message));
+  if (!VALID_ACTIONS.includes(action as BulkAction)) refuse('INVALID_TYPE', `Invalid action "${action}". Must be one of: ${VALID_ACTIONS.join(', ')}`);
 
-  if (!options.ids) {
-    throw new CliError('MISSING_FIELD', 'Provide --ids <csv> with comma-separated artifact identifiers');
-  }
-  const artifactIds = options.ids
+  const artifactIds = (options.ids ?? '')
     .split(',')
     .map((s) => parseArtifactId(s.trim()))
     .filter((s) => s.length > 0);
-  if (artifactIds.length === 0) {
-    throw new CliError('MISSING_FIELD', 'No artifact identifiers provided in --ids');
-  }
-
-  const { client } = requireAuthClient();
+  if (!options.ids) refuse('MISSING_FIELD', 'Provide --ids <csv> with comma-separated artifact identifiers');
+  else if (artifactIds.length === 0) refuse('MISSING_FIELD', 'No artifact identifiers provided in --ids');
 
   const body: { action: BulkAction; ids: string[]; folder?: string | null; team?: string; expectedWorkspaceRevisions?: Record<string, number> } = {
     action: action as BulkAction,
     ids: artifactIds,
   };
-  if (options.expectedWorkspaceRevisions) {
-    let revisions: unknown;
-    try { revisions = JSON.parse(options.expectedWorkspaceRevisions); }
-    catch { throw new CliError('INVALID_JSON', '--expected-workspace-revisions is not valid JSON.'); }
-    if (typeof revisions !== 'object' || revisions === null || Array.isArray(revisions)) {
-      throw new CliError('INVALID_JSON', '--expected-workspace-revisions must be a JSON object of artifact id to revision.');
-    }
+  if (options.expectedWorkspaceRevisions !== undefined) {
+    const revisions = found.run(() => parseRevisionMap(options.expectedWorkspaceRevisions!, '--expected-workspace-revisions'));
     // Keyed as --ids names them: a URL key becomes its id, as the id itself does.
-    body.expectedWorkspaceRevisions = Object.fromEntries(Object.entries(revisions).map(([key, value]) => [parseArtifactId(key.trim()), value as number]));
+    body.expectedWorkspaceRevisions = Object.fromEntries(Object.entries(revisions ?? {}).map(([key, value]) => [parseArtifactId(key.trim()), value]));
   }
 
   if (action === 'move') {
-    if (options.unfiled && options.folder) {
-      throw new CliError('INVALID_ARGS', 'For "move", provide --folder or --unfiled, not both');
-    }
+    if (options.unfiled && options.folder) refuse('INVALID_ARGS', 'For "move", provide --folder or --unfiled, not both');
     if (options.unfiled) {
+      if (options.team) refuse('INVALID_ARGS', '--team scopes a folder slug: leave it out with --unfiled');
       body.folder = null;
     } else if (options.folder) {
       body.folder = options.folder;
       if (options.team) body.team = resolveTeam(options.team);
     } else {
-      throw new CliError('MISSING_FIELD', 'For "move", provide --folder <id-or-slug> or --unfiled');
+      refuse('MISSING_FIELD', 'For "move", provide --folder <id-or-slug> or --unfiled');
     }
-  } else if (options.folder || options.team || options.unfiled) {
-    throw new CliError('INVALID_ARGS', 'A delete has no destination: leave out --folder, --team and --unfiled');
+  } else if (action === 'delete' && (options.folder || options.team || options.unfiled)) {
+    refuse('INVALID_ARGS', 'A delete has no destination: leave out --folder, --team and --unfiled');
   }
+  found.throwIfAny();
+  const { client } = requireAuthClient();
 
   const { data } = await client.post('/v0/artifacts/bulk', body);
   const result = data.data as {

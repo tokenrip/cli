@@ -1,11 +1,12 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import FormData from 'form-data';
 import { requireAuthClient } from '../auth-client.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
 import { CliError, toCliError } from '../errors.js';
+import { parseExpectedVersionId, problems } from '../input.js';
 import { outputSuccess } from '../output.js';
-import { formatVersionCreated } from '../formatters.js';
+import { formatDryRun, formatVersionCreated } from '../formatters.js';
+import { inputFile } from '../text-input.js';
 
 interface UpdateOptions {
   description?: string;
@@ -55,10 +56,12 @@ function followUpError(err: unknown, id: string, version: Record<string, unknown
   const what = asked.map((a) => a.what);
   const words = what.length === 1 ? `the ${what[0]} was` : `the ${what.slice(0, -1).join(', ')} and ${what[what.length - 1]} were`;
   const published = typeof version.version === 'number' ? `Version ${version.version}` : 'The new version';
-  error.message = `${error.message}\n${published} was published; only ${words} refused, so do not run update again. `
+  // The heading of several problems speaks of the patch alone, after a version was published.
+  const refused = error.errors ? error.message.replace(/^Nothing was changed\./, `${published} was published; nothing else was changed.`) : error.message;
+  error.message = `${refused}\n${published} was published; only ${words} refused, so do not run update again. `
     + `Retry ${asked.length === 1 ? 'it' : 'them'} with \`rip artifact patch ${id} ${asked.map((a) => a.flag).join(' ')}\`.`;
   // The file hint's "choose another name with --name" would send an agent back to update; the patch retry stands.
-  if (error.code === 'NAME_TAKEN' && !error.hint) error.hint = UPDATE_NAME_TAKEN_HINT;
+  error.hints = { NAME_TAKEN: UPDATE_NAME_TAKEN_HINT };
   error.partial = {
     artifactId: id,
     ...(typeof version.version === 'number' ? { version: version.version } : {}),
@@ -76,20 +79,17 @@ function followUpError(err: unknown, id: string, version: Record<string, unknown
  */
 export async function update(identifier: string, filePath: string | undefined, options: UpdateOptions): Promise<void> {
   const uuid = parseArtifactId(identifier);
-  const edits = pairEdits(options.find, options.replace);
-  if (filePath !== undefined && edits.length > 0) {
-    throw new CliError('INVALID_ARGS', 'Give a file or --find/--replace edits, not both.');
-  }
-  if (filePath === undefined && edits.length === 0) {
-    throw new CliError('INVALID_ARGS', 'Give the file with the new content, or --find/--replace edits.');
-  }
-  const absPath = filePath === undefined ? undefined : path.resolve(filePath);
-  if (absPath !== undefined && !fs.existsSync(absPath)) {
-    throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-  }
+  const found = problems();
+  const edits = found.run(() => pairEdits(options.find, options.replace)) ?? [];
+  const edited = !!(options.find?.length || options.replace?.length);
+  if (filePath !== undefined && edited) found.add(new CliError('INVALID_ARGS', 'Give a file or --find/--replace edits, not both.'));
+  if (filePath === undefined && !edited) found.add(new CliError('INVALID_ARGS', 'Give the file with the new content, or --find/--replace edits.'));
+  const absPath = filePath === undefined ? undefined : found.run(() => inputFile(filePath));
+  const expectedVersionId = options.expectedVersionId === undefined ? undefined : found.run(() => parseExpectedVersionId(options.expectedVersionId!));
+  found.throwIfAny();
 
   if (options.dryRun) {
-    outputSuccess({ dryRun: true, action: 'would update', artifactId: uuid, ...(absPath ? { file: absPath } : { edits: edits.length }) }, formatVersionCreated);
+    outputSuccess({ dryRun: true, action: 'would update', artifactId: uuid, ...(absPath ? { file: absPath } : { edits: edits.length }) }, formatDryRun);
     return;
   }
 
@@ -97,7 +97,7 @@ export async function update(identifier: string, filePath: string | undefined, o
   const fields: Record<string, unknown> = {};
   if (options.description) fields.description = options.description;
   if (options.context) fields.creatorContext = options.context;
-  if (options.expectedVersionId) fields.expectedVersionId = options.expectedVersionId;
+  if (expectedVersionId !== undefined) fields.expectedVersionId = expectedVersionId;
   if (options.keepPrevious) fields.keepPrevious = true;
 
   let result: Record<string, unknown>;

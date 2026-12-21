@@ -7,7 +7,6 @@ export interface ValidationDetail {
 export interface DomainErrorDetails {
   /** The input a refusal names, on any code (a field-shaped name only). */
   field?: string;
-  fields?: string[];
   currentVersionId?: string;
   currentRevision?: number;
   currentWorkspaceRevision?: number;
@@ -90,7 +89,10 @@ export interface DomainErrorDetails {
   used?: number;
   /** `TOO_MANY_ROWS` / `ROWS_TOO_LARGE`: the rows, or bytes of row values, the call sent. */
   actual?: number;
-  /** `INVALID_CSV` with `reason: row_too_large`: the 1-based data row over the bound. */
+  /**
+   * On a refused row or cell (`CELL_REFUSAL_CODES`): the row's place in the call, counted from 0 as `path` counts it
+   * (`rows[3]` is row 3). On `INVALID_CSV` with `reason: row_too_large`: the 1-based data row over the bound.
+   */
   row?: number;
   /**
    * `STORAGE_LIMIT_REACHED`: the payer's bytes used, its plan's limit, what the write would have
@@ -114,8 +116,8 @@ export interface DomainErrorDetails {
    */
   available?: string[];
   availableTruncated?: true;
-  /** `INVALID_SCHEMA` on a CSV header: its 1-based column and which rule it broke. */
-  column?: number;
+  /** The name of the column a refused cell or filter is about. On a CSV header's `INVALID_SCHEMA`: its 1-based column, and `rule`, which rule it broke. */
+  column?: number | string;
   rule?: string;
   /**
    * A refusal naming a playbook (playbooks plan P4): the one it is about, by id and name. `PLAYBOOK_NAME_TAKEN`:
@@ -447,6 +449,34 @@ function namedFieldDetails(body: Record<string, unknown>): Pick<DomainErrorDetai
   return below ? { field, path } : { field };
 }
 
+/** The refusals of a table's row, cell or filter: they name its `row` and `column`, the column's name being the person's own words. */
+const CELL_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'UNKNOWN_COLUMN', 'INVALID_COLUMN_VALUE', 'DUPLICATE_UNIQUE_VALUE', 'MISSING_FIELD', 'CONFLICT', 'INVALID_FILTER', 'INVALID_FILTER_COLUMN',
+]);
+
+/** Which cell a refusal is about: its row's place in the call, counted from 0, and its column, within the name bound. */
+function cellDetails(body: Record<string, unknown>): Pick<DomainErrorDetails, 'row' | 'column'> {
+  const { row, column } = body;
+  return {
+    ...(count(row) ? { row } : {}),
+    ...(typeof column === 'string' && column !== '' && withinCharacters(column, COLUMN_NAME_MAX) ? { column } : {}),
+  };
+}
+
+/**
+ * Where below its field a refusal is, in words: its path, and the column when the path does not name it, quoted,
+ * since a column name holds any character. A row whose path is no path is told by its number, counted from 0.
+ */
+export function placeWords(code: string, { path, row, column }: DomainErrorDetails): string | undefined {
+  if (!CELL_REFUSAL_CODES.has(code)) return path;
+  const named = typeof column === 'string' && !(NAMED_FIELD.test(column) && path?.endsWith(`.${column}`));
+  const words = [
+    ...(path ? [path] : row !== undefined ? [`row ${row}, counted from 0`] : []),
+    ...(named ? [`column ${JSON.stringify(column)}`] : []),
+  ];
+  return words.length > 0 ? words.join(', ') : undefined;
+}
+
 /**
  * An input refusal's details, field by field: each copied when valid, dropped when malformed. `reason`
  * crosses from a closed set: the CSV and review reasons, and on `INVALID_FIELD` the add of a member that
@@ -542,10 +572,6 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       const now = playbookRefDetails(body.now);
       if (resolved && now) Object.assign(details, { reason: 'reference_changed', resolved: { id: resolved.id, name: resolved.name }, now: { id: now.id, name: now.name } });
     }
-  } else if ((code === 'WORKSPACE_AUTHORITY' || code === 'INELIGIBLE_STORAGE') && Array.isArray(body.fields)) {
-    const allowed = code === 'INELIGIBLE_STORAGE' ? ['publicAsset'] : ['visibility', 'team', 'teams', 'folder'];
-    const fields = [...new Set(body.fields.filter((field): field is string => typeof field === 'string' && allowed.includes(field)))].slice(0, 8);
-    if (fields.length) details.fields = fields;
   } else if (code === 'INVALID_SKILL' && typeof body.reason === 'string' && SKILL_INVALID_REASONS.has(body.reason)) details.reason = body.reason;
   else if (INPUT_REFUSAL_CODES.has(code)) Object.assign(details, inputRefusalDetails(code, body));
   else if (code === 'NOT_FOUND' && typeof body.resource === 'string' && NOT_FOUND_RESOURCES.has(body.resource)) details.resource = body.resource;
@@ -689,6 +715,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   }
   // The input it refuses, whatever the code; a code's own field check above wins.
   if (details.field === undefined) Object.assign(details, namedFieldDetails(body));
+  if (CELL_REFUSAL_CODES.has(code)) Object.assign(details, cellDetails(body));
   return Object.keys(details).length ? details : undefined;
 }
 
@@ -1120,15 +1147,27 @@ function trashedDetails(body: Record<string, unknown>): DomainErrorDetails {
   return details;
 }
 
+/** One problem of a refusal that lists several, as `--json` prints it: its code, message and checked details. */
+export type CliProblem = { code: string; message: string } & DomainErrorDetails;
+
 export class CliError extends Error {
   public readonly details?: CliErrorDetails;
   /** The hint for this failure when the command knows better than `ERROR_HINTS[code]`. */
   public hint?: string;
+  /** The same by code, for a refusal of several problems: what to say for a code whichever problem has it. */
+  public hints?: Readonly<Record<string, string>>;
   /**
    * What a multi-call command finished before it failed (`rip trash purge --all`: the pages
    * purged), a local fact never copied from a response; `--json` prints it as `partial`.
    */
   public partial?: Record<string, unknown>;
+  /**
+   * Every problem, when the call was refused for several (complete refusals design § 5.1): the code and
+   * details are the first one's, and the message's first line is the heading the list stands under.
+   */
+  public errors?: CliProblem[];
+  /** How many more problems there are than `errors` lists. */
+  public moreErrors?: number;
   constructor(
     public readonly code: string,
     message: string,
@@ -1139,6 +1178,15 @@ export class CliError extends Error {
     this.name = 'CliError';
     this.details = safeTransportErrorDetails(localTransportDetails) ?? safeErrorDetails(code, details);
   }
+}
+
+/** The refusal for problems the CLI found itself: a lone one by itself, several under the server's heading. */
+export function refuseTogether(problems: readonly CliProblem[]): CliError {
+  const { code, message, ...details } = problems[0]!;
+  if (problems.length === 1) return new CliError(code, message, details);
+  const refusal = new CliError(code, `Nothing was changed. ${problems.length} problems:`, details);
+  refusal.errors = [...problems];
+  return refusal;
 }
 
 export function toCliError(err: unknown): CliError {

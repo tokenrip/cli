@@ -4,17 +4,19 @@ import { optionalAuthClient, requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { getFrontendUrl } from '../config.js';
-import { formatArtifactCreated, formatTableRows, formatRowsAppended, formatRowUpdated, formatRowsDeleted } from '../formatters.js';
-import { assertWorkspaceCreationScope, parseRevision } from '../input.js';
+import { formatArtifactCreated, formatDryRun, formatTableRows, formatRowsAppended, formatRowUpdated, formatRowsDeleted } from '../formatters.js';
+import { parseRevision, parseRevisionMap, problems, readEach } from '../input.js';
 import { parseJsonObjectArrayOption, parseJsonObjectOption, parseJsonOption } from '../json.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
-import { addHomeFields, addWorkspaceFields, artifactCreatedPayload } from './publish.js';
+import { inputFile } from '../text-input.js';
+import { addHomeFields, addWorkspaceFields, artifactCreatedPayload, refuseTableOptions } from './publish.js';
 
 /**
  * `rip table create`, and `rip artifact publish --type table`: one `POST /v0/artifacts` with
  * `type: 'table'`. The columns come from `--schema` or `--schema-file`; `--from-csv` sends the file
  * as the table's `content`, which imports its rows (a schema then types the columns). `parent`,
- * `context` and `refs` are publish's lineage flags; `table create` has none.
+ * `context` and `refs` are publish's lineage flags; `table create` has none. `found` holds what publish
+ * found wrong already, refused with what is wrong here.
  */
 export async function tableCreate(
   title: string | undefined,
@@ -36,43 +38,33 @@ export async function tableCreate(
     workspaceId?: string;
     dryRun?: boolean;
   },
+  found = problems(),
 ): Promise<void> {
-  assertWorkspaceCreationScope(options);
   if (options.schema === undefined && options.schemaFile === undefined && options.fromCsv === undefined) {
-    throw new CliError('INVALID_ARGS', 'A table needs its columns: provide --schema <json>, --schema-file <path> or --from-csv <file>.');
+    found.add(new CliError('INVALID_ARGS', 'A table needs its columns: provide --schema <json>, --schema-file <path> or --from-csv <file>.'));
   }
   if (options.schema !== undefined && options.schemaFile !== undefined) {
-    throw new CliError('INVALID_ARGS', 'Provide either --schema or --schema-file, not both.');
+    found.add(new CliError('INVALID_ARGS', 'Provide either --schema or --schema-file, not both.'));
   }
-  if (options.fromCsv !== undefined && options.strict) {
-    throw new CliError('INVALID_ARGS', 'A table imported from CSV is not strict: --strict applies to a table created from --schema.');
-  }
-  if (options.headers && options.fromCsv === undefined) {
-    throw new CliError('INVALID_ARGS', '--headers applies to CSV imported into a table (--from-csv).');
-  }
-  // The server refuses the pair (SCHEMA_AND_HEADERS_CONFLICT): with a schema every CSV line is data.
-  if (options.headers && (options.schema !== undefined || options.schemaFile !== undefined)) {
-    throw new CliError('INVALID_ARGS', 'Use one with --from-csv: --headers (the first line names the columns) or a schema, --schema or --schema-file (every line is a row).');
-  }
+  refuseTableOptions(found, {
+    csv: options.fromCsv !== undefined, schema: options.schema !== undefined || options.schemaFile !== undefined, headers: options.headers, strict: options.strict,
+  });
 
   let schema: unknown;
-  if (options.schema !== undefined) {
-    schema = parseJsonOption(options.schema, '--schema');
-  } else if (options.schemaFile !== undefined) {
-    const schemaPath = path.resolve(options.schemaFile);
-    if (!fs.existsSync(schemaPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${schemaPath}`);
-    schema = parseJsonOption(fs.readFileSync(schemaPath, 'utf-8'), options.schemaFile);
+  if (options.schema !== undefined) schema = found.run(() => parseJsonOption(options.schema!, '--schema'));
+  if (options.schemaFile !== undefined) {
+    schema = found.run(() => parseJsonOption(fs.readFileSync(inputFile(options.schemaFile!), 'utf-8'), options.schemaFile!));
   }
+  const csvPath = options.fromCsv === undefined ? undefined : found.run(() => inputFile(options.fromCsv!));
+  found.throwIfAny();
 
   // Without --name the server works the name out from the title (file names design § 5.3).
   const body: Record<string, unknown> = { type: 'table', ...(options.name ? { name: options.name } : {}) };
-  if (options.fromCsv !== undefined) {
-    const csvPath = path.resolve(options.fromCsv);
-    if (!fs.existsSync(csvPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${csvPath}`);
+  if (csvPath !== undefined) {
     const content = fs.readFileSync(csvPath, 'utf-8');
     const csvTitle = title || path.basename(csvPath, path.extname(csvPath));
     if (options.dryRun) {
-      outputSuccess({ dryRun: true, action: 'would create table from csv', name: options.name, title: csvTitle, rows: content.split('\n').length }, formatArtifactCreated);
+      outputSuccess({ dryRun: true, action: 'would create table from csv', name: options.name, title: csvTitle, rows: content.split('\n').length }, formatDryRun);
       return;
     }
     // A table with CSV content imports its rows (the server's one selector for CSV import).
@@ -83,7 +75,7 @@ export async function tableCreate(
   } else {
     const schemaTitle = title || 'Untitled Table';
     if (options.dryRun) {
-      outputSuccess({ dryRun: true, action: 'would create table', name: options.name, title: schemaTitle, schema }, formatArtifactCreated);
+      outputSuccess({ dryRun: true, action: 'would create table', name: options.name, title: schemaTitle, schema }, formatDryRun);
       return;
     }
     body.title = schemaTitle;
@@ -112,25 +104,20 @@ export async function tableAppend(
   options: { data?: string; file?: string; upsert?: boolean; expectedTableRevision?: string },
 ): Promise<void> {
   const uuid = parseArtifactId(identifier);
-  let rows: Record<string, unknown>[];
-
-  if (options.file) {
-    const absPath = path.resolve(options.file);
-    if (!fs.existsSync(absPath)) {
-      throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-    }
-    rows = parseJsonObjectArrayOption(fs.readFileSync(absPath, 'utf-8'), '--file');
-  } else if (options.data) {
-    rows = parseJsonObjectArrayOption(options.data, '--data');
-  } else {
+  const found = problems();
+  const rows = found.run(() => {
+    if (options.file && options.data) throw new CliError('INVALID_ARGS', 'Provide --data or --file, not both.');
+    if (options.file) return parseJsonObjectArrayOption(fs.readFileSync(inputFile(options.file), 'utf-8'), '--file');
+    if (options.data) return parseJsonObjectArrayOption(options.data, '--data');
     throw new CliError('MISSING_FIELD', 'Provide --data or --file');
-  }
+  });
 
-  const { client } = requireAuthClient();
   const body: Record<string, unknown> = { rows };
   // Upsert matches on the table's key (its unique: true column); a table without one refuses NO_TABLE_KEY.
   if (options.upsert) body.upsert = true;
-  if (options.expectedTableRevision !== undefined) body.expectedTableRevision = tableRevisionOption(options.expectedTableRevision);
+  if (options.expectedTableRevision !== undefined) body.expectedTableRevision = found.run(() => tableRevisionOption(options.expectedTableRevision!));
+  found.throwIfAny();
+  const { client } = requireAuthClient();
   const { data } = await client.post(`/v0/artifacts/${uuid}/rows`, body);
   // `data` is the array of rows, so the reply's hints sit beside it; the receipt carries them.
   outputSuccess({ rows: data.data, count: data.data.length, ...(data.hints ? { hints: data.hints } : {}) }, formatRowsAppended);
@@ -163,12 +150,11 @@ export async function tableRows(
     all?: boolean;
   },
 ): Promise<void> {
+  const found = problems();
   if (options.all && (options.limit || options.before)) {
-    throw new CliError('INVALID_ARGS', '--all reads every page from the start (or from --after): it does not go with --limit or --before.');
+    found.add(new CliError('INVALID_ARGS', '--all reads every page from the start (or from --after): it does not go with --limit or --before.'));
   }
   const uuid = parseArtifactId(identifier);
-  // A table anyone may read (link or public) reads without signing in, as the route does.
-  const { client } = optionalAuthClient();
   const params: Record<string, string> = {};
   if (options.limit) params.limit = options.limit;
   if (options.after) params.after = options.after;
@@ -177,15 +163,16 @@ export async function tableRows(
   if (options.sortOrder) params.sortOrder = options.sortOrder;
   if (options.fields) params.fields = options.fields;
   if (options.includeTotal) params.includeTotal = 'true';
-  if (options.filter) {
-    for (const f of options.filter) {
-      // Split on the first '=' so an operator suffix in the key survives:
-      // `revenue[gte]=75` → `filters.revenue[gte]=75`. Without a column before it the filter says nothing.
-      const eq = f.indexOf('=');
-      if (eq <= 0) throw new CliError('INVALID_ARGS', `--filter takes column=value (or column[op]=value, e.g. revenue[gte]=75); got "${f}".`);
-      params[`filters.${f.slice(0, eq)}`] = f.slice(eq + 1);
-    }
-  }
+  found.run(() => readEach(options.filter ?? [], (f) => {
+    // Split on the first '=' so an operator suffix in the key survives:
+    // `revenue[gte]=75` → `filters.revenue[gte]=75`. Without a column before it the filter says nothing.
+    const eq = f.indexOf('=');
+    if (eq <= 0) throw new CliError('INVALID_ARGS', `--filter takes column=value (or column[op]=value, e.g. revenue[gte]=75).`);
+    params[`filters.${f.slice(0, eq)}`] = f.slice(eq + 1);
+  }));
+  found.throwIfAny();
+  // A table anyone may read (link or public) reads without signing in, as the route does.
+  const { client } = optionalAuthClient();
 
   if (!options.all) {
     const { data } = await client.get(`/v0/artifacts/${uuid}/rows`, { params });
@@ -226,7 +213,6 @@ export async function tableRows(
   outputSuccess(result as unknown as Record<string, unknown>, formatTableRows);
 }
 
-const optionalNumber = (value: string | undefined): number | undefined => (value === undefined ? undefined : Number(value));
 /** `--expected-table-revision`: a whole number of at least 1, refused locally otherwise. */
 const tableRevisionOption = (value: string): number => parseRevision(value, 'rip table rows <table> --json', '--expected-table-revision');
 
@@ -235,12 +221,15 @@ export async function tableUpdate(
   rowId: string,
   options: { data: string; expectedRevision?: string; expectedTableRevision?: string },
 ): Promise<void> {
-  const parsed = parseJsonObjectOption(options.data, '--data');
-  const expectedTableRevision = options.expectedTableRevision === undefined ? undefined : tableRevisionOption(options.expectedTableRevision);
+  const found = problems();
+  const parsed = found.run(() => parseJsonObjectOption(options.data, '--data'));
+  const expectedRevision = options.expectedRevision === undefined ? undefined : found.run(() => parseRevision(options.expectedRevision!, 'rip table rows <table> --json'));
+  const expectedTableRevision = options.expectedTableRevision === undefined ? undefined : found.run(() => tableRevisionOption(options.expectedTableRevision!));
+  found.throwIfAny();
   const { client } = requireAuthClient();
   const { data } = await client.put(`/v0/rows/${encodeURIComponent(rowId)}`, {
     data: parsed,
-    expectedRevision: optionalNumber(options.expectedRevision),
+    expectedRevision,
     expectedTableRevision,
   });
   outputSuccess(data.data, formatRowUpdated);
@@ -255,21 +244,19 @@ export async function tableDelete(
   rowIds: string[],
   options: { rowIds?: string; expectedRevisions?: string; expectedTableRevision?: string },
 ): Promise<void> {
+  const found = problems();
   if (rowIds.length > 0 && options.rowIds !== undefined) {
-    throw new CliError('INVALID_ARGS', 'Name the rows as arguments or with --row-ids, not both. A row id names its table, so the table is not named: rip table delete <rowId> <rowId>');
+    found.add(new CliError('INVALID_ARGS', 'Name the rows as arguments or with --row-ids, not both. A row id names its table, so the table is not named: rip table delete <rowId> <rowId>'));
   }
   const ids = (options.rowIds !== undefined ? [options.rowIds] : rowIds)
     .flatMap((named) => named.split(',')).map((s) => s.trim()).filter((s) => s.length > 0);
   if (ids.length === 0) {
-    throw new CliError('INVALID_ARGS', 'Name the rows to delete: rip table delete <rowId> <rowId> (or --row-ids <id,id>)');
+    found.add(new CliError('INVALID_ARGS', 'Name the rows to delete: rip table delete <rowId> <rowId> (or --row-ids <id,id>)'));
   }
-  const expectedTableRevision = options.expectedTableRevision === undefined ? undefined : tableRevisionOption(options.expectedTableRevision);
+  const expectedTableRevision = options.expectedTableRevision === undefined ? undefined : found.run(() => tableRevisionOption(options.expectedTableRevision!));
+  const expectedRevisions = options.expectedRevisions === undefined ? undefined : found.run(() => parseRevisionMap(options.expectedRevisions!, '--expected-revisions'));
+  found.throwIfAny();
   const { client } = requireAuthClient();
-  let expectedRevisions: Record<string, number> | undefined;
-  if (options.expectedRevisions) {
-    try { expectedRevisions = JSON.parse(options.expectedRevisions); }
-    catch { throw new CliError('INVALID_JSON', '--expected-revisions is not valid JSON.'); }
-  }
   // The server's count: an id that names no row you can read is skipped, not deleted.
   const { data } = await client.delete('/v0/rows', {
     data: { ids, expectedRevisions, expectedTableRevision },

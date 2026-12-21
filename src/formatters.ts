@@ -315,10 +315,11 @@ export const formatVersionCreated: Formatter = (data) => {
   return lines.join('\n');
 };
 
-export const formatVersionDeleted: Formatter = (data) => {
-  if (data.dryRun) return `Would delete version ${data.versionId}`;
-  return `Deleted version ${data.versionId}`;
-};
+export const formatVersionDeleted: Formatter = (data) => `Deleted version ${data.versionId}`;
+
+/** A `--dry-run` (complete refusals design § 5.7): that nothing was sent, then its `action` (`would …`) and what it would send. */
+export const formatDryRun: Formatter = ({ dryRun: _dryRun, action, ...fields }) =>
+  `Dry run: nothing was sent.\n${String(action).replace(/^w/, 'W')}:\n${formatReadable(fields)}`;
 
 export const formatVersionsPruned: Formatter = (data) => {
   const removed = Number(data.removed);
@@ -3658,6 +3659,45 @@ function sessionChangeLines(change: Record<string, any>, indent: string): string
   return lines;
 }
 
+const OPTIONAL_CREATE_VERBS = new Set(['artifact.created', 'folder.created', 'workspace.created', 'playbook.created']);
+
+function changeHasCreateVerb(change: Record<string, any>): boolean {
+  const actions: unknown[] = Array.isArray(change.actions) ? change.actions : [];
+  return actions.some((action) => typeof action === 'string' && OPTIONAL_CREATE_VERBS.has(action));
+}
+
+function isCreateOnlyStep(step: Record<string, any>): boolean {
+  const changes: Array<Record<string, any>> = Array.isArray(step.changes) ? step.changes : [];
+  if (changes.length === 0) return false;
+  let hasCreate = false;
+  for (const change of changes) {
+    const actions: unknown[] = Array.isArray(change.actions) ? change.actions : [];
+    if (actions.length === 0) return false;
+    if (changeHasCreateVerb(change)) {
+      hasCreate = true;
+      const hasArtifactCreate = actions.includes('artifact.created');
+      const ok = actions.every((action) => typeof action === 'string' && (
+        OPTIONAL_CREATE_VERBS.has(action)
+        || action === 'link.matched'
+        || (action === 'artifact.public_access_granted' && hasArtifactCreate)
+      ));
+      if (!ok) return false;
+    } else if (!actions.every((action) => action === 'link.matched')) {
+      return false;
+    }
+  }
+  return hasCreate;
+}
+
+function createdStepHeading(step: Record<string, any>): string {
+  const changes: Array<Record<string, any>> = Array.isArray(step.changes) ? step.changes : [];
+  const names = changes.filter(changeHasCreateVerb).map((change) => {
+    const title = change.subject?.title;
+    return title == null ? '(gone)' : title === '' ? 'Untitled' : String(title);
+  });
+  return `Created ${names.join(', ')}`;
+}
+
 /** A computed session: who and when, then each stated reason with the changes made for it. */
 function sessionLines(session: Record<string, any>, indent = ''): string[] {
   const who = whoWords({
@@ -3669,7 +3709,8 @@ function sessionLines(session: Record<string, any>, indent = ''): string[] {
   // A browser session that named another harness reads by it, and still states no goal by design.
   const viaBrowser = Boolean(session.viaBrowser ?? session.inBrowser);
   for (const step of (Array.isArray(session.steps) ? session.steps : []) as Array<Record<string, any>>) {
-    lines.push(`${indent}  ${step.why ?? (viaBrowser ? 'in the browser' : 'no stated goal')}`);
+    const heading = step.why ?? (viaBrowser ? 'in the browser' : isCreateOnlyStep(step) ? createdStepHeading(step) : 'no stated goal');
+    lines.push(`${indent}  ${heading}`);
     if (step.changesTruncated) lines.push(`${indent}    … earlier changes in this step not shown`);
     const changes: Array<Record<string, any>> = Array.isArray(step.changes) ? step.changes : [];
     for (const change of changes) lines.push(...sessionChangeLines(change, `${indent}    `));
@@ -4472,11 +4513,25 @@ function changeInBrowser(item: Record<string, any>): boolean {
   return item.viaBrowser ?? (!item.agent && item.actor?.surface === 'dashboard');
 }
 
+function isWhyLessCreateChange(item: Record<string, any>, prev?: Record<string, any>): boolean {
+  if (item.why != null || typeof item.type !== 'string') return false;
+  if (OPTIONAL_CREATE_VERBS.has(item.type)) return item.payload?.adopted !== true;
+  // A why-less create with `visibility: 'link'` emits `artifact.public_access_granted` right after
+  // `artifact.created` for the same actor and artifact; keep them under the same heading.
+  if (item.type === 'artifact.public_access_granted' && prev && isWhyLessCreateChange(prev) && prev.type === 'artifact.created') {
+    return prev.subject?.id != null && prev.subject?.id === item.subject?.id
+      && prev.actor?.id === item.actor?.id && prev.actor?.surface === item.actor?.surface
+      && (prev.agent?.name ?? null) === (item.agent?.name ?? null);
+  }
+  return false;
+}
+
 /**
  * Consecutive changes made by one person (or agent) toward one goal print under one heading:
- * who, in the words sessions use, then the why. A browser edit's heading is who alone.
+ * who, in the words sessions use, then the why. A browser edit's heading, and a why-less create's,
+ * is who alone.
  */
-function changeHeading(item: Record<string, any>): string {
+function changeHeading(item: Record<string, any>, prev?: Record<string, any>): string {
   const actor = item.actor ?? {};
   // Tokenrip's own work (its system actor `tokenrip`) reads as Tokenrip, stating no goal, as a browser edit's heading is who alone.
   if (actor.type === 'system') return actor.id === 'tokenrip' ? 'Tokenrip' : `${actor.id ?? 'system'}: ${changeGoal(item)}`;
@@ -4485,7 +4540,7 @@ function changeHeading(item: Record<string, any>): string {
     mine: Boolean(item.mine), alias: actor.alias, accountId: actor.id, former: actor.former,
     agentName: item.agent?.name, surface: actor.surface, inBrowser,
   });
-  return inBrowser && item.why == null ? who : `${who}: ${changeGoal(item)}`;
+  return (inBrowser && item.why == null) || isWhyLessCreateChange(item, prev) ? who : `${who}: ${changeGoal(item)}`;
 }
 
 /** A list event's number of entries (lists plan P5): `  3 entries added`, `removed` or `restored`; empty for anything else. */
@@ -4508,16 +4563,19 @@ export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?
   const items = Array.isArray(value.items) ? value.items : [];
   const lines: string[] = [];
   let heading: string | null = null;
+  let prevItem: Record<string, any> | undefined;
   for (const item of items as Array<Record<string, any>>) {
     // A server from before session capture sends no why at all: print the line as it always was.
     if (!('why' in item)) {
       lines.push(`${item.sequence ?? '-'}  ${item.type ?? 'change'}  ${item.subject?.type ?? '-'}:${item.subject?.id ?? '-'}`);
       heading = null;
+      prevItem = undefined;
       continue;
     }
-    const next = changeHeading(item);
+    const next = changeHeading(item, prevItem);
     if (next !== heading) lines.push(next);
     heading = next;
+    prevItem = item;
     lines.push(`  ${item.createdAt ?? '-'}  ${verbAction(item.type)}  ${subjectWords(item.subject)}${listEventCount(item)}`);
   }
   if (value.refresh === 'required') lines.push('Access changed: re-read before continuing.');

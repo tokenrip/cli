@@ -58,6 +58,10 @@ export async function artifactDownload(
   input: string,
   options: { output?: string; versionId?: string; format?: string },
 ): Promise<void> {
+  const format = options.format || 'csv';
+  if (format !== 'csv' && format !== 'json') {
+    throw new CliError('INVALID_FORMAT', `--format takes csv or json.`);
+  }
   const uuid = parseArtifactId(input);
   const { client } = optionalAuthClient();
 
@@ -88,11 +92,6 @@ export async function artifactDownload(
       formatArtifactDownloaded,
     );
     return;
-  }
-
-  const format = options.format || 'csv';
-  if (format !== 'csv' && format !== 'json') {
-    throw new CliError('INVALID_FORMAT', `Invalid format "${format}". Use csv or json.`);
   }
 
   const schema: Array<{ name: string; position: number }> = artifact.metadata?.schema ?? [];

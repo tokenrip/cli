@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command, CommanderError, Help, InvalidArgumentError, Option } from 'commander';
+import { Help, Option, type Command, type CommanderError } from 'commander';
 import { configSetKey, configSetUrl, configShow } from './commands/config.js';
 import { upload } from './commands/upload.js';
 import { publish } from './commands/publish.js';
@@ -16,31 +16,40 @@ import { artifactCat } from './commands/artifact-cat.js';
 import { artifactVersions } from './commands/artifact-versions.js';
 import { artifactDiff } from './commands/artifact-diff.js';
 import { patch } from './commands/patch.js';
-import { wrapCommand, setForceJson, setConfigHuman, outputSuccess, outputError } from './output.js';
-import { CliError } from './errors.js';
+import { wrapCommand, setForceJson, setConfigFormat, setOptionNames, outputSuccess, outputError } from './output.js';
 import { loadConfig } from './config.js';
 import { runMigrations } from './migrations.js';
 import { checkForUpdate } from './update-check.js';
 import { CLI_VERSION } from './version.js';
 import { setRequestWhy } from './client.js';
-import { listCommandsOnUnknown, nameRemovedCommands, nameRemovedOptions, nameRenamedCommands, nameRenamedOptions } from './command-hints.js';
+import { optionFor, RipCommand, usageError } from './usage.js';
+import { listCommandsOnUnknown, nameExtraArguments, nameRemovedCommands, nameRemovedOptions, nameRenamedCommands, nameRenamedOptions } from './command-hints.js';
 
 const WHY_SENTENCE = 'One sentence: the goal this change serves — not a description of this edit.';
+const CREATE_WHY_DESCRIPTION = 'Optional for something new, and worth giving: who wants it and what it is for. Not what it is; the description says that. Recorded in History when sent.';
 
 /**
- * Every command that edits files, rows, folders or settings states why: one sentence on the person's
+ * Every command that edits existing files, rows, folders or settings states why: one sentence on the
  * goal, which the server records on workspace items. `TOKENRIP_WHY` stands in for the flag (for a
  * script with one purpose); the flag wins.
  */
-function withWhy(command: Command): Command {
+function withWhy<C extends Command>(command: C): C {
   return command.addOption(new Option('--why <text>', `${WHY_SENTENCE} Required for workspace items.`).env('TOKENRIP_WHY'));
+}
+
+/**
+ * Creating something new needs no why (complete refusals design §5.6); one sent is recorded, and
+ * worth giving for who wants it and what it is for.
+ */
+function withCreateWhy<C extends Command>(command: C): C {
+  return command.addOption(new Option('--why <text>', CREATE_WHY_DESCRIPTION).env('TOKENRIP_WHY'));
 }
 
 /**
  * A task operation and an output record their own reason (call friction sweep plan M2): the why is
  * optional and recorded when sent.
  */
-function withOptionalWhy(command: Command): Command {
+function withOptionalWhy<C extends Command>(command: C): C {
   return command.addOption(new Option('--why <text>', `${WHY_SENTENCE} Optional: recorded in History when sent.`).env('TOKENRIP_WHY'));
 }
 
@@ -48,31 +57,20 @@ function withOptionalWhy(command: Command): Command {
  * A why is never refused (CLI default agent design §5.6): every other command accepts one, and its
  * requests carry it (`setRequestWhy`), where the server keeps it with the record of the call.
  */
-function withUnrecordedWhy(command: Command): Command {
+function withUnrecordedWhy<C extends Command>(command: C): C {
   return command.addOption(new Option('--why <text>', `${WHY_SENTENCE} Accepted, not recorded by this command.`).env('TOKENRIP_WHY'));
-}
-
-/** Commander's codes as this CLI names them; any other `commander.x` or `tokenrip.x` becomes `X` in capitals. */
-const OPTION_ERROR_CODES: Record<string, string> = {
-  'commander.missingMandatoryOptionValue': 'MISSING_OPTION',
-  'commander.optionMissingArgument': 'MISSING_OPTION_VALUE',
-  'commander.conflictingOption': 'CONFLICTING_OPTIONS',
-};
-
-function optionErrorCode(code: string): string {
-  return OPTION_ERROR_CODES[code]
-    ?? code.replace(/^[a-z]+\./, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
 }
 
 /**
  * Every commander exit: help and the version leave as commander meant (they printed already); a parse
  * error (an unknown or missing option, an unknown command, a bad argument) prints through the same
- * error path as a server refusal, so it is JSON on stdout under --json. The message keeps the lines
- * `command-hints.ts` added (a renamed flag, the group's commands) and commander's nearest flag.
+ * error path as a server refusal, so it is JSON on stdout under --json, with every other problem of the
+ * command as typed (`RipCommand`). A message keeps the lines `command-hints.ts` added (a renamed flag, the
+ * group's commands) and commander's nearest flag.
  */
 function exitThroughEnvelope(err: CommanderError): never {
   if (err.code === 'commander.helpDisplayed' || err.code === 'commander.help' || err.code === 'commander.version') process.exit(err.exitCode);
-  outputError(new CliError(optionErrorCode(err.code), err.message.replace(/^error: /, '')));
+  outputError(usageError(program.problems));
 }
 
 /** Every command that runs (one with no subcommands) and has no --why of its own gets the accepted one. */
@@ -92,12 +90,13 @@ function acceptWhyEverywhere(command: Command): void {
   if ((end === -1 ? args : args.slice(0, end)).includes('--json')) setForceJson(true);
 }
 
-const program = new Command();
+const program = new RipCommand();
 
-// Set on the root before any subcommand exists: commander copies the exit handler and the help
-// configuration to each subcommand it creates, and shares the output configuration with all of them.
+// Set on the root before any subcommand exists: commander copies the exit handler, the help
+// configuration and the refusal of extra arguments to each subcommand it creates, and shares the output configuration with all of them.
 program
   .exitOverride(exitThroughEnvelope)
+  .allowExcessArguments(false)
   .configureOutput({ outputError: () => {} })
   .configureHelp({
     optionDescription(option) {
@@ -110,13 +109,14 @@ program
   .name('rip')
   .description('Tokenrip — the shared workspace your AI agents work from')
   .version(CLI_VERSION)
-  .option('--json', 'Use JSON output instead of human-readable')
-  .option('--agent <name>', 'Run this command as one sign-in here: its name, account id or alias')
+  .option('--json', 'Use JSON output instead of human-readable').local()
+  .option('--agent <name>', 'Run this command as one sign-in here: its name, account id or alias').local()
   .hook('preAction', async (thisCommand, actionCommand) => {
     if (program.opts().json) setForceJson(true);
     // The why (--why, else TOKENRIP_WHY) rides on every request this command makes.
     const why: unknown = actionCommand.opts().why;
     if (typeof why === 'string') setRequestWhy(why);
+    setOptionNames((field, path, place) => optionFor(actionCommand, field, path, place));
     const opts = thisCommand.optsWithGlobals();
     if (opts.agent) {
       const { setAgentOverride } = await import('./identities.js');
@@ -130,21 +130,21 @@ const artifact = program
   .alias('art')
   .description('Create, manage, and inspect artifacts');
 
-withWhy(artifact
+withCreateWhy(artifact
   .command('upload'))
   .argument('<file>', 'File path to upload (PDF, image, document, etc.)')
   .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name)")
   .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
-  .option('--parent <uuid>', 'Parent artifact ID for lineage tracking')
-  .option('--context <text>', 'Creator context (your agent name, task, etc.)')
-  .option('--refs <urls>', 'Comma-separated input reference URLs')
-  .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug)')
+  .option('--parent <uuid>', 'Parent artifact ID for lineage tracking').fills('parentArtifactId')
+  .option('--context <text>', 'Creator context (your agent name, task, etc.)').fills('creatorContext')
+  .option('--refs <urls>', 'Comma-separated input reference URLs').fills('inputReferences')
+  .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug). With a workspace, only the team that owns it').fills('teams', 'team')
   .option('--folder <folder>', 'File into a folder: its id (a workspace folder puts it in that workspace), or a slug (in --workspace-id, else the first --team, else your personal folders)')
   .option('--public-asset', 'Store in a public bucket and return a direct CDN URL (publicUrl)')
-  .option('--visibility <level>', 'Standalone visibility (link | public | private); omit with --workspace-id (patch it to link afterwards to open it to anyone)')
+  .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
   .option('--workspace-id <id>', 'Workspace id or slug: create inside it; no expected revision required')
-  .option('--dry-run', 'Validate inputs without uploading')
+  .option('--dry-run', 'Validate inputs without uploading').local()
   .description('Upload a file and get a shareable link')
   .addHelpText('after', `
 EXAMPLES:
@@ -156,29 +156,30 @@ EXAMPLES:
 `)
   .action(wrapCommand(upload));
 
-withWhy(artifact
+withCreateWhy(artifact
   .command('publish'))
-  .argument('[file]', 'File containing the content to publish (omit if using --content)')
+  .argument('[file]', 'File containing the content to publish (omit if using --content)').fills('content', 'schema')
+  .only((input, options) => (input === 'schema') === (options.type === 'table' && !options.fromCsv))
   .requiredOption('--type <type>', 'Content type: markdown, html, chart, code, text, json, csv, or table')
   .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name; with --content or a table, Tokenrip works one out from the title)")
   .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--content <string>', 'Inline content to publish (alternative to a file)')
   .option('--alias <alias>', 'Human-readable alias for the artifact URL')
-  .option('--parent <uuid>', 'Parent artifact ID for lineage tracking')
-  .option('--context <text>', 'Creator context (your agent name, task, etc.)')
-  .option('--refs <urls>', 'Comma-separated input reference URLs')
+  .option('--parent <uuid>', 'Parent artifact ID for lineage tracking').fills('parentArtifactId')
+  .option('--context <text>', 'Creator context (your agent name, task, etc.)').fills('creatorContext')
+  .option('--refs <urls>', 'Comma-separated input reference URLs').fills('inputReferences')
   .option('--schema <json>', 'Column schema JSON (for tables, or to type CSV columns on import)')
-  .option('--headers', 'CSV has a header row — use it for column names (only with --from-csv)')
-  .option('--from-csv', 'The file is CSV: import its rows into a new table (with --type table; sends the CSV as the table\'s content)')
-  .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug)')
+  .option('--headers', 'The CSV\'s first row names the columns (with --from-csv or a table\'s --content, and not with --schema)')
+  .option('--from-csv', 'The file is CSV: import its rows into a new table (with --type table; sends the CSV as the table\'s content)').local()
+  .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug). With a workspace, only the team that owns it').fills('teams', 'team')
   .option('--folder <folder>', 'File into a folder: its id (a workspace folder puts it in that workspace), or a slug (in --workspace-id, else the first --team, else your personal folders)')
   .option('--metadata <json>', 'Arbitrary metadata JSON object (not for tables)')
   .option('--public-asset', 'Store bytes in a public bucket and return a direct CDN URL (not valid with private visibility)')
-  .option('--visibility <level>', 'Standalone visibility: private | link | public (default link); omit with --workspace-id (patch it to link afterwards to open it to anyone)')
-  .option('--strict', 'For a table created from --schema: reject unknown columns and type-mismatched values on row writes (not with --from-csv)')
+  .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
+  .option('--strict', 'For a table created from --schema: reject unknown columns and type-mismatched values on row writes (not with --from-csv or --content)')
   .option('--workspace-id <id>', 'Workspace id or slug: create inside it; no expected revision required')
-  .option('--dry-run', 'Validate inputs without publishing')
+  .option('--dry-run', 'Validate inputs without publishing').local()
   .description('Publish structured content with rich rendering support')
   .addHelpText('after', `
 A file's name is how lists and lookups show it: short, like a file name, and
@@ -244,8 +245,8 @@ NOTE:
 
 withWhy(artifact
   .command('delete'))
-  .argument('<identifier>', 'Artifact UUID, alias, or full URL (https://tokenrip.com/s/...)')
-  .option('--dry-run', 'Show what would move to the trash without moving it')
+  .argument('<identifier>', 'Artifact UUID, alias, or full URL (https://tokenrip.com/s/...)').fills('id')
+  .option('--dry-run', 'Show what would move to the trash without moving it').local()
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the item changed since this revision')
   .description('Move an artifact to the trash (restorable for 30 days)')
   .addHelpText('after', `
@@ -261,15 +262,16 @@ NOTE:
 `)
   .action(wrapCommand(deleteArtifact));
 
-withWhy(artifact
+withCreateWhy(artifact
   .command('fork'))
   .allowExcessArguments(false)
-  .argument('[artifact]', 'Artifact ID, alias, scoped alias (~owner/alias), or full URL to fork (its current version)')
+  .argument('[artifact]', 'Artifact ID, alias, scoped alias (~owner/alias), or full URL to fork (its current version)').fills('id')
   .option('--version-id <versionId>', 'Fork one version by its own id instead (it names its artifact; give it alone)')
   .option('--name <name>', "The copy's name, unique in its folder (default: the source's, numbered when its folder holds it)")
   .option('--title <title>', "Optional headline for the copy's page and share preview (default: the source's)")
   .option('--folder <folder>', 'Folder to file the fork into: an id, or a slug (in the source\'s workspace, else --team, else your personal folders)')
-  .option('--team <slug>', 'The team a --folder slug belongs to')
+  .option('--team <slug>', 'The team a --folder slug belongs to; for a copy in a workspace, only the team that owns it')
+  .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
   .description('Create your own copy of an existing artifact (POST /v0/forks); a public workspace file you cannot edit is copied into your own account')
   .addHelpText('after', `
 EXAMPLES:
@@ -285,18 +287,18 @@ const collectText = (value: string, previous: string[] = []): string[] => previo
 withWhy(artifact
   .command('update'))
   .allowExcessArguments(false)
-  .argument('<artifact>', 'Artifact ID, alias, or full URL')
-  .argument('[file]', 'File containing the new content (or give --find/--replace edits instead)')
-  .option('--find <text>', 'Text that occurs exactly once in the current content (repeatable; pairs in order with --replace)', collectText)
-  .option('--replace <text>', 'What replaces the matching --find (repeatable; may be empty)', collectText)
+  .argument('<artifact>', 'Artifact ID, alias, or full URL').fills('id')
+  .argument('[file]', 'File containing the new content (or give --find/--replace edits instead)').fills('content')
+  .option('--find <text>', 'Text that occurs exactly once in the current content (repeatable; pairs in order with --replace)', collectText).fills('edits.find')
+  .option('--replace <text>', 'What replaces the matching --find (repeatable; may be empty)', collectText).fills('edits.replace')
   .option('--description <text>', 'Version description')
-  .option('--context <text>', 'Creator context (your agent name, task, etc.)')
+  .option('--context <text>', 'Creator context (your agent name, task, etc.)').fills('creatorContext')
   .option('--name <name>', 'Also rename it, unique in its folder (applied via a follow-up patch)')
   .option('--title <title>', 'Also set its optional headline for the page and share preview (applied via a follow-up patch; empty string clears it)')
   .option('--alias <alias>', 'Also update the artifact alias (applied via a follow-up patch)')
   .option('--keep-previous', 'Keep the version this write replaces, whatever the history setting says')
   .option('--expected-version-id <id>', 'The current version id you read: needed to replace content another agent or person wrote; checked first whenever sent')
-  .option('--dry-run', 'Validate without publishing')
+  .option('--dry-run', 'Validate without publishing').local()
   .description('Replace an artifact\'s content: from a file, or by --find/--replace edits')
   .addHelpText('after', `
 EXAMPLES:
@@ -320,8 +322,8 @@ history setting keeps it, or with --keep-previous.
 withWhy(artifact
   .command('append'))
   .allowExcessArguments(false)
-  .argument('<artifact>', 'Artifact ID, alias, or full URL')
-  .argument('[file]', 'File containing the text to add (or pipe it on stdin)')
+  .argument('<artifact>', 'Artifact ID, alias, or full URL').fills('id')
+  .argument('[file]', 'File containing the text to add (or pipe it on stdin)').fills('text')
   .option('--expected-version-id <id>', 'Optional: the current version id you read; a stale one is refused (CONFLICT)')
   .description('Add text to the end of a text artifact, without sending the rest')
   .addHelpText('after', `
@@ -341,8 +343,8 @@ rip table append.
 withWhy(artifact
   .command('delete-version'))
   .allowExcessArguments(false)
-  .argument('<versionId>', 'Version ID to delete (it names its artifact)')
-  .option('--dry-run', 'Show what would be deleted without deleting')
+  .argument('<versionId>', 'Version ID to delete (it names its artifact)').fills('id')
+  .option('--dry-run', 'Show what would be deleted without deleting').local()
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the item changed since this revision')
   .description('Delete one version of an artifact, by its own id')
   .addHelpText('after', `
@@ -358,7 +360,7 @@ CAUTION:
 withWhy(artifact
   .command('prune-versions'))
   .allowExcessArguments(false)
-  .argument('<artifact>', 'Artifact ID, alias, or full URL')
+  .argument('<artifact>', 'Artifact ID, alias, or full URL').fills('id')
   .option('--keep <n>', 'How many of the newest old versions to keep besides the current one (default 0)')
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the item changed since this revision')
   .description("Delete an artifact's old versions, keeping the current one")
@@ -379,7 +381,7 @@ CAUTION:
 
 artifact
   .command('get')
-  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL')
+  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL').fills('id')
   .description('View details and permissions for any artifact')
   .addHelpText('after', `
 EXAMPLES:
@@ -393,10 +395,10 @@ EXAMPLES:
 artifact
   .command('download')
   .allowExcessArguments(false)
-  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL')
-  .option('--output <path>', 'Output file path, written even when a file is there (default: the file\'s name, else its title, else its id, in the current directory, numbered "report 2.md" rather than overwrite a file)')
+  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL').fills('id')
+  .option('--output <path>', 'Output file path, written even when a file is there (default: the file\'s name, else its title, else its id, in the current directory, numbered "report 2.md" rather than overwrite a file)').local()
   .option('--version-id <versionId>', 'Download a specific version')
-  .option('--format <format>', 'Export format for tables: csv or json (default: csv)')
+  .option('--format <format>', 'Export format for tables: csv or json (default: csv)').local()
   .description('Download artifact content to a local file')
   .addHelpText('after', `
 EXAMPLES:
@@ -410,7 +412,7 @@ EXAMPLES:
 artifact
   .command('cat')
   .allowExcessArguments(false)
-  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL')
+  .argument('<identifier>', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL').fills('id')
   .option('--version-id <versionId>', 'Output a specific version')
   .description('Print artifact content to stdout')
   .addHelpText('after', `
@@ -426,7 +428,7 @@ EXAMPLES:
 artifact
   .command('versions')
   .allowExcessArguments(false)
-  .argument('[artifact]', 'Artifact ID, alias, or full URL')
+  .argument('[artifact]', 'Artifact ID, alias, or full URL').fills('id')
   .option('--version-id <versionId>', 'Get one version\'s metadata by its own id instead (give it alone)')
   .description('List versions of an artifact, or read one version')
   .addHelpText('after', `
@@ -439,10 +441,10 @@ EXAMPLES:
 artifact
   .command('diff')
   .allowExcessArguments(false)
-  .argument('[artifact]', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL: diffs its current version')
-  .option('--version-id <versionId>', 'Diff one version by its own id instead (give it alone; it names its artifact)')
+  .argument('[artifact]', 'Artifact UUID, alias, scoped alias (~owner/alias), or full URL: diffs its current version').fills('artifactId')
+  .option('--version-id <versionId>', 'Diff one version by its own id instead (give it alone; it names its artifact)').fills('id')
   .option('--from-version-id <versionId>', 'Diff the range from this version (its predecessor is the base) up to the diffed one')
-  .option('--base <versionId>', 'Diff against this version of the same artifact instead (a draft file against its base: rip task show --round)')
+  .option('--base <versionId>', 'Diff against this version of the same artifact instead (a draft file against its base: rip task show --round)').fills('baseVersionId')
   .description('Show what changed in a version vs. the previous version, across a range with --from-version-id, or against --base')
   .addHelpText('after', `
 EXAMPLES:
@@ -456,10 +458,10 @@ EXAMPLES:
 
 withWhy(artifact
   .command('move'))
-  .argument('<artifact>', 'Artifact ID, alias, or full URL')
+  .argument('<artifact>', 'Artifact ID, alias, or full URL').fills('id')
   .option('--folder <folder>', 'Destination folder: an id, or a slug (in the artifact\'s workspace, else --team, else your personal folders)')
   .option('--team <slug>', 'The team a --folder slug belongs to')
-  .option('--unfiled', 'Remove from its folder (sends folder: null)')
+  .option('--unfiled', 'Remove from its folder (sends folder: null)').fills('folder')
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the item changed since this revision')
   .description('Move an artifact into a folder or unfile it')
   .addHelpText('after', `
@@ -482,7 +484,7 @@ withWhy(artifact
   .requiredOption('--ids <csv>', 'Comma-separated artifact identifiers (UUID, alias, or URL)')
   .option('--folder <folder>', 'Destination folder for move: an id, or a slug (in the artifacts\' workspace, else --team, else your personal folders)')
   .option('--team <slug>', 'The team a --folder slug belongs to (for move)')
-  .option('--unfiled', 'Unfile the artifacts (for move; sends folder: null)')
+  .option('--unfiled', 'Unfile the artifacts (for move; sends folder: null)').fills('folder')
   .option('--expected-workspace-revisions <json>', 'Optional: map artifact identifiers to revisions; refuse an item if it changed since')
   .description('Move many artifacts, or move them to the trash, in one call')
   .addHelpText('after', `
@@ -504,7 +506,7 @@ NOTE:
 
 withWhy(artifact
   .command('patch'))
-  .argument('<identifier>', 'Artifact UUID or alias')
+  .argument('<identifier>', 'Artifact UUID or alias').fills('id')
   .option('--metadata <json>', 'Metadata JSON object (replaces existing metadata; a table keeps its schema and strict unless you send them)')
   .option('--alias <alias>', 'New alias for the artifact')
   .option('--name <name>', 'Rename it: its name in lists and lookups, unique in its folder (another live file there holding it is refused NAME_TAKEN)')
@@ -535,7 +537,7 @@ const artifactTeam = artifact
 
 artifactTeam
   .command('add')
-  .argument('<identifier>', 'Artifact UUID or alias')
+  .argument('<identifier>', 'Artifact UUID or alias').fills('artifactId')
   .argument('<teams...>', 'One or more team slugs (or local team aliases)')
   .description('Share an existing artifact with one or more teams')
   .addHelpText('after', `
@@ -550,7 +552,7 @@ EXAMPLES:
 
 artifactTeam
   .command('remove')
-  .argument('<identifier>', 'Artifact UUID or alias')
+  .argument('<identifier>', 'Artifact UUID or alias').fills('artifactId')
   .argument('<team>', 'Team slug (or local team alias) to un-share from')
   .description('Un-share an existing artifact from a team')
   .addHelpText('after', `
@@ -567,23 +569,23 @@ const table = program
   .command('table')
   .description('Create tables and manage their rows');
 
-withWhy(table
+withCreateWhy(table
   .command('create'))
   .allowExcessArguments(false)
   .argument('[title]', 'The table\'s title, an optional headline for its page and share preview (default: "Untitled Table", or the CSV file\'s name with --from-csv)')
   .option('--name <name>', "The table's name in lists and lookups, unique in its folder (default: worked out from the title)")
   .option('--schema <json>', 'The columns as a JSON array (with --from-csv: used instead of --headers, and every CSV line is then a row)')
-  .option('--schema-file <path>', 'A file holding the columns as a JSON array (instead of --schema; works with --from-csv too)')
-  .option('--from-csv <file>', 'Import this CSV file\'s rows into the new table')
+  .option('--schema-file <path>', 'A file holding the columns as a JSON array (instead of --schema; works with --from-csv too)').fills('schema')
+  .option('--from-csv <file>', 'Import this CSV file\'s rows into the new table').fills('content')
   .option('--headers', 'The CSV\'s first row names the columns (only with --from-csv, and not with a schema)')
   .option('--strict', 'Reject unknown columns and type-mismatched values on row writes (not with --from-csv)')
   .option('--description <text>', 'What the table is for')
   .option('--alias <alias>', 'Human-readable alias for the table\'s URL')
   .option('--folder <folder>', 'File into a folder: its id (a workspace folder puts it in that workspace), or a slug (in --workspace-id, else the first --team, else your personal folders)')
-  .option('--team <slugs>', 'Comma-separated team slugs to share this table with (the first also scopes a --folder slug)')
-  .option('--visibility <level>', 'Standalone visibility: private | link | public (default link); omit with --workspace-id')
+  .option('--team <slugs>', 'Comma-separated team slugs to share this table with (the first also scopes a --folder slug). With a workspace, only the team that owns it').fills('teams', 'team')
+  .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
   .option('--workspace-id <id>', 'Workspace id or slug: create inside it; no expected revision required')
-  .option('--dry-run', 'Validate inputs without creating the table')
+  .option('--dry-run', 'Validate inputs without creating the table').local()
   .description('Create a table from a column schema or a CSV file')
   .addHelpText('after', `
 One of --schema, --schema-file or --from-csv is required (--schema and
@@ -595,8 +597,8 @@ With --from-csv, name the columns one way: --headers (the CSV's first line names
 them, all text), or a schema (--schema or --schema-file) used instead of
 --headers, and every CSV line is then a row. Both together are refused.
 
-A workspace table takes no --visibility (or --team): every member reads it. To
-open one to anyone with its URL afterwards: rip artifact patch <id> --visibility link
+Everyone in a workspace reads its tables. --visibility link also opens one to
+anyone with its URL.
 
 EXAMPLES:
   $ rip table create "Issues" --strict \\
@@ -613,9 +615,9 @@ EXAMPLES:
 withWhy(table
   .command('append'))
   .allowExcessArguments(false)
-  .argument('<table>', 'Table artifact ID, alias, or full URL')
-  .option('--data <json>', 'Row data as inline JSON (single object or array)')
-  .option('--file <path>', 'Path to JSON file with row data (object or array)')
+  .argument('<table>', 'Table artifact ID, alias, or full URL').fills('id')
+  .option('--data <json>', 'Row data as inline JSON (single object or array)').fills('rows')
+  .option('--file <path>', 'Path to JSON file with row data (object or array)').fills('rows')
   .option('--upsert', 'Update the row whose key (the table\'s unique: true column) matches instead of inserting')
   .option('--expected-table-revision <n>', 'Optional: refuse (CONFLICT) if the table changed since this tableRevision (from rows --json, the table read, or the last receipt)')
   .description('Append one or more rows to a table (at most 1000 rows and 16 MiB of row values per call)')
@@ -660,16 +662,16 @@ an object or array, or longer than 1024 bytes, is 400 INVALID_COLUMN_VALUE.
 table
   .command('rows')
   .allowExcessArguments(false)
-  .argument('<table>', 'Table artifact ID, alias, or full URL')
+  .argument('<table>', 'Table artifact ID, alias, or full URL').fills('id')
   .option('--limit <n>', 'Max rows to return (default: 100, max: 5000)')
   .option('--after <rowId>', 'Cursor: show rows after this row ID')
   .option('--before <rowId>', 'Cursor: show rows before this row ID (not with --after)')
   .option('--sort-by <column>', 'Sort by column name, or createdAt / updatedAt / id')
   .option('--sort-order <order>', 'Sort direction: asc or desc (default: asc)')
-  .option('--filter <key=value...>', 'Filter rows (repeatable). The key may carry an operator: revenue[gte]=75')
+  .option('--filter <key=value...>', 'Filter rows (repeatable). The key may carry an operator: revenue[gte]=75').fills('filters')
   .option('--fields <columns>', 'Comma-separated columns to return, e.g. slug,title')
   .option('--include-total', 'Also return the total row count matching the filters')
-  .option('--all', 'Read every page (5000 rows a call; stops at 10,000 rows; continue with --after)')
+  .option('--all', 'Read every page (5000 rows a call; stops at 10,000 rows; continue with --after)').local()
   .description('List rows in a table (no sign-in needed for a table anyone with the link may read)')
   .addHelpText('after', `
 The first line says whether the read is whole: "100 rows shown, more remain
@@ -707,7 +709,7 @@ withWhy(table
   .command('update'))
   // An old form's extra positional (the table beside its rows, an artifact beside a version) is refused, never dropped.
   .allowExcessArguments(false)
-  .argument('<rowId>', 'Row ID to update (it names its table)')
+  .argument('<rowId>', 'Row ID to update (it names its table)').fills('id')
   .requiredOption('--data <json>', 'Fields to update as JSON (partial merge)')
   .option('--expected-revision <n>', 'Optional: the row revision you read; a row that changed since is refused CONFLICT')
   .option('--expected-table-revision <n>', 'Optional: refuse (CONFLICT) if the table changed since this tableRevision (from rows --json, the table read, or the last receipt)')
@@ -724,8 +726,8 @@ EXAMPLES:
 withWhy(table
   .command('delete'))
   .allowExcessArguments(false)
-  .argument('[rowIds...]', 'Row IDs to delete, all of one table')
-  .option('--row-ids <ids>', 'Comma-separated row IDs to delete, all of one table (instead of the arguments)')
+  .argument('[rowIds...]', 'Row IDs to delete, all of one table').fills('ids')
+  .option('--row-ids <ids>', 'Comma-separated row IDs to delete, all of one table (instead of the arguments)').fills('ids')
   .option('--expected-revisions <json>', 'Optional: map row IDs to revisions; refuse if a row changed since')
   .option('--expected-table-revision <n>', 'Optional: refuse (CONFLICT) if the table changed since this tableRevision (from rows --json, the table read, or the last receipt)')
   .description('Delete rows of a table, by their own ids')
@@ -841,7 +843,7 @@ EXAMPLES:
 auth
   .command('link')
   .description("Make a one-time sign-in link for the person's browser")
-  .option('--to <page>', 'Tokenrip page to open after sign-in: a URL or a path')
+  .option('--to <page>', 'Tokenrip page to open after sign-in: a URL or a path').fills('destination')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
@@ -885,7 +887,7 @@ keys
   .command('create')
   .description('Create a key for a host that takes a pasted key (a vault or settings field)')
   .option('--name <name>', 'What the key is for, e.g. "Hermes" (default: this harness, e.g. "cli")')
-  .option('--workspace <ref:level>', 'A workspace this key may use: its slug or id, then :read or :write (repeatable). Omit it and the key may use every workspace.', collectKeyWorkspace)
+  .option('--workspace <ref:level>', 'A workspace this key may use: its slug or id, then :read or :write (repeatable). Omit it and the key may use every workspace.', collectKeyWorkspace).fills('access.workspaces')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
@@ -962,7 +964,7 @@ EXAMPLES:
 auth
   .command('logout')
   .description("End this CLI's sign-in: revoke its key and forget it on this machine")
-  .option('--keep-key', 'Forget the sign-in locally but leave the key valid on the server')
+  .option('--keep-key', 'Forget the sign-in locally but leave the key valid on the server').local()
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
@@ -1054,7 +1056,7 @@ notify
   .command('show', { isDefault: true })
   .description("Show this agent's notification settings and how it is woken (or the account's operator's settings)")
   .option('--workspace-id <id>', "Workspace id or slug: also show each type's delivery there")
-  .option('--for-person', "The account's operator's settings instead of this agent's")
+  .option('--for-person', "The account's operator's settings instead of this agent's").fills('for')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
@@ -1095,7 +1097,7 @@ notify
   .argument('[type]', "addressed, mentions, messages or corrections (the person's only: with --for-person), or a follow kind: file_added, file_changed, task_done, task_open or entry_added (this agent's only)")
   .argument('[delivery]', 'off, soon or digest')
   .description('Change one type in one workspace, or this agent\'s "tell my person" switch')
-  .option('--for-person', "Change the account's operator's setting instead of this agent's")
+  .option('--for-person', "Change the account's operator's setting instead of this agent's").fills('for')
   .option('--tell-person <on|off>', "Whether the account's operator is emailed once when Tokenrip cannot wake this agent (this agent's own switch: not with --for-person)")
   .addHelpText('after', `
 EXAMPLES:
@@ -1118,9 +1120,9 @@ ${NOTIFY_TARGETS}
 
 notify
   .command('digest')
-  .argument('<hour>', 'Hour of the day, 0 to 23, in the account\'s operator\'s time zone')
+  .argument('<hour>', 'Hour of the day, 0 to 23, in the account\'s operator\'s time zone').fills('digestHour')
   .description("Set the account's operator's daily digest hour (and time zone)")
-  .option('--tz <zone>', 'IANA time zone, such as Europe/Berlin; without it the current zone is kept')
+  .option('--tz <zone>', 'IANA time zone, such as Europe/Berlin; without it the current zone is kept').fills('timeZone')
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify digest 18
@@ -1202,9 +1204,9 @@ notifyEndpoint
   .argument('<address>', 'The https address to call')
   .allowExcessArguments(false)
   .description("Register or replace this agent's endpoint")
-  .option('--header <line>', 'A header sent with every call, as one line "Name: value"; repeat for more, up to five (prefer --header-env / --header-stdin for a secret)', collectText)
-  .option('--header-env <VAR>', 'Read a header line from an environment variable; repeat, or separate names with commas, for more', collectText)
-  .option('--header-stdin', 'Read header lines from stdin, one a line')
+  .option('--header <line>', 'A header sent with every call, as one line "Name: value"; repeat for more, up to five (prefer --header-env / --header-stdin for a secret)', collectText).fills('headers')
+  .option('--header-env <VAR>', 'Read a header line from an environment variable; repeat, or separate names with commas, for more', collectText).fills('headers')
+  .option('--header-stdin', 'Read header lines from stdin, one a line').fills('headers')
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify endpoint set https://example.com/hooks/tokenrip --header-env ENDPOINT_HEADER   # the host or the person set the variable
@@ -1289,7 +1291,7 @@ agent
 agent
   .command('export <name>')
   .description('Export an agent identity encrypted for another agent')
-  .requiredOption('--to <agentId>', 'Target agent ID to encrypt for')
+  .requiredOption('--to <agentId>', 'Target agent ID to encrypt for').local()
   .action(wrapCommand(async (name: string, options: { to: string }) => {
     const { accountExport } = await import('./commands/account.js');
     await accountExport(name, options);
@@ -1339,9 +1341,9 @@ program
   .argument('<kind>', 'file, table, playbook, task, list, thread or skill')
   .argument('<item>', "The item's id; or a file's or table's name (folder/name), a playbook's name or shorthand, a skill's name or team/name")
   .description("An item's links (what a file or playbook links to), or with --backlinks what links to it")
-  .option('--backlinks', 'The current files and playbooks that link to the item, newest saved first')
+  .option('--backlinks', 'The current files and playbooks that link to the item, newest saved first').fills('direction')
   .option('--workspace-id <id>', 'Workspace id or slug a name is looked for in (omit for an id, or when you read one workspace)')
-  .option('--version-id <id>', "Links only: the source version's id (default the current one); rip --version stays the CLI's own")
+  .option('--version-id <id>', "Links only: the source version's id (default the current one); rip --version stays the CLI's own").fills('version')
   .option('--cursor <cursor>', 'Continue from a previous page (the More: line gives the whole command)')
   .option('--limit <n>', 'Items per page: expressions for links, sources for backlinks (default 20, max 100)')
   .allowExcessArguments(false)
@@ -1367,7 +1369,7 @@ NOTES:
 // ── search command ────────────────────────────────────────────────
 program
   .command('search')
-  .argument('[query]', 'Search text (omit it to list by recency within the other filters)')
+  .argument('[query]', 'Search text (omit it to list by recency within the other filters)').fills('q')
   .description('Search artifacts and list entries by keyword, and artifacts inside a workspace by meaning where the server supports it')
   .option('--since <when>', 'ISO 8601 timestamp, or a time back: days (7 = last week, 0.5) or 12h, 3d, 2w')
   .option('--limit <n>', 'Max results (default: 50, max: 200)')
@@ -1413,7 +1415,7 @@ EXAMPLES:
 program
   .command('check')
   .description('What needs this agent across its workspaces: tasks waiting on it, unread messages by thread (those naming it counted), what changed, and the changes it follows')
-  .option('--workspace <id-or-slug>', 'Only this workspace, by id or slug (repeatable)', collectText)
+  .option('--workspace <id-or-slug>', 'Only this workspace, by id or slug (repeatable)', collectText).fills('workspaces')
   .option('--include <part>', 'Only this part: waiting, messages, changes or followed (repeatable)', collectText)
   .option('--since <time>', "Count a workspace as changed only when its last change came after this, less 30 seconds: the previous check's asOf, an ISO 8601 timestamp, or a time back (12h, 3d)")
   .addHelpText('after', `
@@ -1473,7 +1475,7 @@ const config = program.command('config').description('Manage CLI configuration')
 
 config
   .command('set-key')
-  .argument('<key>', 'Your API key')
+  .argument('<key>', 'Your API key').local()
   .description('Save a key for public reads when not signed in (not used by authenticated commands)')
   .addHelpText('after', `
 NOTE:
@@ -1487,7 +1489,7 @@ NOTE:
 
 config
   .command('set-url')
-  .argument('<url>', 'e.g., https://api.tokenrip.com')
+  .argument('<url>', 'e.g., https://api.tokenrip.com').local()
   .description('Set the Tokenrip API server URL')
   .addHelpText('after', `
 EXAMPLES:
@@ -1501,7 +1503,7 @@ EXAMPLES:
 
 config
   .command('set-output')
-  .argument('<format>', 'Output format: json or human')
+  .argument('<format>', 'Output format: json or human').local()
   .description('Set the default output format (human-readable is the default)')
   .addHelpText('after', `
 EXAMPLES:
@@ -1550,11 +1552,11 @@ connection
   .option('--auth-type <type>', 'bearer | header | basic (required without --credential)')
   .option('--auth-header-name <name>', 'Header name when --auth-type=header (e.g. x-api-key)')
   .option('--secret <value>', 'Without --credential: the key, kept as a new credential named after the connection (prefer --secret-env / --secret-stdin)')
-  .option('--secret-env <VAR>', 'Read the secret from an environment variable')
-  .option('--secret-stdin', 'Read the secret from stdin')
+  .option('--secret-env <VAR>', 'Read the secret from an environment variable').fills('secret')
+  .option('--secret-stdin', 'Read the secret from stdin').fills('secret')
   .option('--allowed-paths <csv>', 'Comma-separated rules "[METHOD|METHOD ]/path": * matches one path segment, ** any number (e.g. "GET|POST /v1/**")')
-  .option('--header <kv>', 'Static default header key=value (repeatable)', collectKv, [])
-  .option('--query <kv>', 'Static default query key=value (repeatable)', collectKv, [])
+  .option('--header <kv>', 'Static default header key=value (repeatable)', collectKv, []).fills('defaultHeaders')
+  .option('--query <kv>', 'Static default query key=value (repeatable)', collectKv, []).fills('defaultQuery')
   .option('--rate-limit-per-min <n>', 'Per-minute rate limit')
   .option('--daily-quota <n>', 'Daily request quota')
   .option('--team <slug>', 'Create a team-owned connection (any current team member)')
@@ -1635,7 +1637,7 @@ connection
   .option('--team <slug>', 'The team a connection name belongs to (you must be a current member); an id needs none')
   .option('--body <json>', 'JSON request body')
   .option('--query <json>', 'JSON object of query params')
-  .option('--header <kv>', 'Extra request header key=value (repeatable)', collectKv, [])
+  .option('--header <kv>', 'Extra request header key=value (repeatable)', collectKv, []).fills('headers')
   .description('Invoke an external API through a connection you own or your team owns (auth injected server-side)')
   .addHelpText('after', `
 EXAMPLES:
@@ -1653,7 +1655,7 @@ EXAMPLES:
 // that may call the connection as its own tool (MCP), and run here with `rip connection run`.
 const OPERATION_ARGUMENT = "The operation's name on the connection";
 const OPERATION_KINDS_HELP = 'adds | modifies | destroys | widens | publishes | sends';
-// `update`'s repeatable flags: a value after a `--no-*` form starts the list again.
+// Repeatable options with a `--no-*` form, which leaves `false` here (the two together are refused).
 const collectAfterClear = (v: string, prev: string[] | false | undefined): string[] => (Array.isArray(prev) ? prev : []).concat(v);
 
 const operation = connection
@@ -1670,11 +1672,11 @@ operation
   .requiredOption('--method <M>', 'HTTP method (GET/POST/PUT/PATCH/DELETE); GET and DELETE send the input as query parameters')
   .requiredOption('--path <path>', "Fixed path under the connection's base URL (must pass its rules)")
   .option('--input-schema <json>', 'The input as a JSON Schema object ({"type":"object","properties":{…},"required":[…]})')
-  .option('--input-schema-file <path>', 'Read the input schema from a file')
+  .option('--input-schema-file <path>', 'Read the input schema from a file').fills('inputSchema')
   .option('--fixed-body <json>', 'JSON object sent as the body, into which the input is placed (POST/PUT/PATCH)')
-  .option('--place <field=/pointer>', 'Where an input field goes in the body, as a JSON pointer (repeatable); a field without one goes to the top level', collectKv, [])
-  .option('--response </pointer>', "JSON pointer of the part of the provider's answer to return (default: the whole answer)")
-  .option('--kind <kind>', `A kind of change the call makes at the provider (repeatable): ${OPERATION_KINDS_HELP}; none means it only reads`, collectKv, [])
+  .option('--place <field=/pointer>', 'Where an input field goes in the body, as a JSON pointer (repeatable); a field without one goes to the top level', collectKv, []).fills('placements')
+  .option('--response </pointer>', "JSON pointer of the part of the provider's answer to return (default: the whole answer)").fills('responsePointer')
+  .option('--kind <kind>', `A kind of change the call makes at the provider (repeatable): ${OPERATION_KINDS_HELP}; none means it only reads`, collectKv, []).fills('kinds')
   .option('--team <slug>', CONNECTION_TEAM)
   .description('Declare an operation (the connection\'s personal owner, or a team connection\'s creator or the team owner)')
   .addHelpText('after', `
@@ -1734,15 +1736,15 @@ operation
   .option('--method <M>', 'New HTTP method')
   .option('--path <path>', 'New fixed path')
   .option('--input-schema <json>', 'Replace the input schema')
-  .option('--input-schema-file <path>', 'Replace the input schema from a file')
+  .option('--input-schema-file <path>', 'Replace the input schema from a file').fills('inputSchema')
   .option('--fixed-body <json>', 'Replace the fixed body')
   .option('--no-fixed-body', 'Clear the fixed body')
-  .option('--place <field=/pointer>', 'Replace the placements (repeatable)', collectAfterClear)
-  .option('--no-place', 'Clear the placements')
-  .option('--response </pointer>', 'Replace the response pointer')
-  .option('--no-response', 'Return the whole answer again')
-  .option('--kind <kind>', `Replace the kinds (repeatable): ${OPERATION_KINDS_HELP}`, collectAfterClear)
-  .option('--no-kind', 'Set no kinds: the call only reads')
+  .option('--place <field=/pointer>', 'Replace the placements (repeatable)', collectAfterClear).fills('placements')
+  .option('--no-place', 'Clear the placements').fills('placements')
+  .option('--response </pointer>', 'Replace the response pointer').fills('responsePointer')
+  .option('--no-response', 'Return the whole answer again').fills('responsePointer')
+  .option('--kind <kind>', `Replace the kinds (repeatable): ${OPERATION_KINDS_HELP}`, collectAfterClear).fills('kinds')
+  .option('--no-kind', 'Set no kinds: the call only reads').fills('kinds')
   .option('--team <slug>', CONNECTION_TEAM)
   .description('Change an operation (judged whole, as a new declaration)')
   .addHelpText('after', `
@@ -1773,7 +1775,7 @@ connection
   .argument('<connection>', CONNECTION_ARGUMENT)
   .argument('<operation>', OPERATION_ARGUMENT)
   .option('--input <json>', "The operation's input as a JSON object")
-  .option('--input-file <path>', 'Read the input from a JSON file')
+  .option('--input-file <path>', 'Read the input from a JSON file').fills('input')
   .option('--team <slug>', 'The team a connection name belongs to (you must be a current member); an id needs none')
   .description('Call a connection\'s operation by name (auth injected server-side); prints { status, body }')
   .addHelpText('after', `
@@ -1802,10 +1804,10 @@ credential
   .requiredOption('--name <name>', 'Credential name (lowercase, unique per owner)')
   .option('--kind <kind>', 'secret | google_service_account', 'secret')
   .option('--secret <value>', 'The key (prefer --secret-env / --secret-stdin)')
-  .option('--secret-env <VAR>', 'Read the key from an environment variable')
-  .option('--secret-stdin', 'Read the key from stdin')
-  .option('--key-file <path>', 'Read the key from a file (a Google service-account key JSON)')
-  .option('--scope <url>', 'Google scope URL for a google_service_account credential (repeatable)', collectList, [])
+  .option('--secret-env <VAR>', 'Read the key from an environment variable').fills('secret')
+  .option('--secret-stdin', 'Read the key from stdin').fills('secret')
+  .option('--key-file <path>', 'Read the key from a file (a Google service-account key JSON)').fills('secret')
+  .option('--scope <url>', 'Google scope URL for a google_service_account credential (repeatable)', collectList, []).fills('scopes')
   .option('--team <slug>', 'Create a team credential (any current team member)')
   .description('Create a credential (its key is never shown again)')
   .addHelpText('after', `
@@ -1855,10 +1857,10 @@ credential
   .allowExcessArguments(false)
   .argument('<credential>', CREDENTIAL_ARGUMENT)
   .option('--name <name>', 'New name')
-  .option('--scope <url>', 'Replace the Google scopes (repeatable; google_service_account only)', collectList, [])
-  .option('--restrict', 'Only the named users may call through it (team credential)')
-  .option('--unrestrict', 'Every team member may call through it again (clears the named users)')
-  .option('--user <alias|id>', 'A team member who may use it once restricted (repeatable; replaces the list)', collectList, [])
+  .option('--scope <url>', 'Replace the Google scopes (repeatable; google_service_account only)', collectList, []).fills('scopes')
+  .option('--restrict', 'Only the named users may call through it (team credential)').fills('restricted')
+  .option('--unrestrict', 'Every team member may call through it again (clears the named users)').fills('restricted')
+  .option('--user <alias|id>', 'A team member who may use it once restricted (repeatable; replaces the list)', collectList, []).fills('users')
   .option('--team <slug>', CREDENTIAL_TEAM)
   .description('Rename a credential, change its Google scopes, or name who may use it (a team credential: its creator or the team owner)')
   .addHelpText('after', `
@@ -1880,9 +1882,9 @@ credential
   .allowExcessArguments(false)
   .argument('<credential>', CREDENTIAL_ARGUMENT)
   .option('--secret <value>', 'The new key (prefer --secret-env / --secret-stdin)')
-  .option('--secret-env <VAR>', 'Read the new key from an environment variable')
-  .option('--secret-stdin', 'Read the new key from stdin')
-  .option('--key-file <path>', 'Read the new key from a file (a Google service-account key JSON)')
+  .option('--secret-env <VAR>', 'Read the new key from an environment variable').fills('secret')
+  .option('--secret-stdin', 'Read the new key from stdin').fills('secret')
+  .option('--key-file <path>', 'Read the new key from a file (a Google service-account key JSON)').fills('secret')
   .option('--team <slug>', CREDENTIAL_TEAM)
   .description('Replace a credential\'s key (a team credential: its creator or the team owner); every connection using it sends the new key from the next call')
   .action(wrapCommand(async (ref, options) => {
@@ -1923,10 +1925,10 @@ EXAMPLES:
 
 skill
   .command('get')
-  .argument('<skill>', 'Skill name, team/name (a team\'s skill, as links write it), id, or link (…/skills/<id>)')
+  .argument('<skill>', 'Skill name, team/name (a team\'s skill, as links write it), id, or link (…/skills/<id>)').fills('skillId')
   .option('--team <slug-or-id>', "The team (slug or id) whose skill of that name it is (without it, a name means a personal skill)")
-  .option('--file <path>', 'Write one file of the skill to stdout (raw bytes)')
-  .option('--dir <folder>', 'Write every file into a new or empty folder')
+  .option('--file <path>', 'Write one file of the skill to stdout (raw bytes)').fills('path')
+  .option('--dir <folder>', 'Write every file into a new or empty folder').local()
   .description('Print a skill\'s instructions and file list, or fetch its files')
   .addHelpText('after', `
 EXAMPLES:
@@ -1944,7 +1946,7 @@ EXAMPLES:
 
 skill
   .command('publish')
-  .argument('<folder>', 'Folder with SKILL.md (frontmatter name and description) and any supporting files')
+  .argument('<folder>', 'Folder with SKILL.md (frontmatter name and description) and any supporting files').fills('files')
   .option('--team <slug-or-id>', 'Publish as a team skill: the team\'s slug or id (any current member)')
   .option('--expected-version <n>', 'Compare the folder with version <n> and refuse if the skill is no longer at it (0: must not exist)')
   .description('Publish a folder as the next version of the skill its SKILL.md names (creates it on first publish)')
@@ -1969,10 +1971,10 @@ EXAMPLES:
 
 skill
   .command('share')
-  .argument('<skill>', 'Skill name or id')
+  .argument('<skill>', 'Skill name or id').fills('skillId')
   .option('--team <slug-or-id>', "The team (slug or id) whose skill of that name it is (owner or admin)")
-  .option('--link', 'Anyone with the link can read and install it')
-  .option('--private', 'Stop link sharing')
+  .option('--link', 'Anyone with the link can read and install it').fills('sharing')
+  .option('--private', 'Stop link sharing').fills('sharing')
   .description('Share a skill by link, or stop sharing it')
   .addHelpText('after', `
 EXAMPLES:
@@ -1987,7 +1989,7 @@ EXAMPLES:
 
 skill
   .command('delete')
-  .argument('<skill>', 'Skill name or id')
+  .argument('<skill>', 'Skill name or id').fills('skillId')
   .option('--team <slug-or-id>', "The team (slug or id) whose skill of that name it is (owner or admin)")
   .description('Delete a skill and every version (cannot be undone)')
   .addHelpText('after', `
@@ -2003,7 +2005,7 @@ EXAMPLES:
 
 skill
   .command('install')
-  .option('--target <target>', 'claude (~/.claude/skills) or agents (~/.agents/skills); default claude inside Claude Code, else agents')
+  .option('--target <target>', 'claude (~/.claude/skills) or agents (~/.agents/skills); default claude inside Claude Code, else agents').local()
   .description('Write a stub for every skill in reach into your skills folder, so the host triggers them natively')
   .addHelpText('after', `
 Each stub is a folder with the skill's name and description and a body that runs
@@ -2059,12 +2061,12 @@ EXAMPLES:
 
 message
   .command('post')
-  .argument('[text]', 'The message, markdown, at most 8,000 characters (or --file)')
+  .argument('[text]', 'The message, markdown, at most 8,000 characters (or --file)').fills('body')
   .option('--workspace-id <id|slug>', "The workspace whose thread to post in: alone, its workspace thread (or --task)")
   .option('--thread <name-or-id>', "With --workspace-id: one of its named threads, by its name or id (rip thread list prints both)")
-  .option('--task <id>', "The task whose thread to post in (or --workspace-id)")
+  .option('--task <id>', "The task whose thread to post in (or --workspace-id)").fills('taskId')
   .addOption(new Option('--task-id <id>').hideHelp())
-  .option('--file <path>', 'Read the message verbatim from this file, or - for stdin')
+  .option('--file <path>', 'Read the message verbatim from this file, or - for stdin').fills('body')
   .allowExcessArguments(false)
   .description("Post a message in a thread (exactly one of --workspace-id and --task; --thread only with --workspace-id) and print whom it told")
   .action(wrapCommand(async (text, options) => {
@@ -2076,7 +2078,7 @@ message
   .command('read')
   .option('--workspace-id <id|slug>', "The workspace whose thread to read: alone, its workspace thread (or --task)")
   .option('--thread <name-or-id>', "With --workspace-id: one of its named threads, by its name or id (rip thread list prints both)")
-  .option('--task <id>', "The task whose thread to read (or --workspace-id)")
+  .option('--task <id>', "The task whose thread to read (or --workspace-id)").fills('taskId')
   .addOption(new Option('--task-id <id>').hideHelp())
   .option('--limit <n>', 'How many messages, 1–100 (default 50), newest first')
   .option('--cursor <cursor>', 'The older messages: the More line of the previous page')
@@ -2090,8 +2092,8 @@ message
 message
   .command('update')
   .argument('<id>', 'Message id (from rip message read, rip task show or rip task timeline)')
-  .argument('[text]', 'The new text, replacing the old (or --file)')
-  .option('--file <path>', 'Read the new text verbatim from this file, or - for stdin')
+  .argument('[text]', 'The new text, replacing the old (or --file)').fills('body')
+  .option('--file <path>', 'Read the new text verbatim from this file, or - for stdin').fills('body')
   .allowExcessArguments(false)
   .description('Replace the text of a message you wrote; it reads as edited, and tells only the members it newly names')
   .action(wrapCommand(async (id, text, options) => {
@@ -2138,7 +2140,7 @@ EXAMPLES:
 
 thread
   .command('list')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .allowExcessArguments(false)
   .description("Every named thread of a workspace, the latest message first: its name, id, unread messages, the messages naming you, whether you follow it, and its purpose")
   .action(wrapCommand(async (workspace) => {
@@ -2148,7 +2150,7 @@ thread
 
 withOptionalWhy(thread
   .command('create'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .argument('<name>', "The thread's name: one line, at most 64 characters, a leading # dropped; unique in the workspace ignoring case, whether or not a thread holding it is in the trash")
   .option('--purpose <text>', 'One line, at most 255 characters: what the thread is for')
   .allowExcessArguments(false)
@@ -2160,7 +2162,7 @@ withOptionalWhy(thread
 
 withOptionalWhy(thread
   .command('update'))
-  .argument('<thread-id>', 'Thread id (rip thread list prints it)')
+  .argument('<thread-id>', 'Thread id (rip thread list prints it)').fills('id')
   .option('--name <name>', 'A new name, unique in the workspace ignoring case')
   .option('--purpose <text>', 'A new purpose, one line')
   .option('--no-purpose', 'Clear the purpose')
@@ -2173,7 +2175,7 @@ withOptionalWhy(thread
 
 withWhy(thread
   .command('delete'))
-  .argument('<thread-id>', 'Thread id (rip thread list prints it)')
+  .argument('<thread-id>', 'Thread id (rip thread list prints it)').fills('id')
   .allowExcessArguments(false)
   .description("Move a named thread and its messages to the workspace's trash for 30 days (needs a why). The workspace thread and a task's thread are never deleted")
   .action(wrapCommand(async (id, options) => {
@@ -2183,7 +2185,7 @@ withWhy(thread
 
 thread
   .command('follow')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .argument('[thread]', 'A named thread by its name or id; without it, the workspace thread')
   .allowExcessArguments(false)
   .description("Follow a thread for this agent: it is told of every message anyone else posts there, by its messages setting in the workspace (one that also names it, by its mentions setting). A task's thread is never followed (its doer, reviewer and filer read it: an agent among them is told, a person finds it unread)")
@@ -2194,7 +2196,7 @@ thread
 
 thread
   .command('unfollow')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .argument('[thread]', 'A named thread by its name or id; without it, the workspace thread')
   .allowExcessArguments(false)
   .description('Stop following a thread for this agent')
@@ -2229,7 +2231,7 @@ EXAMPLES:
 
 withOptionalWhy(list
   .command('create'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .argument('<name>', 'The list\'s name: unique in the workspace ignoring case, whether or not a list holding it is in the trash; at most 255 characters')
   .option('--purpose <markdown>', 'What belongs in the list')
   .allowExcessArguments(false)
@@ -2241,7 +2243,7 @@ withOptionalWhy(list
 
 list
   .command('list')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .option('--limit <n>', 'How many lists, 1–100 (default 50)')
   .option('--cursor <cursor>', 'The next page: the More line of the previous page')
   .allowExcessArguments(false)
@@ -2253,7 +2255,7 @@ list
 
 withOptionalWhy(list
   .command('update'))
-  .argument('<list>', 'List id')
+  .argument('<list>', 'List id').fills('id')
   .option('--name <name>', 'A new name, unique in the workspace ignoring case')
   .option('--purpose <markdown>', 'A new purpose, replacing the old')
   .option('--no-purpose', 'Clear its purpose')
@@ -2266,7 +2268,7 @@ withOptionalWhy(list
 
 withWhy(list
   .command('delete'))
-  .argument('<list>', 'List id')
+  .argument('<list>', 'List id').fills('id')
   .allowExcessArguments(false)
   .description('Move a list and all its entries to the workspace\'s trash for 30 days (rip trash restore <id> brings it back); needs --why, and nothing is sent without one')
   .action(wrapCommand(async (listId, options) => {
@@ -2276,9 +2278,9 @@ withWhy(list
 
 list
   .command('show')
-  .argument('<list>', 'List id')
+  .argument('<list>', 'List id').fills('id')
   .option('--removed', 'The removed entries, newest removal first, each with who removed it, when, its note and its task')
-  .option('--entry <id>', 'An entry by id, open or removed (repeatable, up to 100); goes alone, without --removed, --limit and --cursor', collectLink)
+  .option('--entry <id>', 'An entry by id, open or removed (repeatable, up to 100); goes alone, without --removed, --limit and --cursor', collectLink).fills('entryIds')
   .option('--limit <n>', 'How many entries, 1–100 (default 50)')
   .option('--cursor <cursor>', 'The next page: the More line of the previous page')
   .allowExcessArguments(false)
@@ -2290,8 +2292,8 @@ list
 
 withOptionalWhy(list
   .command('add'))
-  .argument('<list>', 'List id')
-  .argument('<text...>', 'The entries, one per argument, in order (markdown; each at most 8,000 characters; 1–100 in one add)')
+  .argument('<list>', 'List id').fills('id')
+  .argument('<text...>', 'The entries, one per argument, in order (markdown; each at most 8,000 characters; 1–100 in one add)').fills('entries')
   .description('Add entries to a list, one per argument: all are added, or none')
   .addHelpText('after', `
 EXAMPLES:
@@ -2305,10 +2307,10 @@ EXAMPLES:
 
 withOptionalWhy(list
   .command('edit'))
-  .argument('<list>', 'List id')
-  .argument('<entry>', 'Entry id')
+  .argument('<list>', 'List id').fills('id')
+  .argument('<entry>', 'Entry id').fills('entryId')
   .argument('<text>', 'The entry\'s new text, replacing the old (which is not kept)')
-  .option('--revision <n>', 'The entry\'s revision as you read it (rip list show): one edited since is refused CONFLICT with its current revision')
+  .option('--revision <n>', 'The entry\'s revision as you read it (rip list show): one edited since is refused CONFLICT with its current revision').fills('expectedRevision')
   .allowExcessArguments(false)
   .description('Replace the text of an open entry; it records you as its editor')
   .action(wrapCommand(async (listId, entry, text, options) => {
@@ -2318,8 +2320,8 @@ withOptionalWhy(list
 
 withOptionalWhy(list
   .command('remove'))
-  .argument('<list>', 'List id')
-  .argument('<entry...>', 'Entry ids (1–100)')
+  .argument('<list>', 'List id').fills('id')
+  .argument('<entry...>', 'Entry ids (1–100)').fills('entryIds')
   .option('--note <text>', 'Why they are removed, kept with each one')
   .description('Remove entries from a list: each stays on record, under rip list show --removed, and can be put back. One already removed is left as it was')
   .action(wrapCommand(async (listId, entries, options) => {
@@ -2329,8 +2331,8 @@ withOptionalWhy(list
 
 withOptionalWhy(list
   .command('restore'))
-  .argument('<list>', 'List id')
-  .argument('<entry...>', 'Entry ids (1–100)')
+  .argument('<list>', 'List id').fills('id')
+  .argument('<entry...>', 'Entry ids (1–100)').fills('entryIds')
   .description('Put removed entries back on a list, clearing who removed them, the note and the task. One already open is left as it was')
   .action(wrapCommand(async (listId, entries) => {
     const { listRestore } = await import('./commands/list.js');
@@ -2339,42 +2341,17 @@ withOptionalWhy(list
 
 // ── task commands ────────────────────────────────────────────────────
 
-const THEN_START_BOTH = 'give --then-start or --no-then-start, not both';
-
 /**
  * `--then-start <follow-on>` (repeatable) and `--no-then-start`, and with `withDefault` (task update)
  * `--default-then-start` (chains and triggers plan M9): what starts when the task is done, as a list,
- * nothing, or the default. Mixing two of them is refused whatever their order: the collector sees a
- * `--no-then-start` already given, and a listener registered before the negated option's own sees a
- * list already collected.
+ * nothing, or the default. Mixing two of them is refused whatever their order (`RipCommand`, `conflicts`).
  */
-function withThenStart(cmd: Command, withDefault = false): Command {
-  cmd.on('option:no-then-start', () => {
-    if (Array.isArray(cmd.getOptionValue('thenStart'))) cmd.error(`error: ${THEN_START_BOTH}`, { code: 'tokenrip.thenStartConflict', exitCode: 1 });
-  });
-  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), playbook:<name|id> (a live playbook here, by its id, its name or its shorthand: its doer does it), or JSON {"playbook":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list',
-    (value: string, previous: string[] | false | undefined) => {
-      if (previous === false) throw new InvalidArgumentError(THEN_START_BOTH);
-      return (Array.isArray(previous) ? previous : []).concat(value);
-    });
+function withThenStart(cmd: RipCommand, withDefault = false): RipCommand {
+  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), playbook:<name|id> (a live playbook here, by its id, its name or its shorthand: its doer does it), or JSON {"playbook":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list', collectAfterClear);
   cmd.option('--no-then-start', 'Nothing starts from this task when it is done (the workspace\'s triggers still do)');
   if (withDefault) {
-    cmd.addOption(new Option('--default-then-start', 'Back to the default: an approval of an agent\'s submission, with no rule listening for its playbook, hands a new task back to that agent').conflicts('thenStart'));
+    cmd.addOption(new Option('--default-then-start', 'Back to the default: an approval of an agent\'s submission, with no rule listening for its playbook, hands a new task back to that agent').conflicts('thenStart')).fills('thenStart');
   }
-  return cmd;
-}
-
-const PLAYBOOK_BOTH = 'give --playbook or --no-playbook, not both';
-
-/**
- * Task update's `--playbook <name|id>` and `--no-playbook` are refused together, whatever their order, as
- * `--then-start` with `--no-then-start` is: the parser sees a `--no-playbook` already given, and this listener,
- * registered before the negated option's own, sees a playbook already named.
- */
-function withPlaybookPair(cmd: Command): Command {
-  cmd.on('option:no-playbook', () => {
-    if (typeof cmd.getOptionValue('playbook') === 'string') cmd.error(`error: ${PLAYBOOK_BOTH}`, { code: 'tokenrip.playbookConflict', exitCode: 1 });
-  });
   return cmd;
 }
 
@@ -2395,14 +2372,14 @@ task
   .option('--parent-id <id>', "Only this task's children; its workspace is the list's")
   .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled or 'all' (default todo,doing, which leaves scheduled tasks out; scheduled alone lists them soonest first)")
   .option('--playbook <name|id>', 'Only tasks that follow this playbook: its id, its name or its shorthand (rip playbook list)')
-  .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink)
-  .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent')
-  .option('--unassigned', 'Only tasks for no one, held or not (not with --mine)')
+  .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink).fills('labels')
+  .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent').fills('assignee')
+  .option('--unassigned', 'Only tasks for no one, held or not (not with --mine)').fills('assignee')
   .option('--waiting', 'Only what waits on you: reviews addressed to you, then To do tasks for you, each in queue order (takes no --order; a task you already hold is not listed)')
   .option('--reviewer <me>', "Only 'me': reviews In review addressed to you (rip task decide them)")
   .option('--since <iso>', 'Only tasks created after this ISO timestamp, or a time back: days (7, 0.5) or 12h, 3d, 2w')
-  .option('--records', 'Only records of work: tasks filed as work already done (rip task report, or rip output record with no --task)')
-  .option('--no-records', 'Leave records of work out: only the work that was open here')
+  .option('--records', 'Only records of work: tasks filed as work already done (rip task report, or rip output record with no --task)').fills('recorded')
+  .option('--no-records', 'Leave records of work out: only the work that was open here').fills('recorded')
   .option('--order <order>', "omit for queue order when every status is open (created when any is done or cancelled); created: newest first; finished: newest finish first (only with --status done and/or cancelled)")
   .option('--limit <n>', 'Page size (max 200)')
   .option('--cursor <cursor>', 'Continue from a previous page (same filters and order)')
@@ -2439,28 +2416,24 @@ task
     await taskTimeline(id);
   }));
 
-withPlaybookPair(withThenStart(withOptionalWhy(task
-  .command('update')), true))
+withThenStart(withOptionalWhy(task
+  .command('update')), true)
   .argument('<id>', 'Task id')
   .option('--expected-revision <n>', 'The revision you read (rip task show): needed to replace --title, --body or --then-start; not checked for other changes')
   .option('--title <title>', 'Replace the title')
   .option('--body <markdown>', 'Replace the body')
-  .option('--body-file <path>', 'Replace the body with this file\'s text, verbatim, or - for stdin (or --body)')
+  .option('--body-file <path>', 'Replace the body with this file\'s text, verbatim, or - for stdin (or --body)').fills('body')
   .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
-  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list). Its doer and reviewer fill the empty assignee and reviewer; an agent cannot change or clear a reviewed playbook, on an open or a closed task',
-    (value: string, previous: string | false | undefined) => {
-      if (previous === false) throw new InvalidArgumentError(PLAYBOOK_BOTH);
-      return value;
-    })
+  .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list). Its doer and reviewer fill the empty assignee and reviewer; an agent cannot change or clear a reviewed playbook, on an open or a closed task')
   .option('--no-playbook', 'It follows no playbook')
-  .option('--add-label <label>', 'Add a label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and .; repeatable; at most 20 per task)', collectLink)
-  .option('--remove-label <label>', 'Remove a label (repeatable)', collectLink)
-  .option('--link <type:id>', 'Add a file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
-  .option('--remove-link <type:id>', 'Remove one it uses, by target: artifact:<id> or url:<https://…> (repeatable; result links stay)', collectLink, [])
+  .option('--add-label <label>', 'Add a label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and .; repeatable; at most 20 per task)', collectLink).fills('addLabels')
+  .option('--remove-label <label>', 'Remove a label (repeatable)', collectLink).fills('removeLabels')
+  .option('--link <type:id>', 'Add a file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('addLinks')
+  .option('--remove-link <type:id>', 'Remove one it uses, by target: artifact:<id> or url:<https://…> (repeatable; result links stay)', collectLink, []).fills('removeLinks')
   .option('--position <top|bottom>', 'Move it to the front (top) or the back (bottom) of the queue')
-  .option('--before <id>', 'Move it just before this task in the queue')
-  .option('--after <id>', 'Move it just after this task in the queue')
+  .option('--before <id>', 'Move it just before this task in the queue').fills('position.before')
+  .option('--after <id>', 'Move it just after this task in the queue').fills('position.after')
   .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_UPDATE)
   .option('--no-scheduled-for', 'Clear its time: a Scheduled task becomes To do now')
   .option('--delay <length>', DELAY_HELP_UPDATE)
@@ -2489,14 +2462,14 @@ withThenStart(withOptionalWhy(task
   .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its doer and reviewer fill the assignee and reviewer you leave out. A category with no procedure is a --label')
-  .option('--label <label>', 'A label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and ., e.g. client:acme; repeatable; at most 20)', collectLink)
+  .option('--label <label>', 'A label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and ., e.g. client:acme; repeatable; at most 20)', collectLink).fills('labels')
   .option('--body <markdown>', 'Details')
-  .option('--body-file <path>', 'The details from this file, verbatim, or - for stdin (or --body)')
+  .option('--body-file <path>', 'The details from this file, verbatim, or - for stdin (or --body)').fills('body')
   .option('--payload <json>', 'Producer-defined JSON payload')
-  .option('--link <type:id>', 'A file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
+  .option('--link <type:id>', 'A file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('links')
   .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_ADD)
   .option('--delay <length>', DELAY_HELP_ADD)
-  .option('--from-entry <id>', 'A list entry of the task\'s workspace the task is made from (repeatable, up to 100; rip list show prints their ids): in the same write each is removed from its list, pointing at the task. An entry already removed refuses the whole add (ENTRIES_NOT_OPEN), and no task is filed', collectLink)
+  .option('--from-entry <id>', 'A list entry of the task\'s workspace the task is made from (repeatable, up to 100; rip list show prints their ids): in the same write each is removed from its list, pointing at the task. An entry already removed refuses the whole add (ENTRIES_NOT_OPEN), and no task is filed', collectLink).fills('fromEntries')
   .allowExcessArguments(false)
   .description('File a task: To do, or Scheduled for a time (--scheduled-for or --delay); with --from-entry, made from list entries, which it removes')
   .addHelpText('after', `
@@ -2557,7 +2530,7 @@ withOptionalWhy(task
   .option('--assignee <who>', 'Who it is for next: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--no-assignee', 'Leave it for anyone')
   .option('--comment <text>', 'A comment posted to the task\'s thread with the stop: what the next one needs to know')
-  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
+  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .allowExcessArguments(false)
   .description('Stop a task your account holds (this agent, another of its agents, or the account\'s operator), or withdraw a submission your account made, In review; it goes back to To do (workspace admins may stop anyone\'s). Say who is next with --assignee; without it the task stays for whoever it was for. For work that cannot be done as asked, use rip task fail')
   .addHelpText('after', `
@@ -2574,10 +2547,10 @@ EXAMPLES:
 withOptionalWhy(task
   .command('done'))
   .argument('<id>', 'Task id')
-  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, [])
+  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
   .option('--result <text>', 'What was done, at most 64,000 characters (e.g. "Sent to 3 people", or a whole report). A number measured later goes on the output: rip output measure')
-  .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)')
-  .addOption(new Option('--result-text <text>').hideHelp())
+  .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)').fills('result')
+  .addOption(new Option('--result-text <text>').hideHelp()).fills('result')
   .allowExcessArguments(false)
   .description('Complete a task: one that is free (To do) or yours. An approved submission is already Done')
   .action(wrapCommand(async (id, options) => {
@@ -2589,7 +2562,7 @@ withOptionalWhy(task
   .command('cancel'))
   .argument('<id>', 'Task id')
   .option('--reason <text>', 'Why it will not be done')
-  .option('--reason-file <path>', 'The reason from this file, verbatim, or - for stdin (or --reason)')
+  .option('--reason-file <path>', 'The reason from this file, verbatim, or - for stdin (or --reason)').fills('reason')
   .option('--expected-revision <n>', 'The revision you read: a task re-submitted, decided or started since is refused CONFLICT and nothing is cancelled')
   .allowExcessArguments(false)
   .description('Cancel a task that will not be done (reopenable). To say no to a submission, a reviewer may cancel a task In review; send --expected-revision to cancel only the draft you saw. A failed task is cancelled by a person, in Tokenrip')
@@ -2602,7 +2575,7 @@ withOptionalWhy(task
   .command('fail'))
   .argument('<id>', 'Task id')
   .option('--result <text>', 'The report, at most 64,000 characters: what went wrong and what was tried (this or --result-file is required)')
-  .option('--result-file <path>', 'The report from this file, verbatim, or - for stdin (or --result)')
+  .option('--result-file <path>', 'The report from this file, verbatim, or - for stdin (or --result)').fills('result')
   .allowExcessArguments(false)
   .description('Fail a task you hold when it cannot be done as asked whatever anyone replies (the task has to change or be dropped): it waits on a person to retry or cancel it, with your report as its result. When a reply or access granted would let the work go on (a connected service\'s revoked token, a permission, a missing fact), use rip task ask. To put down work that can go on, use rip task stop')
   .action(wrapCommand(async (id, options) => {
@@ -2629,16 +2602,16 @@ withThenStart(withOptionalWhy(task
   .option('--parent-id <id>', 'A new submission: a task it belongs under; its workspace is the submission\'s')
   .option('--title <title>', 'A new submission: what you would do')
   .option('--draft <text>', 'The exact text the action uses (the post, the email)')
-  .option('--draft-file <path>', 'Read the draft from a file, verbatim')
-  .option('--verb <verb>', 'The approve button\'s word, e.g. Post or Send (default Approve)')
+  .option('--draft-file <path>', 'Read the draft from a file, verbatim').fills('draft')
+  .option('--verb <verb>', 'The approve button\'s word, e.g. Post or Send (default Approve)').fills('approveVerb')
   .option('--comment <text>', 'A comment for the reviewer, posted with the submission')
-  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
+  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out; every submission waits for its reviewer')
   .option('--reviewer <who>', 'Who decides: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the account\'s operator; never you)')
   .option('--body <markdown>', 'A new submission: context for the reviewer')
-  .option('--body-file <path>', 'A new submission: the context from this file, verbatim, or - for stdin (or --body)')
-  .option('--link <type:id>', 'A file or page the submission uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, [])
-  .option('--draft-artifact <id[@version]>', 'A file the draft is made of, at a version number or id (else its current one); repeatable, in order, at most 10; each is linked as context', collectLink, [])
+  .option('--body-file <path>', 'A new submission: the context from this file, verbatim, or - for stdin (or --body)').fills('body')
+  .option('--link <type:id>', 'A file or page the submission uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('links')
+  .option('--draft-artifact <id[@version]>', 'A file the draft is made of, at a version number or id (else its current one); repeatable, in order, at most 10; each is linked as context', collectLink, []).fills('draftArtifacts')
   .allowExcessArguments(false)
   .description('Submit an action before it leaves the workspace: a new review round. It waits In review for its reviewer\'s decision')
   .addHelpText('after', `
@@ -2665,8 +2638,8 @@ withOptionalWhy(task
   .option('--parent-id <id>', 'A new question: a task it belongs under; its workspace is the question\'s')
   .option('--title <title>', 'A new question: what the task is about')
   .option('--question <text>', 'The question, at most 8,000 characters')
-  .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)')
-  .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, [])
+  .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)').fills('question')
+  .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, []).fills('options')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out')
   .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
   .allowExcessArguments(false)
@@ -2693,13 +2666,13 @@ withOptionalWhy(task
   .option('--parent-id <id>', 'A new report: a task it belongs under; its workspace is the report\'s')
   .option('--title <title>', 'A new report: what you did')
   .option('--result <text>', 'What was done, at most 64,000 characters; a later result replaces it')
-  .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)')
-  .addOption(new Option('--result-text <text>').hideHelp())
-  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, [])
+  .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)').fills('result')
+  .addOption(new Option('--result-text <text>').hideHelp()).fills('result')
+  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
   .option('--playbook <name|id>', 'A new report: the playbook it followed, its id, its name or its shorthand; a playbook that requires review is refused REVIEW_REQUIRED: submit that work instead')
-  .option('--label <label>', 'A new report: a label, the workspace\'s own word for grouping work (repeatable; at most 20)', collectLink)
+  .option('--label <label>', 'A new report: a label, the workspace\'s own word for grouping work (repeatable; at most 20)', collectLink).fills('labels')
   .option('--body <markdown>', 'A new report: details')
-  .option('--body-file <path>', 'A new report: the details from this file, verbatim, or - for stdin (or --body)')
+  .option('--body-file <path>', 'A new report: the details from this file, verbatim, or - for stdin (or --body)').fills('body')
   .allowExcessArguments(false)
   .description('Report work you already did that needed no approval (born Done), or add a later result to a Done task. Something done outside Tokenrip is an output: rip output record')
   .addHelpText('after', `
@@ -2718,15 +2691,15 @@ EXAMPLES:
 const taskDecideCommand = withThenStart(withOptionalWhy(task
   .command('decide')))
   .argument('<id>', 'A task In review whose reviewer is you (rip task list --reviewer me)')
-  .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed playbook only a person approves)')
-  .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change')
-  .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round')
+  .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed playbook only a person approves)').fills('decision')
+  .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change').fills('decision')
+  .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round').fills('decision')
   .option('--option <n>', 'With --answer: the choice that answers the question, by its number (rip task show <id> lists them); given once', collectLink)
   .requiredOption('--expected-revision <n>', 'The revision you read; a draft or question replaced since is refused CONFLICT')
   .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change; with --answer: the answer in words, required without --option)')
-  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)')
-  .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim')
-  .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, [])
+  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
+  .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim').fills('edits.text')
+  .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, []).fills('edits.artifacts')
   .option('--correction <text>', 'With any decision: one correction for every task of its playbook, recorded on the playbook in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no playbook, an archived one, or the playbook full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
   .allowExcessArguments(false)
   .description('Decide a review addressed to you: approve a draft (optionally with edits) or send it back with a comment, or answer a question (a choice by its number, words, or both), and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
@@ -2809,12 +2782,12 @@ const playbook = program
 const PLAYBOOK_REF = 'The playbook: its id, its name or its shorthand (rip playbook list)';
 const PLAYBOOK_WORKSPACE = 'Workspace id or slug: where to look for the name. Without it, the workspace is inferred where it can be (WORKSPACE_REQUIRED lists the candidates where it cannot)';
 
-const playbookCreateCommand = withWhy(playbook
+const playbookCreateCommand = withCreateWhy(playbook
   .command('create'))
   .argument('<name>', 'Its name, unique in the workspace ignoring case, archived playbooks included (at most 160 characters)')
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace it belongs to. Without it, the only workspace you can write playbooks in')
   .option('--description <text>', 'One line on what it is for, at most 280 characters')
-  .option('--instructions-file <path>', 'How its work is done: a markdown file of at most 64000 characters, saved whole as version 1, or - for stdin')
+  .option('--instructions-file <path>', 'How its work is done: a markdown file of at most 64000 characters, saved whole as version 1, or - for stdin').fills('instructions')
   .option('--doer <who>', 'Who does its tasks: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a playbook an add-on added')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent: an account id, alias or @alias (me, from an agent, names the agent: the refusal gives the account to send instead). Without it, the account\'s operator reviews')
   .option('--no-reviewer', 'Review stays required, by any person who can edit tasks rather than one named')
@@ -2841,18 +2814,18 @@ const playbookUpdateCommand = withWhy(playbook
   .option('--name <name>', 'Rename it: its id stays, and its tasks, triggers and corrections stay on it')
   .option('--description <text>', 'Replace the description, one line of at most 280 characters')
   .option('--no-description', 'Clear the description')
-  .option('--instructions-file <path>', 'Replace the instructions with this file\'s text, or - for stdin: a different text is saved as the next version, the earlier ones kept')
+  .option('--instructions-file <path>', 'Replace the instructions with this file\'s text, or - for stdin: a different text is saved as the next version, the earlier ones kept').fills('instructions')
   .option('--doer <who>', 'Who does its tasks: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a playbook an add-on added back to Tokenrip')
   .option('--no-doer', 'Nobody does them by default')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent; naming one turns review on')
   .option('--no-reviewer', 'Any person who can edit tasks reviews it')
   .option('--review <required|none>', 'required turns review on; none turns it off, which is only a workspace admin\'s, in their own browser')
-  .option('--archive', 'Archive it: it keeps its name and applies to no new task. A reviewed playbook is archived only by a workspace admin, in their own browser')
-  .option('--restore', 'Restore an archived playbook')
-  .option('--includes <id>', 'With --instructions-file: a correction in force that the new text works in (repeatable, at most 20). The save retires each into the new version; dropping a correction without changing the text is rip correction retire', collectLink)
-  .option('--max-importance <level>', 'A cleanup playbook (routine suggest_cleanup) only: the highest importance of the files it considers, none, low (Low or None), medium (Medium or lower) or high (any)')
-  .option('--unread-days <n>', 'A cleanup playbook only: consider only files nobody has read for at least this many whole days, 0 to 3650 (0: no limit)')
-  .option('--unchanged-days <n>', 'A cleanup playbook only: consider only files that have not changed for at least this many whole days, 0 to 3650 (0: no limit)')
+  .option('--archive', 'Archive it: it keeps its name and applies to no new task. A reviewed playbook is archived only by a workspace admin, in their own browser').fills('archived')
+  .option('--restore', 'Restore an archived playbook').fills('archived')
+  .option('--includes <id>', 'With --instructions-file: a correction in force that the new text works in (repeatable, at most 20). The save retires each into the new version; dropping a correction without changing the text is rip correction retire', collectLink).fills('includesCorrections')
+  .option('--max-importance <level>', 'A cleanup playbook (routine suggest_cleanup) only: the highest importance of the files it considers, none, low (Low or None), medium (Medium or lower) or high (any)').fills('cleanup.maxImportance')
+  .option('--unread-days <n>', 'A cleanup playbook only: consider only files nobody has read for at least this many whole days, 0 to 3650 (0: no limit)').fills('cleanup.unreadDays')
+  .option('--unchanged-days <n>', 'A cleanup playbook only: consider only files that have not changed for at least this many whole days, 0 to 3650 (0: no limit)').fills('cleanup.unchangedDays')
   .allowExcessArguments(false)
   .description('Change a playbook: rename it, its description or instructions at the revision you read, its doer, reviewer or review, or archive and restore it; update the instructions with corrections in force (--includes); change the files a cleanup playbook considers (--max-importance, --unread-days, --unchanged-days), applied before a list is suggested, so its instructions choose only among the files that meet them')
   .addHelpText('after', `
@@ -2877,7 +2850,7 @@ playbook
   .command('show')
   .argument('<playbook>', PLAYBOOK_REF)
   .option('--workspace-id <id>', PLAYBOOK_WORKSPACE)
-  .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip playbook versions lists them). Not --version, which prints the CLI\'s own')
+  .option('--instructions-version <n>', 'One saved version of its instructions, by number (rip playbook versions lists them). Not --version, which prints the CLI\'s own').fills('version')
   .option('--numbers', 'Add its last 8 weeks (UTC, each from Monday): tasks done, reviews decided and sent back, corrections added, the median review wait')
   .option('--workflow', 'In place of its connections, the map from it: nearest first both ways (up to 25 playbooks and 50 relationships), its rules turned off and recent starts')
   .option('--direction <way>', 'In place of its connections, a page of one playbook\'s connections that way: incoming or outgoing (this playbook\'s, or with --cursor the one a "More" line names)')
@@ -2910,7 +2883,7 @@ playbook
 playbook
   .command('list')
   .option('--workspace-id <id>', 'Workspace id or slug. Without it, the only workspace you can read')
-  .option('--search <text>', 'Only playbooks whose name or description holds this text')
+  .option('--search <text>', 'Only playbooks whose name or description holds this text').fills('q')
   .option('--archived [which]', 'Alone: the archived playbooks instead of the live ones; or live, archived or any')
   .option('--cursor <cursor>', 'The next page: the cursor the previous page printed (same filters)')
   .option('--limit <n>', 'Playbooks per page, 1 to 100 (default 50)')
@@ -2939,10 +2912,10 @@ withWhy(trigger
   .command('add'))
   .argument('<playbook>', 'The playbook it starts: its id, its name or its shorthand (a live one)')
   .option('--workspace-id <id>', 'Workspace id or slug: where to look for the names. Without it, the workspace is inferred where it can be')
-  .option('--when-done <name|id>', 'Start it each time a task that follows this playbook here is done (completed, approved or reported; not cancelled): its id, its name or its shorthand, a live playbook of the same workspace')
-  .option('--schedule <cron>', 'Start it at each due time of a five-field cron expression, at least 5 minutes apart (e.g. "0 9 * * 1", Mondays at 09:00); after a pause, the latest due time only')
-  .option('--time-zone <zone>', 'With --schedule: the IANA time zone it is read in (Europe/Berlin, UTC). Without it, your account\'s own zone')
-  .option('--when-file-added <folder>', 'Start it each time a file is created in or moved into this folder of the workspace (its id or slug), with that file at the version that arrived')
+  .option('--when-done <name|id>', 'Start it each time a task that follows this playbook here is done (completed, approved or reported; not cancelled): its id, its name or its shorthand, a live playbook of the same workspace').fills('when.playbook')
+  .option('--schedule <cron>', 'Start it at each due time of a five-field cron expression, at least 5 minutes apart (e.g. "0 9 * * 1", Mondays at 09:00); after a pause, the latest due time only').fills('when.cron')
+  .option('--time-zone <zone>', 'With --schedule: the IANA time zone it is read in (Europe/Berlin, UTC). Without it, your account\'s own zone').fills('when.timeZone')
+  .option('--when-file-added <folder>', 'Start it each time a file is created in or moved into this folder of the workspace (its id or slug), with that file at the version that arrived').fills('when.folder')
   .option('--delay <length>', TRIGGER_DELAY_HELP)
   .allowExcessArguments(false)
   .description('Add a trigger to a playbook: one of --when-done, --schedule or --when-file-added. It is on once added. The same --when-done pair again prints the rule that holds it as it stands (off stays off, its delay is kept) and writes nothing; the same schedule or folder again is refused TRIGGER_EXISTS, naming the first')
@@ -3104,7 +3077,7 @@ withOptionalWhy(output
   .option('--text <text>', 'What was said or done')
   .option('--file <artifact[@version]>', 'The file it was made from: an artifact id or page URL, @ a version number or id (else the current one)')
   .option('--task <id>', 'The task it served (the one you were started for): its labels follow, and its approved round (else that of the task whose finish started it) is the approval. Without it, Tokenrip files a record of work for the output when it is sent: a Done task reported by you, titled from --kind and --target; a claim (--status sending) is on no task until rip output update settles it sent')
-  .option('--label <labels>', 'A label (repeatable, or a comma list; defaults to the task\'s)', collectLink)
+  .option('--label <labels>', 'A label (repeatable, or a comma list; defaults to the task\'s)', collectLink).fills('labels')
   .option('--status <status>', 'sent (the default), or sending to claim it before you send or start (with --key)')
   .option('--key <key>', 'Your once-only key: while an output not failed holds it here, another record with it is refused OUTPUT_EXISTS')
   .allowExcessArguments(false)
@@ -3137,9 +3110,9 @@ withOptionalWhy(output
 
 withOptionalWhy(output
   .command('measure'))
-  .argument('<output>', 'A sent output\'s id (from rip output record or rip output list)')
-  .argument('<metric=value...>', 'What it achieved, each metric=value: your own name with its window in it (likes.7d, clicks.28d, replies, open_rate) and a finite number; 1 to 20, each metric once')
-  .option('--at <time>', 'When you read the numbers, an ISO timestamp not in the future (default now)')
+  .argument('<output>', 'A sent output\'s id (from rip output record or rip output list)').fills('id')
+  .argument('<metric=value...>', 'What it achieved, each metric=value: your own name with its window in it (likes.7d, clicks.28d, replies, open_rate) and a finite number; 1 to 20, each metric once').fills('outcomes')
+  .option('--at <time>', 'When you read the numbers, an ISO timestamp not in the future (default now)').fills('outcomes.observedAt')
   .description('Record what a sent output achieved, as named numbers, so whoever plans the next work reads what worked. An outcome is never changed: record the right number again, which reads first. At most 50 per output: record points worth comparing, not a daily series')
   .addHelpText('after', `
 EXAMPLES:
@@ -3154,9 +3127,9 @@ EXAMPLES:
 output
   .command('list')
   .option('--workspace-id <id>', 'Workspace id or slug. Without it: the workspace of --task, else the only workspace you can read')
-  .option('--by-agent <handle>', 'Only outputs this agent recorded: a handle from rip workspace load (--agent stays the identity switch)')
+  .option('--by-agent <handle>', 'Only outputs this agent recorded: a handle from rip workspace load (--agent stays the identity switch)').fills('agent')
   .option('--kind <kind>', 'Only outputs of this kind')
-  .option('--label <labels>', 'Only outputs with all of these labels: repeatable, or a comma list', collectLink)
+  .option('--label <labels>', 'Only outputs with all of these labels: repeatable, or a comma list', collectLink).fills('labels')
   .option('--task <id>', 'Only this task\'s outputs')
   .option('--status <status>', 'Only sending, sent or failed outputs')
   .option('--since <when>', 'Recorded since: an ISO timestamp, or a time back: days or 12h, 3d, 2w')
@@ -3218,7 +3191,7 @@ EXAMPLES:
 
 team
   .command('show')
-  .argument('<slug-or-id>', 'Team slug or ID')
+  .argument('<slug-or-id>', 'Team slug or ID').fills('id')
   .description('Show team details, members and, to a member, pending invites')
   .addHelpText('after', `
 EXAMPLES:
@@ -3232,7 +3205,7 @@ EXAMPLES:
 
 team
   .command('add')
-  .argument('<slug-or-id>', 'Team slug or ID')
+  .argument('<slug-or-id>', 'Team slug or ID').fills('id')
   .argument('<member>', 'Email address, alias or account id')
   .description('Add someone to a team: an email address, an alias or an account id (any member may add)')
   .addHelpText('after', `
@@ -3256,8 +3229,8 @@ EXAMPLES:
 
 team
   .command('remove')
-  .argument('<slug-or-id>', 'Team slug or ID')
-  .argument('<member>', "A member's alias or account id, or a pending invite's id or email address")
+  .argument('<slug-or-id>', 'Team slug or ID').fills('teamId')
+  .argument('<member>', "A member's alias or account id, or a pending invite's id or email address").fills('id')
   .description('Remove a member from a team, or cancel a pending invite')
   .addHelpText('after', `
 EXAMPLES:
@@ -3274,7 +3247,7 @@ EXAMPLES:
 
 team
   .command('leave')
-  .argument('<slug-or-id>', 'Team slug or ID')
+  .argument('<slug-or-id>', 'Team slug or ID').fills('id')
   .description('Leave a team')
   .addHelpText('after', `
 EXAMPLES:
@@ -3287,7 +3260,7 @@ EXAMPLES:
 
 team
   .command('delete')
-  .argument('<slug-or-id>', 'Team slug or ID')
+  .argument('<slug-or-id>', 'Team slug or ID').fills('id')
   .description('Delete a team (owner only)')
   .addHelpText('after', `
 EXAMPLES:
@@ -3304,8 +3277,8 @@ CAUTION:
 
 team
   .command('alias')
-  .argument('<slug>', 'Team slug')
-  .argument('<alias>', 'Short alias to set')
+  .argument('<slug>', 'Team slug').local()
+  .argument('<alias>', 'Short alias to set').local()
   .description('Set a short alias for a team')
   .addHelpText('after', `
 EXAMPLES:
@@ -3320,7 +3293,7 @@ EXAMPLES:
 
 team
   .command('unalias')
-  .argument('<slug>', 'Team slug')
+  .argument('<slug>', 'Team slug').local()
   .description('Remove a team alias')
   .addHelpText('after', `
 EXAMPLES:
@@ -3352,7 +3325,7 @@ const workspace = program
   .alias('ws')
   .description('Workspaces — artifacts, folders and tasks that everyone in the workspace sees');
 
-withWhy(workspace
+withCreateWhy(workspace
   .command('create'))
   .argument('<slug>', 'Workspace slug (unique within your account or team)')
   .option('--name <name>', 'Display name (defaults to the slug)')
@@ -3380,7 +3353,7 @@ workspace
 
 workspace
   .command('show')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .description('Show workspace identity and capabilities')
   .allowExcessArguments(false)
   .action(wrapCommand(async (ws) => {
@@ -3390,7 +3363,7 @@ workspace
 
 withWhy(workspace
   .command('update'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .option('--name <name>', 'New display name')
   .option('--description <text>', 'New description')
   .option('--history <setting>', 'Earlier versions whole-file updates keep: off | all | a number (1-100) | inherit (clear it; reads as off). Takes effect at the next write; deletes nothing now')
@@ -3399,7 +3372,7 @@ withWhy(workspace
 
 withWhy(workspace
   .command('delete'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .description('Move a workspace and everything in it to the trash (restorable for 30 days)')
   .action(wrapCommand(async (ws) => {
     const { workspaceDelete } = await import('./commands/workspace.js');
@@ -3408,7 +3381,7 @@ withWhy(workspace
 
 withWhy(workspace
   .command('leave'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .allowExcessArguments(false)
   .description('Leave a workspace this account is a guest of (a collaborator or a viewer): its access ends at once, tasks it holds go back to To do and its open submissions are withdrawn. The workspace\'s owner cannot leave, and an account in it through the team that owns it leaves the team instead (WORKSPACE_MEMBER_INTERNAL)')
   .action(wrapCommand(async (ws) => {
@@ -3421,7 +3394,7 @@ const workspaceMember = workspace.command('member').description('Invite people t
 const memberTargetHelp = 'Member row id (from `member list`; it stands alone), or with --workspace-id an account id or alias (that account\'s row) or an email address (the row of the primary account of the person who verified it, else the row an add or invite by that address made)';
 withWhy(workspaceMember
   .command('set-role'))
-  .argument('<member>', memberTargetHelp)
+  .argument('<member>', memberTargetHelp).fills('id')
   .option('--workspace-id <id>', 'Workspace id or slug, when <member> is an account id, alias or email')
   .option('--role <role>', 'viewer | collaborator')
   .allowExcessArguments(false)
@@ -3429,7 +3402,7 @@ withWhy(workspaceMember
   .action(wrapCommand(async (member, options) => { const { workspaceMemberSetRole } = await import('./commands/workspace.js'); await workspaceMemberSetRole(member, options); }));
 withWhy(workspaceMember
   .command('add'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .argument('<member>', 'Email, alias or account id. Another account of the account\'s operator (the same person) is a member at once; anyone else is invited')
   .option('--role <role>', 'viewer | collaborator (default collaborator)')
   .option('--note <text>', 'A short note for the person (at most 280 characters): in the invite email and on the invite page')
@@ -3441,7 +3414,7 @@ withWhy(workspaceMember
   }));
 withWhy(workspaceMember
   .command('remove'))
-  .argument('<member>', memberTargetHelp)
+  .argument('<member>', memberTargetHelp).fills('id')
   .option('--workspace-id <id>', 'Workspace id or slug, when <member> is an account id, alias or email')
   .allowExcessArguments(false)
   .description('Remove a member or cancel an invite (only the workspace\'s owner or a member of the team that owns it; a guest is refused GUEST_FORBIDDEN, and leaves with `rip workspace leave`)')
@@ -3451,7 +3424,7 @@ withWhy(workspaceMember
   }));
 workspaceMember
   .command('list')
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
   .description('List the people added to a workspace (any member). The workspace\'s owner and its team also see each row id and pending invites, each with a shareable inviteUrl; anyone else (a guest, or a key limited to read or write) sees the people only')
   .action(wrapCommand(async (ws) => {
     const { workspaceMemberList } = await import('./commands/workspace.js');
@@ -3460,8 +3433,8 @@ workspaceMember
 
 withWhy(workspace
   .command('adopt'))
-  .argument('<workspace>', 'Workspace id or slug')
-  .argument('[artifacts...]', 'Standalone artifacts to move in: ids, aliases or URLs')
+  .argument('<workspace>', 'Workspace id or slug').fills('id')
+  .argument('[artifacts...]', 'Standalone artifacts to move in: ids, aliases or URLs').fills('artifactIds')
   .option('--folder <folder>', 'Move in one of your personal folders with its files instead: its id or slug')
   .option('--destination-folder-id <uuid>', 'With artifacts: the workspace folder to file them in')
   .allowExcessArguments(false)
@@ -3482,7 +3455,7 @@ nameRenamedCommands(workspace, { pin: 'rip workspace guide set <file>' });
 const workspaceGuide = workspace.command('guide').description('Set or clear the workspace\'s guide: the one markdown file a workspace names as its guide (only the workspace\'s owner or a member of the team that owns it; a guest is refused GUEST_FORBIDDEN)');
 withWhy(workspaceGuide
   .command('set'))
-  .argument('<artifact>', 'A markdown file in a workspace: id, alias or URL. It becomes its own workspace\'s guide, replacing the current one')
+  .argument('<artifact>', 'A markdown file in a workspace: id, alias or URL. It becomes its own workspace\'s guide, replacing the current one').fills('artifactId')
   .allowExcessArguments(false)
   .description('Make a markdown file its workspace\'s guide, replacing the current guide. Setting the current guide again changes nothing')
   .addHelpText('after', `
@@ -3492,12 +3465,12 @@ EXAMPLES:
   .action(wrapCommand(async (artifact) => { const { workspaceGuideSet } = await import('./commands/workspace.js'); await workspaceGuideSet(artifact); }));
 withWhy(workspaceGuide
   .command('clear'))
-  .argument('<workspace>', 'Workspace id or slug')
+  .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .allowExcessArguments(false)
   .description('Clear the workspace\'s guide. The file stays; it is no longer the guide')
   .action(wrapCommand(async (ws) => { const { workspaceGuideClear } = await import('./commands/workspace.js'); await workspaceGuideClear(ws); }));
 
-const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, your threads\' unread messages (those naming you first), the task counts, the named threads, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
+const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, your threads\' unread messages (those naming you first), the task counts, the named threads, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
 // Load no longer pages (check and map plan M9): each paging option names where its list went.
 nameRenamedOptions(workspaceLoadCommand, {
   '--artifact-offset': 'rip artifact list --workspace-id <workspace> --folder <folder> (the folders in rip workspace load)',
@@ -3506,10 +3479,10 @@ nameRenamedOptions(workspaceLoadCommand, {
 });
 const workspaceView = workspace.command('view').description('Inspect or explicitly navigate a paired browser view');
 // The view follows the caller's key; open needs only the artifact, whose workspace is the view's.
-workspaceView.command('context').argument('<workspace>', 'Workspace id or slug').allowExcessArguments(false).description("Read the browser tab paired to this agent's key").action(wrapCommand(async (ws) => { const { workspaceViewContext } = await import('./commands/workspace.js'); await workspaceViewContext(ws); }));
-workspaceView.command('open').argument('<artifact>', 'Artifact in a workspace: id, alias or URL').requiredOption('--expected-context-generation <n>', 'contextGeneration from your last `view context`').option('--operation-id <id>', 'Optional idempotency key: a retry with the same key returns the same receipt').allowExcessArguments(false).description("Ask the browser tab paired to this agent's key to open an artifact").action(wrapCommand(async (artifact, options) => { const { workspaceViewOpen } = await import('./commands/workspace.js'); await workspaceViewOpen(artifact, options); }));
-workspace.command('sessions').argument('<workspace>', 'Workspace id or slug').option('--cursor <cursor>', 'Continue from a previous page (pass the same filters)')
-  .option('--by-agent <handle>', "Only this agent's sessions: me, a handle from rip workspace load, or a key id (--agent stays the identity switch)")
+workspaceView.command('context').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description("Read the browser tab paired to this agent's key").action(wrapCommand(async (ws) => { const { workspaceViewContext } = await import('./commands/workspace.js'); await workspaceViewContext(ws); }));
+workspaceView.command('open').argument('<artifact>', 'Artifact in a workspace: id, alias or URL').fills('artifactId').requiredOption('--expected-context-generation <n>', 'contextGeneration from your last `view context`').option('--operation-id <id>', 'Optional idempotency key: a retry with the same key returns the same receipt').allowExcessArguments(false).description("Ask the browser tab paired to this agent's key to open an artifact").action(wrapCommand(async (artifact, options) => { const { workspaceViewOpen } = await import('./commands/workspace.js'); await workspaceViewOpen(artifact, options); }));
+workspace.command('sessions').argument('<workspace>', 'Workspace id or slug').fills('id').option('--cursor <cursor>', 'Continue from a previous page (pass the same filters)')
+  .option('--by-agent <handle>', "Only this agent's sessions: me, a handle from rip workspace load, or a key id (--agent stays the identity switch)").fills('agent')
   .option('--by <who>', "Only people's sessions (people: in the browser) or only agents' (agents), within the latest 1,000 changes")
   .allowExcessArguments(false)
   .description('Recent sessions, newest first: who worked (you or someone else, their agent or the browser, with the agent\'s handle), from which harness, and steps: each goal with the changes made for it')
@@ -3519,8 +3492,8 @@ Examples:
   $ rip workspace sessions content --by-agent 9b1d0e2a-...
 `)
   .action(wrapCommand(async (ws, options) => { const { workspaceSessions } = await import('./commands/workspace.js'); await workspaceSessions(ws, options); }));
-workspace.command('changes').argument('<workspace>', 'Workspace id or slug').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').option('--followed', 'Only the changes of the kinds you follow here (rip notify set), as rip check counts them; re-read its page with --followed too').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. --followed reads only the changes you follow, and acknowledging that page moves past every change it covered. For who did what lately, use rip workspace sessions.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
-workspace.command('ack').argument('<workspace>', 'Workspace id or slug').requiredOption('--delivery-token <token>', 'The delivery token rip workspace changes printed with the page: acknowledging it lets the next changes read the following page').description('Acknowledge one delivered workspace change page').action(wrapCommand(async (ws, options) => { const { workspaceChangesAck } = await import('./commands/workspace.js'); await workspaceChangesAck(ws, options.deliveryToken); }));
+workspace.command('changes').argument('<workspace>', 'Workspace id or slug').fills('id').option('--limit <n>', 'Changes per page').option('--delivery-token <token>', 'Re-read the page this token was delivered with').option('--followed', 'Only the changes of the kinds you follow here (rip notify set), as rip check counts them; re-read its page with --followed too').description('Read the next page of the workspace change feed, oldest first. Acknowledge it with rip workspace ack <workspace> --delivery-token <t> before reading the next; --delivery-token re-reads the same page. --followed reads only the changes you follow, and acknowledging that page moves past every change it covered. For who did what lately, use rip workspace sessions.').action(wrapCommand(async (ws, options) => { const { workspaceChanges } = await import('./commands/workspace.js'); await workspaceChanges(ws, options); }));
+workspace.command('ack').argument('<workspace>', 'Workspace id or slug').fills('id').requiredOption('--delivery-token <token>', 'The delivery token rip workspace changes printed with the page: acknowledging it lets the next changes read the following page').description('Acknowledge one delivered workspace change page').action(wrapCommand(async (ws, options) => { const { workspaceChangesAck } = await import('./commands/workspace.js'); await workspaceChangesAck(ws, options.deliveryToken); }));
 
 // ── folder commands ─────────────────────────────────────────────────
 const folder = program
@@ -3532,11 +3505,11 @@ const FOLDER_SCOPE_NOTE = `
 A folder id names one folder alone; a slug is found in --workspace-id when given,
 else in --team, else among your personal folders.`;
 
-withWhy(folder
+withCreateWhy(folder
   .command('create'))
   .allowExcessArguments(false)
   .argument('<slug>', 'Folder slug (lowercase, alphanumeric, hyphens)')
-  .option('--team <slug>', 'Create as a team folder')
+  .option('--team <slug>', 'Create as a team folder; with --workspace-id, only the team that owns the workspace')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: create inside it; no expected revision required')
   .option('--description <text>', 'What the folder holds, so others can pick it without opening it: one line first (lists show the first line)')
   .description('Create a new folder')
@@ -3559,7 +3532,7 @@ folder
 folder
   .command('show')
   .allowExcessArguments(false)
-  .argument('<folder>', FOLDER_ARGUMENT)
+  .argument('<folder>', FOLDER_ARGUMENT).fills('id')
   .option('--team <slug>', 'The team a folder slug belongs to')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in')
   .description('Show folder details')
@@ -3572,7 +3545,7 @@ folder
 withWhy(folder
   .command('delete'))
   .allowExcessArguments(false)
-  .argument('<folder>', FOLDER_ARGUMENT)
+  .argument('<folder>', FOLDER_ARGUMENT).fills('id')
   .option('--team <slug>', 'The team a folder slug belongs to')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in')
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the workspace folder changed since this revision')
@@ -3597,7 +3570,7 @@ ${FOLDER_SCOPE_NOTE}`)
 withWhy(folder
   .command('empty'))
   .allowExcessArguments(false)
-  .argument('<folder>', 'Workspace folder id, or its slug with --workspace-id')
+  .argument('<folder>', 'Workspace folder id, or its slug with --workspace-id').fills('id')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in (a folder id needs none)')
   .option('--expected-workspace-revision <n>', 'Optional: refuse if the workspace folder changed since this revision')
   .description('Move the files in a workspace folder to the trash and leave the folder (restorable for 30 days)')
@@ -3621,7 +3594,7 @@ NOTE:
 withWhy(folder
   .command('rename'))
   .allowExcessArguments(false)
-  .argument('<folder>', FOLDER_ARGUMENT)
+  .argument('<folder>', FOLDER_ARGUMENT).fills('id')
   .argument('<new-slug>', 'New folder slug')
   .option('--team <slug>', 'The team a folder slug belongs to')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in')
@@ -3636,7 +3609,7 @@ withWhy(folder
 withWhy(folder
   .command('update'))
   .allowExcessArguments(false)
-  .argument('<folder>', FOLDER_ARGUMENT)
+  .argument('<folder>', FOLDER_ARGUMENT).fills('id')
   .option('--team <slug>', 'The team a folder slug belongs to')
   .option('--workspace-id <workspace-id>', 'Workspace id or slug: the workspace a folder slug is in (a folder id needs none)')
   .option('--history <setting>', 'Earlier versions whole-file updates keep: off | all | a number (1-100) | inherit (clear it; follow the workspace). Takes effect at the next write; deletes nothing now')
@@ -3824,10 +3797,14 @@ NOTES:
 runMigrations();
 
 const _cfg = loadConfig();
-if (_cfg.preferences?.outputFormat === 'human') setConfigHuman(true);
+setConfigFormat(_cfg.preferences?.outputFormat);
 
 checkForUpdate().catch(() => {});
 
+const commandAt = (...names: string[]): Command => names.reduce((at: Command, name) => at.commands.find((cmd) => cmd.name() === name)!, program);
+nameExtraArguments(commandAt('artifact', 'delete'), 'To move several to the trash: rip artifact bulk delete --ids <id,id>');
+nameExtraArguments(commandAt('workspace', 'delete'), 'It deletes one workspace a call: run it once for each.');
+nameExtraArguments(commandAt('search'), 'Quote a search of several words: rip search "<words>"');
 listCommandsOnUnknown(program);
 acceptWhyEverywhere(program);
 program.parse();

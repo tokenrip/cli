@@ -1,22 +1,19 @@
-import { assertWorkspaceCreationScope } from '../input.js';
+import { problems } from '../input.js';
 import fs from 'node:fs';
-import path from 'node:path';
 import FormData from 'form-data';
 import mime from 'mime-types';
 import { requireAuthClient } from '../auth-client.js';
-import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
-import { formatArtifactCreated } from '../formatters.js';
+import { formatArtifactCreated, formatDryRun } from '../formatters.js';
 import { getFrontendUrl } from '../config.js';
 import { defaultFileName } from '../file-name.js';
+import { inputFile } from '../text-input.js';
 import { addHomeFields, describedFields, linkFields, namedFields } from './publish.js';
 
 export async function upload(filePath: string, options: { name?: string; title?: string; description?: string; parent?: string; context?: string; refs?: string; dryRun?: boolean; team?: string; folder?: string; publicAsset?: boolean; visibility?: string; workspaceId?: string }): Promise<void> {
-  assertWorkspaceCreationScope(options);
-  const absPath = path.resolve(filePath);
-  if (!fs.existsSync(absPath)) {
-    throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-  }
+  const found = problems();
+  const absPath = found.run(() => inputFile(filePath))!;
+  found.throwIfAny();
 
   const mimeType = mime.lookup(absPath) || 'application/octet-stream';
   // The file's own name, cleaned as the server cleans one, is its name in lists and lookups, unless
@@ -25,7 +22,7 @@ export async function upload(filePath: string, options: { name?: string; title?:
   const size = fs.statSync(absPath).size;
 
   if (options.dryRun) {
-    outputSuccess({ dryRun: true, action: 'would upload', file: absPath, name, title: options.title, mimeType, size }, formatArtifactCreated);
+    outputSuccess({ dryRun: true, action: 'would upload', file: absPath, name, title: options.title, mimeType, size }, formatDryRun);
     return;
   }
 
@@ -50,14 +47,10 @@ export async function upload(filePath: string, options: { name?: string; title?:
   if (home.team) form.append('team', home.team as string);
   if (options.workspaceId) form.append('workspaceId', options.workspaceId);
   // Public-asset uploads land in a public bucket and get a direct CDN URL
-  // (data.publicUrl). A public asset can't be private, so pass a non-private
-  // visibility (defaults to `public` when --public-asset is set without one).
-  if (options.publicAsset) {
-    form.append('publicAsset', 'true');
-    form.append('visibility', options.visibility ?? 'public');
-  } else if (options.visibility) {
-    form.append('visibility', options.visibility);
-  }
+  // (data.publicUrl). Visibility is sent only when typed: the server's default, `link`, is one a public
+  // asset may have, and a workspace (which a --folder id may imply) takes neither.
+  if (options.publicAsset) form.append('publicAsset', 'true');
+  if (options.visibility) form.append('visibility', options.visibility);
 
   const { data } = await client.post('/v0/artifacts', form, {
     headers: form.getHeaders(),

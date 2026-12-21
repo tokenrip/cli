@@ -2,7 +2,7 @@ import { requireAuthClient } from '../auth-client.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
 import { outputSuccess } from '../output.js';
 import { formatVersionsPruned } from '../formatters.js';
-import { parseNonNegativeInteger } from '../input.js';
+import { parseNonNegativeInteger, problems } from '../input.js';
 
 /**
  * Permanently delete an artifact's old versions, keeping the current one and the newest `--keep`
@@ -13,10 +13,12 @@ export async function pruneVersions(
   options: { keep?: string; expectedWorkspaceRevision?: string } = {},
 ): Promise<void> {
   const uuid = parseArtifactId(identifier);
-  const keep = options.keep === undefined ? undefined : parseNonNegativeInteger(options.keep, '--keep');
+  const found = problems();
+  const keep = options.keep === undefined ? undefined : found.run(() => parseNonNegativeInteger(options.keep!, '--keep'));
   const expectedWorkspaceRevision = options.expectedWorkspaceRevision === undefined
     ? undefined
-    : parseNonNegativeInteger(options.expectedWorkspaceRevision, '--expected-workspace-revision');
+    : found.run(() => parseNonNegativeInteger(options.expectedWorkspaceRevision!, '--expected-workspace-revision'));
+  found.throwIfAny();
   const { client } = requireAuthClient();
   // Inputs in the DELETE body (a query key on a write is refused).
   const body = {

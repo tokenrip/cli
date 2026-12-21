@@ -88,6 +88,11 @@ export function nameRemovedOptions(cmd: Command, options: readonly string[], lin
     options.includes(option) ? `${message.replace(/\n\(Did you mean [^\n]*\?\)$/, '')}\n${line}` : message);
 }
 
+/** More arguments than `cmd` takes: its refusal gains `line`, how to do what was probably meant. */
+export function nameExtraArguments(cmd: Command, line: string): void {
+  appendOn(cmd, 'commander.excessArguments', line);
+}
+
 /** `cmd`'s `commander.unknownOption` refusal is rewritten by `rewrite`; every other error, and the exit, is unchanged. */
 function onUnknownOption(cmd: Command, rewrite: (option: string, message: string) => string): void {
   const previous = cmd.error;

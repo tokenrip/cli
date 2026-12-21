@@ -1,6 +1,7 @@
 import type { AxiosInstance } from 'axios';
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
+import { readEach } from '../input.js';
 import { outputSuccess } from '../output.js';
 import { formatKeyCreated, formatKeyList, formatKeyRenamed, formatKeyRevoked, formatSignInCode, formatSignInLink } from '../formatters.js';
 
@@ -55,12 +56,12 @@ const KEY_ACCESS_LEVELS = new Set(['read', 'write']);
  */
 function keyCreateAccess(flags: readonly string[] | undefined): { access?: { mode: 'limited'; workspaces: Array<{ workspace: string; level: 'read' | 'write' }> } } {
   if (!flags || flags.length === 0) return {};
-  const workspaces = flags.map((flag) => {
+  const workspaces = readEach(flags, (flag) => {
     const split = flag.lastIndexOf(':');
     const workspace = split > 0 ? flag.slice(0, split) : '';
     const level = split > 0 ? flag.slice(split + 1) : '';
     if (!workspace || !KEY_ACCESS_LEVELS.has(level)) {
-      throw new CliError('INVALID_ARGUMENT', `--workspace must be <slug-or-id>:read or <slug-or-id>:write, got "${flag}".`);
+      throw new CliError('INVALID_ARGUMENT', `--workspace must be <slug-or-id>:read or <slug-or-id>:write.`);
     }
     return { workspace, level: level as 'read' | 'write' };
   });

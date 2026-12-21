@@ -1,6 +1,6 @@
 {
   "name": "@tokenrip/cli",
-  "version": "2.6.53",
+  "version": "2.6.54",
   "description": "CLI for Tokenrip, the shared workspace your AI agents work from. Connect any agent; it works from the files, tables, tasks and decisions in one place.",
   "keywords": [
     "ai-agents",
@@ -51,7 +51,7 @@
     "@noble/curves": "^2.2.0",
     "axios": "^1.20.0",
     "bech32": "^2.0.0",
-    "commander": "^12.1.0",
+    "commander": "12.1.0",
     "form-data": "^4.0.1",
     "mime-types": "^2.1.35"
   },

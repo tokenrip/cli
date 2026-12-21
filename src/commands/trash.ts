@@ -1,7 +1,7 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { resolveTeam } from '../teams.js';
-import { parseNonNegativeInteger } from '../input.js';
+import { parseNonNegativeInteger, problems } from '../input.js';
 import { formatRestored, formatTrashList, formatTrashPurged } from '../formatters.js';
 import { CliError, toCliError } from '../errors.js';
 
@@ -77,14 +77,16 @@ interface PurgeReply {
 
 /** The `POST /v0/trash/purge` body from `rip trash purge`: one entry by its id, or `--all` with at most one scope and the filters. */
 export function trashPurgeBody(id: string | undefined, options: TrashPurgeOptions): PurgeBody {
-  const invalid = (message: string) => new CliError('INVALID_ARGS', message);
+  const found = problems();
+  const refuse = (message: string): void => found.add(new CliError('INVALID_ARGS', message));
   const scopes = [options.team, options.workspaceId, options.account].filter((value) => value !== undefined);
   const filters = [options.type, options.deletedBefore].filter((value) => value !== undefined);
-  if (id !== undefined && options.all) throw invalid('Pass an entry (<id>) or --all, not both.');
-  if (!options.all && (scopes.length || filters.length)) throw invalid('--team, --workspace-id, --account, --type and --deleted-before go with --all.');
-  if (id === undefined && !options.all) throw invalid('Pass an entry (<id>, as `rip trash list` shows it) or --all.');
+  if (id !== undefined && options.all) refuse('Pass an entry (<id>) or --all, not both.');
+  if (!options.all && (scopes.length || filters.length)) refuse('--team, --workspace-id, --account, --type and --deleted-before go with --all.');
+  else if (id === undefined && !options.all) refuse('Pass an entry (<id>, as `rip trash list` shows it) or --all.');
+  if (scopes.length > 1) refuse('Pass at most one of --team, --workspace-id and --account.');
+  found.throwIfAny();
   if (id !== undefined) return { id };
-  if (scopes.length > 1) throw invalid('Pass at most one of --team, --workspace-id and --account.');
   return {
     all: true,
     ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),

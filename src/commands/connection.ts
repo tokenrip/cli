@@ -1,8 +1,9 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
+import { parseNonNegativeInteger, problems } from '../input.js';
+import { inputFile } from '../text-input.js';
 import { resolveTeam } from '../teams.js';
 import {
   formatConnection, formatConnectionList, formatConnectionOperation, formatConnectionOperationList,
@@ -40,12 +41,20 @@ function connectionPath(connection: string): string {
   return `/v0/connections/${encodeURIComponent(connection)}`;
 }
 
-/** Resolve the secret from a literal, an env var, or stdin (never from argv history). */
+/** Whether a secret is given, in any of its ways. */
+export const secretsGiven = (o: ConnectionSecretOptions): number => [o.secret, o.secretEnv, o.secretStdin].filter((v) => v !== undefined && v !== false).length;
+
+/** The secret comes on stdin and no other way: read only once nothing else is wrong and the caller is signed in. */
+const secretOnStdin = (o: ConnectionSecretOptions): boolean => !!o.secretStdin && secretsGiven(o) === 1;
+
+/** Resolve the secret from a literal, an env var, or stdin (never from argv history); one of them. */
 export function resolveSecret(o: ConnectionSecretOptions): string {
+  if (secretsGiven(o) > 1) throw new CliError('INVALID_ARGS', 'Give the secret one way: --secret, --secret-env or --secret-stdin.');
   if (o.secret) return o.secret;
   if (o.secretEnv) {
     const v = process.env[o.secretEnv];
-    if (!v) throw new CliError('MISSING_SECRET', `Environment variable ${o.secretEnv} is empty or unset.`);
+    // The name is not printed: it may be the secret itself, given to the wrong option.
+    if (!v) throw new CliError('MISSING_SECRET', 'The environment variable --secret-env names is empty or unset.');
     return v;
   }
   if (o.secretStdin) {
@@ -65,7 +74,8 @@ function parseKvList(items: string[] | undefined, flag: string): Record<string, 
   const out: Record<string, string> = {};
   for (const item of items) {
     const eq = item.indexOf('=');
-    if (eq < 0) throw new CliError('INVALID_KV', `${flag} expects key=value, got "${item}".`);
+    // The item is not printed: it may carry a key (`--header "Authorization: Bearer …"`).
+    if (eq < 0) throw new CliError('INVALID_KV', `${flag} expects key=value; one given has no =.`);
     out[item.slice(0, eq).trim()] = item.slice(eq + 1);
   }
   return out;
@@ -76,37 +86,41 @@ function parseKvList(items: string[] | undefined, flag: string): Record<string, 
  * on the server) or create one inline from `--auth-type` and a secret, named after the connection.
  */
 export async function connectionCreate(options: ConnectionCreateOptions): Promise<void> {
+  const found = problems();
   const body: Record<string, unknown> = { name: options.name, baseUrl: options.baseUrl };
   if (options.credential !== undefined) {
-    if (options.secret !== undefined || options.secretEnv !== undefined || options.secretStdin) {
-      throw new CliError(
+    if (secretsGiven(options) > 0) {
+      found.add(new CliError(
         'INVALID_ARGS',
         '--credential uses that credential\'s key; drop the secret flags (rotate the key with `rip credential rotate`).',
-      );
+      ));
     }
     body.credential = options.credential;
     if (options.authType) body.authType = options.authType;
   } else {
     if (!options.authType) {
-      throw new CliError(
+      found.add(new CliError(
         'MISSING_OPTION',
         'Provide --credential <name|id> to use an existing credential, or --auth-type with a secret to create one.',
-      );
+      ));
     }
     body.authType = options.authType;
-    body.secret = resolveSecret(options);
+    // With neither, the problem above asks for both.
+    if ((options.authType || secretsGiven(options) > 0) && !secretOnStdin(options)) body.secret = found.run(() => resolveSecret(options));
   }
-  const { client } = requireAuthClient();
   if (options.authHeaderName) body.authHeaderName = options.authHeaderName;
   if (options.allowedPaths) {
     body.allowedPaths = options.allowedPaths.split(',').map((s) => s.trim()).filter(Boolean);
   }
-  const defaultHeaders = parseKvList(options.header, '--header');
+  const defaultHeaders = found.run(() => parseKvList(options.header, '--header'));
   if (defaultHeaders) body.defaultHeaders = defaultHeaders;
-  const defaultQuery = parseKvList(options.query, '--query');
+  const defaultQuery = found.run(() => parseKvList(options.query, '--query'));
   if (defaultQuery) body.defaultQuery = defaultQuery;
-  if (options.rateLimitPerMin !== undefined) body.rateLimitPerMin = Number(options.rateLimitPerMin);
-  if (options.dailyQuota !== undefined) body.dailyQuota = Number(options.dailyQuota);
+  if (options.rateLimitPerMin !== undefined) body.rateLimitPerMin = found.run(() => parseNonNegativeInteger(options.rateLimitPerMin!, '--rate-limit-per-min'));
+  if (options.dailyQuota !== undefined) body.dailyQuota = found.run(() => parseNonNegativeInteger(options.dailyQuota!, '--daily-quota'));
+  found.throwIfAny();
+  const { client } = requireAuthClient();
+  if (options.credential === undefined && secretOnStdin(options)) body.secret = resolveSecret(options);
   const { data } = await client.post('/v0/connections', { ...teamField(options.team), ...body });
   outputSuccess(data.data, formatConnection);
 }
@@ -165,23 +179,23 @@ function jsonFrom(inline: string | undefined, file: string | undefined, flag: st
   }
   if (inline !== undefined) return parseJson(inline, `--${flag}`);
   if (file === undefined) return undefined;
-  const absPath = path.resolve(file);
-  if (!fs.existsSync(absPath)) throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-  return parseJson(fs.readFileSync(absPath, 'utf8'), `--${flag}-file`);
+  return parseJson(fs.readFileSync(inputFile(file), 'utf8'), `--${flag}-file`);
 }
 
 export async function connectionCall(options: ConnectionCallOptions): Promise<void> {
-  const { client } = requireAuthClient();
+  const found = problems();
   const payload: Record<string, unknown> = {
     connection: options.connection,
     method: options.method.toUpperCase(),
     path: options.path,
   };
-  if (options.body !== undefined) payload.body = parseJson(options.body, '--body');
-  if (options.query !== undefined) payload.query = parseJson(options.query, '--query');
-  const headers = parseKvList(options.header, '--header');
+  if (options.body !== undefined) payload.body = found.run(() => parseJson(options.body!, '--body'));
+  if (options.query !== undefined) payload.query = found.run(() => parseJson(options.query!, '--query'));
+  const headers = found.run(() => parseKvList(options.header, '--header'));
   if (headers) payload.headers = headers;
+  found.throwIfAny();
   if (options.team) payload.team = resolveTeam(options.team);
+  const { client } = requireAuthClient();
   const { data } = await client.post('/v0/connections/call', payload);
   // Emit the upstream { status, headers, body, bodyIsJson, latencyMs } as bare
   // JSON in human mode so a skill can `JSON.parse(stdout)`; --json wraps it in
@@ -217,25 +231,27 @@ function operationsPath(connection: string, operation?: string): string {
 
 /** The body fields the given flags name, in the contract's names (`connectionOperation.create` / `.update`). */
 function operationFields(o: ConnectionOperationOptions): Record<string, unknown> {
+  const found = problems();
   const body: Record<string, unknown> = {};
   if (o.name !== undefined) body.name = o.name;
   if (o.title !== undefined) body.title = o.title;
   if (o.description !== undefined) body.description = o.description;
   if (o.method !== undefined) body.method = o.method.toUpperCase();
   if (o.path !== undefined) body.path = o.path;
-  const inputSchema = jsonFrom(o.inputSchema, o.inputSchemaFile, 'input-schema');
+  const inputSchema = found.run(() => jsonFrom(o.inputSchema, o.inputSchemaFile, 'input-schema'));
   if (inputSchema !== undefined) body.inputSchema = inputSchema;
   if (o.fixedBody === false) body.fixedBody = null;
-  else if (o.fixedBody !== undefined) body.fixedBody = parseJson(o.fixedBody, '--fixed-body');
+  else if (o.fixedBody !== undefined) body.fixedBody = found.run(() => parseJson(o.fixedBody as string, '--fixed-body'));
   if (o.place === false) body.placements = null;
   else {
-    const placements = parseKvList(o.place, '--place');
+    const placements = found.run(() => parseKvList(o.place as string[] | undefined, '--place'));
     if (placements) body.placements = placements;
   }
   if (o.response === false) body.responsePointer = null;
   else if (o.response !== undefined) body.responsePointer = o.response;
   if (o.kind === false) body.kinds = [];
   else if (o.kind && o.kind.length) body.kinds = o.kind;
+  found.throwIfAny();
   return body;
 }
 

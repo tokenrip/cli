@@ -2,7 +2,8 @@ import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
 import { formatMessage, formatMessagePage } from '../formatters.js';
-import { textFrom } from '../text-input.js';
+import { problems } from '../input.js';
+import { textFrom, textInto, type TextFlags } from '../text-input.js';
 
 /**
  * `rip message post|read|update|delete` (workspace threads plan M8; named threads and mentions plan
@@ -38,35 +39,37 @@ function taskOf(options: MessageThreadOptions): string | undefined {
 }
 
 /**
- * The thread, named once, checked before any request: `--workspace-id` (with `--thread` for one of its
- * threads by name or id) or `--task`, exactly one; `--thread` only beside `--workspace-id`.
+ * The thread, checked before any request: `--workspace-id` (with `--thread` for one of its threads by
+ * name or id) or `--task`; `--workspace-id` beside `--task` is sent for the server to verify (complete
+ * refusals design § 5.4); `--thread` only beside `--workspace-id`.
  */
-function threadOf(options: MessageThreadOptions): { workspaceId: string; thread?: string } | { taskId: string } {
+function threadOf(options: MessageThreadOptions): { workspaceId: string; thread?: string } | { taskId: string; workspaceId?: string } {
   const task = taskOf(options);
-  if ((options.workspaceId === undefined) === (task === undefined)) {
+  if (options.workspaceId === undefined && task === undefined) {
     throw new CliError('INVALID_ARGS', 'Name one thread: --workspace-id <id|slug> for the workspace thread (with --thread <name-or-id> for a named thread), or --task <id> for a task\'s thread.');
   }
   if (task !== undefined) {
     if (options.thread !== undefined) throw new CliError('INVALID_ARGS', '--thread names a thread of a workspace and goes with --workspace-id; a task\'s thread is named by --task alone.');
-    return { taskId: task };
+    return options.workspaceId !== undefined ? { workspaceId: options.workspaceId, taskId: task } : { taskId: task };
   }
   return options.thread !== undefined ? { workspaceId: options.workspaceId!, thread: options.thread } : { workspaceId: options.workspaceId! };
 }
 
 /** The text: the argument or `--file` (a path, or `-` for stdin), exactly one, checked before any request. */
-function textOf(inline: string | undefined, options: MessageTextOptions): string {
-  const text = textFrom(inline, options.file, { inline: 'the text', file: '--file' });
-  if (text === undefined) throw new CliError('INVALID_ARGS', 'Give the message text, or --file with it.');
-  return text;
-}
+const TEXT: TextFlags = { inline: 'the text', file: '--file' };
+const noText = (): CliError => new CliError('INVALID_ARGS', 'Give the message text, or --file with it.');
 
 const messagePath = (id?: string) => (id ? `/v0/messages/${encodeURIComponent(id)}` : '/v0/messages');
 
 export async function messagePost(text: string | undefined, options: MessageThreadOptions & MessageTextOptions): Promise<void> {
-  const thread = threadOf(options);
-  const body = textOf(text, options);
+  const found = problems();
+  const thread = found.run(() => threadOf(options));
+  const message: { body?: string } = {};
+  if (text === undefined && options.file === undefined) found.add(noText());
+  textInto(found, text, options.file, TEXT, (body) => { message.body = body; });
+  found.throwIfAny();
   const { client } = requireAuthClient();
-  const { data } = await client.post(messagePath(), { ...thread, body });
+  const { data } = await client.post(messagePath(), { ...thread, ...message });
   outputSuccess(data.data, formatMessage);
 }
 
@@ -80,7 +83,8 @@ export async function messageRead(options: MessageThreadOptions & { limit?: stri
 }
 
 export async function messageUpdate(id: string, text: string | undefined, options: MessageTextOptions): Promise<void> {
-  const body = textOf(text, options);
+  const body = textFrom(text, options.file, TEXT);
+  if (body === undefined) throw noText();
   const { client } = requireAuthClient();
   const { data } = await client.patch(messagePath(id), { body });
   outputSuccess(data.data, formatMessage);

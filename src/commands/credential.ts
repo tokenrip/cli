@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
+import { problems } from '../input.js';
 import { resolveTeam } from '../teams.js';
 import { formatCredential, formatCredentialList } from '../formatters.js';
-import { resolveSecret, type ConnectionSecretOptions } from './connection.js';
+import { resolveSecret, secretsGiven, type ConnectionSecretOptions } from './connection.js';
 
 /** Where a credential's material comes from: a literal, an env var, stdin, or a key file (Google). */
 export interface CredentialMaterialOptions extends ConnectionSecretOptions {
@@ -53,23 +54,37 @@ function resolveMaterial(o: CredentialMaterialOptions): string {
     throw new CliError('INVALID_ARGS', 'Give the key one way: --secret, --secret-env, --secret-stdin or --key-file.');
   }
   if (o.keyFile === undefined) return resolveSecret(o);
+  // The path is not printed: it may be the key itself, given to the wrong option.
   let text: string;
   try {
     text = fs.readFileSync(o.keyFile, 'utf8');
   } catch {
-    throw new CliError('MISSING_SECRET', `Cannot read key file ${o.keyFile}.`);
+    throw new CliError('MISSING_SECRET', 'The file --key-file names cannot be read.');
   }
-  if (!text.trim()) throw new CliError('MISSING_SECRET', `Key file ${o.keyFile} is empty.`);
+  if (!text.trim()) throw new CliError('MISSING_SECRET', 'The file --key-file names is empty.');
   return text;
+}
+
+/**
+ * The client and the material, in the order of every command that takes a secret: the material's
+ * own problems first, then the sign-in, then stdin when the key comes there (it may be typed).
+ */
+function signedInWithMaterial(o: CredentialMaterialOptions): { client: ReturnType<typeof requireAuthClient>['client']; secret: string } {
+  const found = problems();
+  const onStdin = !!o.secretStdin && o.keyFile === undefined && secretsGiven(o) === 1;
+  const secret = onStdin ? undefined : found.run(() => resolveMaterial(o));
+  found.throwIfAny();
+  const { client } = requireAuthClient();
+  return { client, secret: secret ?? resolveMaterial(o) };
 }
 
 const nonEmpty = (list?: string[]): string[] | undefined => (list && list.length ? list : undefined);
 
 export async function credentialCreate(options: CredentialCreateOptions): Promise<void> {
-  const { client } = requireAuthClient();
+  const { client, secret } = signedInWithMaterial(options);
   const body: Record<string, unknown> = { name: options.name };
   if (options.kind) body.kind = options.kind;
-  body.secret = resolveMaterial(options);
+  body.secret = secret;
   const scopes = nonEmpty(options.scope);
   if (scopes) body.scopes = scopes;
   const { data } = await client.post('/v0/credentials', { ...teamField(options.team), ...body });
@@ -111,8 +126,7 @@ export async function credentialUpdate(credential: string, options: CredentialUp
 
 /** New material of the same kind; every connection using the credential sends it from the next call. */
 export async function credentialRotate(credential: string, options: CredentialMaterialOptions & { team?: string }): Promise<void> {
-  const { client } = requireAuthClient();
-  const secret = resolveMaterial(options);
+  const { client, secret } = signedInWithMaterial(options);
   const { data } = await client.post(`${credentialPath(credential)}/rotate`, { ...teamField(options.team), secret });
   outputSuccess(data.data, formatCredential);
 }

@@ -1,14 +1,14 @@
-import { assertWorkspaceCreationScope } from '../input.js';
+import { problems, type Problems } from '../input.js';
 import fs from 'node:fs';
-import path from 'node:path';
 import { requireAuthClient } from '../auth-client.js';
 import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
-import { formatArtifactCreated } from '../formatters.js';
-import { parseJsonObjectOption } from '../json.js';
+import { formatArtifactCreated, formatDryRun } from '../formatters.js';
+import { parseJsonObjectOption, parseJsonOption } from '../json.js';
 import { getFrontendUrl } from '../config.js';
 import { resolveTeam, resolveTeams } from '../teams.js';
 import { defaultFileName } from '../file-name.js';
+import { inputFile } from '../text-input.js';
 
 const VALID_TYPES = ['markdown', 'html', 'chart', 'code', 'text', 'json', 'table', 'csv'] as const;
 type ContentType = (typeof VALID_TYPES)[number];
@@ -17,7 +17,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * Where the new artifact is filed and who it is shared with: `--team` lists the teams to share it
  * with (`teams`); its first team also scopes a `--folder` slug (`team`), and is sent only then (a
- * folder id stands alone, and with no folder the server has nothing to scope).
+ * folder id needs no scope, and with no folder the server has nothing to scope).
  */
 export function addHomeFields(body: Record<string, unknown>, options: { team?: string; folder?: string }): void {
   if (options.team) body.teams = resolveTeams(options.team.split(',').map((t) => t.trim()));
@@ -87,6 +87,15 @@ export function linkFields(data: { contentLinks?: unknown; linksMatched?: unknow
   };
 }
 
+/** What does not go together on a table, its rows imported from CSV (`csv`: a file or inline) or none yet. */
+export function refuseTableOptions(found: Problems, options: { csv: boolean; schema: boolean; headers?: boolean; strict?: boolean }): void {
+  const refuse = (message: string): void => found.add(new CliError('INVALID_ARGS', message));
+  if (options.csv && options.strict) refuse('A table imported from CSV is not strict: --strict applies to a table created from --schema.');
+  if (options.headers && !options.csv) refuse('--headers applies to CSV imported into a table (--from-csv).');
+  // The server refuses the pair (SCHEMA_AND_HEADERS_CONFLICT): with a schema every CSV line is data.
+  if (options.headers && options.csv && options.schema) refuse('Name the columns of a CSV one way: --headers (the first line names them) or a schema, --schema or --schema-file (every line is a row).');
+}
+
 export async function publish(
   filePath: string | undefined,
   options: {
@@ -112,122 +121,71 @@ export async function publish(
     workspaceId?: string;
   },
 ): Promise<void> {
-  assertWorkspaceCreationScope(options);
+  const found = problems();
+  const refuse = (message: string): void => found.add(new CliError('INVALID_ARGS', message));
   if (!VALID_TYPES.includes(options.type as ContentType)) {
-    throw new CliError('INVALID_TYPE', `Type must be one of: ${VALID_TYPES.join(', ')}`);
+    found.add(new CliError('INVALID_TYPE', `Type must be one of: ${VALID_TYPES.join(', ')}`));
   }
-
-  if (options.type === 'table') {
+  const isTable = options.type === 'table';
+  if (isTable) {
     // What a table does not store is refused here rather than sent (the server refuses it too).
-    if (options.metadata) throw new CliError('INVALID_ARGS', 'A table keeps its schema in metadata: use --schema (and --strict) instead of --metadata.');
-    if (options.publicAsset) throw new CliError('INVALID_ARGS', 'A table cannot be a public asset.');
-    if (options.fromCsv && options.strict) throw new CliError('INVALID_ARGS', 'A table imported from CSV is not strict: --strict applies to a table created from --schema.');
+    if (options.metadata) refuse('A table keeps its schema in metadata: use --schema (and --strict) instead of --metadata.');
+    if (options.publicAsset) refuse('A table cannot be a public asset.');
+  } else {
+    const given = [options.schema !== undefined && '--schema', options.strict && '--strict', options.fromCsv && '--from-csv', options.headers && '--headers'].filter(Boolean);
+    if (given.length) refuse(`${given.join(', ').replace(/, ([^,]+)$/, ' and $1')} ${given.length === 1 ? 'goes' : 'go'} with --type table only.`);
   }
-  if (options.headers && !(options.type === 'table' && options.fromCsv)) {
-    throw new CliError('INVALID_ARGS', '--headers applies to CSV imported into a table (--type table --from-csv).');
-  }
-
-  let parsedMetadata: Record<string, unknown> | undefined;
-  if (options.metadata) {
-    parsedMetadata = parseJsonObjectOption(options.metadata, '--metadata');
-  }
+  const parsedMetadata = options.metadata ? found.run(() => parseJsonObjectOption(options.metadata!, '--metadata')) : undefined;
+  const schema = isTable && options.schema ? found.run(() => parseJsonOption(options.schema!, '--schema')) : undefined;
 
   // Validate: exactly one of {filePath, --content}. We treat empty string the
   // same as missing so `publish('', ...)` behaves like the no-arg case.
   const hasFile = filePath !== undefined && filePath !== '';
   const hasContent = options.content !== undefined;
-  if (hasFile && hasContent) {
-    throw new CliError('INVALID_ARGS', 'Provide either a file or --content, not both.');
-  }
-  const isSchemaOnlyTable = options.type === 'table' && options.schema && !options.fromCsv;
+  const isSchemaOnlyTable = isTable && options.schema && !options.fromCsv;
+  if (hasFile && hasContent) refuse('Provide either a file or --content, not both.');
   if (!hasFile && !hasContent && !isSchemaOnlyTable) {
-    throw new CliError('INVALID_ARGS', 'Provide either a file or --content.');
+    refuse('Provide either a file or --content.');
+    found.throwIfAny();
   }
 
-  // Inline content path: skip all filesystem reads and send the string directly.
-  // Tables / CSV import still need a file, so this branch is text-like types only.
-  if (hasContent) {
-    if (options.dryRun) {
-      outputSuccess(
-        {
-          dryRun: true,
-          action: 'would publish inline',
-          name: options.name,
-          title: options.title,
-          type: options.type,
-          size: options.content!.length,
-        },
-        formatArtifactCreated,
-      );
-      return;
-    }
-
-    const { client, config } = requireAuthClient();
-    const body: Record<string, unknown> = {
-      type: options.type,
-      content: options.content,
-    };
-    if (options.name) body.name = options.name;
-    if (options.title) body.title = options.title;
-    // An empty description is not sent: it would store nothing.
-    if (options.description) body.description = options.description;
-    if (options.alias) body.alias = options.alias;
-    if (options.parent) body.parentArtifactId = options.parent;
-    if (options.context) body.creatorContext = options.context;
-    if (options.refs) body.inputReferences = options.refs.split(',').map((r) => r.trim());
-    addHomeFields(body, options);
-    if (parsedMetadata) body.metadata = parsedMetadata;
-    if (options.publicAsset) body.publicAsset = true;
-    if (options.visibility) body.visibility = options.visibility;
-    addWorkspaceFields(body, options);
-
-    const { data } = await client.post('/v0/artifacts', body);
-    const url = data.data.url || `${getFrontendUrl(config)}/s/${data.data.id}`;
-    outputSuccess(
-      artifactCreatedPayload(data.data, url, options.alias),
-      formatArtifactCreated,
-    );
-    return;
-  }
-
-  // A table is created by the one function `rip table create` runs: the positional file is the CSV
-  // with --from-csv, else the schema file (unless --schema names the columns inline).
-  if (options.type === 'table') {
+  // A table from a file or a schema alone is created by the one function `rip table create` runs: the
+  // positional file is the CSV with --from-csv, else the schema file. Its problems join these.
+  if (isTable && !hasContent) {
+    if (hasFile && isSchemaOnlyTable) refuse('Give the columns once: the file or --schema. When the file holds rows, add --from-csv.');
     const { tableCreate } = await import('./table.js');
     const { name, description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun } = options;
-    const schema = options.schema || undefined;
     await tableCreate(options.title, {
       name, description, alias, parent, context, refs, team, folder, visibility, strict, workspaceId, headers, dryRun,
-      ...(options.fromCsv ? { fromCsv: filePath!, schema } : schema ? { schema } : { schemaFile: filePath! }),
-    });
+      ...(options.schema ? { schema: options.schema } : {}),
+      ...(options.fromCsv ? { fromCsv: filePath! } : options.schema ? {} : { schemaFile: filePath! }),
+    }, found);
     return;
   }
 
-  const absPath = path.resolve(filePath!);
-  if (!fs.existsSync(absPath)) {
-    throw new CliError('FILE_NOT_FOUND', `File not found: ${absPath}`);
-  }
+  // A table's inline content is CSV, its rows.
+  if (isTable) refuseTableOptions(found, { csv: true, schema: !!options.schema, headers: options.headers, strict: options.strict });
+  const absPath = hasFile ? found.run(() => inputFile(filePath!)) : undefined;
+  found.throwIfAny();
 
   // The file's own name, cleaned as the server cleans one, is its name in lists and lookups, unless
   // --name gives another; the title is only the headline --title sets (file names design § 5.4). When
   // nothing of the base name survives the cleanup, no name is sent (JSON drops undefined).
-  const name = options.name || defaultFileName(absPath);
-  const size = fs.statSync(absPath).size;
+  const name = options.name || (absPath && defaultFileName(absPath));
 
   if (options.dryRun) {
-    outputSuccess({ dryRun: true, action: 'would publish', file: absPath, name, title: options.title, type: options.type, size }, formatArtifactCreated);
+    const { title, type } = options;
+    outputSuccess(absPath
+      ? { dryRun: true, action: 'would publish', file: absPath, name, title, type, size: fs.statSync(absPath).size }
+      : { dryRun: true, action: 'would publish inline', name, title, type, size: options.content!.length }, formatDryRun);
     return;
   }
 
   const { client, config } = requireAuthClient();
-  const content = fs.readFileSync(absPath, 'utf-8');
-
-  const body: Record<string, unknown> = {
-    type: options.type,
-    content,
-    name,
-  };
+  const body: Record<string, unknown> = { type: options.type, content: absPath ? fs.readFileSync(absPath, 'utf-8') : options.content };
+  if (name) body.name = name;
   if (options.title) body.title = options.title;
+  // An empty description is not sent: it would store nothing.
   if (options.description) body.description = options.description;
   if (options.alias) body.alias = options.alias;
   if (options.parent) body.parentArtifactId = options.parent;
@@ -235,6 +193,8 @@ export async function publish(
   if (options.refs) body.inputReferences = options.refs.split(',').map((r) => r.trim());
   addHomeFields(body, options);
   if (parsedMetadata) body.metadata = parsedMetadata;
+  if (options.headers) body.headers = true;
+  if (schema !== undefined) body.schema = schema;
   if (options.publicAsset) body.publicAsset = true;
   if (options.visibility) body.visibility = options.visibility;
   addWorkspaceFields(body, options);

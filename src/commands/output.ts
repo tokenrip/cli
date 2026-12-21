@@ -2,6 +2,7 @@ import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
 import { CliError } from '../errors.js';
 import { formatOutput, formatOutputList } from '../formatters.js';
+import { readEach } from '../input.js';
 import { labelFlags } from './task.js';
 
 /**
@@ -66,7 +67,7 @@ export function fileFlag(raw: string): { artifact: string; version?: number | st
   const version = raw.slice(at + 1);
   if (/^[0-9]+$/.test(version)) return { artifact, version: Number(version) };
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(version)) return { artifact, version };
-  throw invalid(`--file takes <artifact>[@<version>], the version a number or a version id; got "${raw}".`);
+  throw invalid(`--file takes <artifact>[@<version>], the version a number or a version id.`);
 }
 
 const outputPath = (id?: string) => (id ? `/v0/outputs/${encodeURIComponent(id)}` : '/v0/outputs');
@@ -111,7 +112,7 @@ export function outcomePair(raw: string): { metric: string; value: number } {
   const text = at > 0 ? raw.slice(at + 1) : '';
   const value = DECIMAL.test(text) ? Number(text) : Number.NaN;
   if (!metric || !Number.isFinite(value)) {
-    throw invalid(`Each outcome is metric=value, the value a finite number (likes.7d=12, open_rate=0.38); got "${raw}".`);
+    throw invalid(`Each outcome is metric=value, the value a finite number (likes.7d=12, open_rate=0.38).`);
   }
   return { metric, value };
 }
@@ -122,7 +123,7 @@ export function outcomePair(raw: string): { metric: string; value: number } {
  * the output with its outcomes, newest first.
  */
 export async function outputMeasure(id: string, pairs: string[], options: OutputMeasureOptions): Promise<void> {
-  const outcomes = pairs.map((pair) => ({ ...outcomePair(pair), ...(options.at !== undefined ? { observedAt: options.at } : {}) }));
+  const outcomes = readEach(pairs, (pair) => ({ ...outcomePair(pair), ...(options.at !== undefined ? { observedAt: options.at } : {}) }));
   const { client } = requireAuthClient();
   const { data } = await client.post(`${outputPath(id)}/outcomes`, { outcomes });
   outputSuccess(data.data, formatOutput);
