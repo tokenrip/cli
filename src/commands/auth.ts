@@ -14,6 +14,9 @@ import { retireKey, RUN_KEY_PREFIX } from './auth-login.js';
 import { requireAuthClient } from '../auth-client.js';
 import { parseJsonObjectOption } from '../json.js';
 
+/** `rip auth rotate-key` refused because another write kept the agent's workspaces: what became of its key. */
+export const ROTATION_BUSY_HINT = 'No key was made, and the one this agent has still works. The same command can succeed after a short wait.';
+
 /** `rip auth rotate-key` — replace this agent's key. Every other key on the account keeps working. */
 export async function authRotateKey(): Promise<void> {
   // The new key would be saved to the stored identity while TOKENRIP_API_KEY keeps being used,
@@ -27,7 +30,10 @@ export async function authRotateKey(): Promise<void> {
   const { client } = requireAuthClient();
   const identity = resolveCurrentIdentity();
 
-  const { data } = await client.post('/v0/accounts/rotate-key');
+  const { data } = await client.post('/v0/accounts/rotate-key').catch((err) => {
+    if (err instanceof CliError && err.code === 'WORKSPACE_BUSY') err.hint = ROTATION_BUSY_HINT;
+    throw err;
+  });
   const apiKey = data.data.api_key;
 
   const store = loadIdentities();

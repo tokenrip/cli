@@ -1,5 +1,5 @@
-import { CliError, placeWords, toCliError, type CliProblem, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type TaskAnswerDetails, type WorkspaceCandidateDetails } from './errors.js';
-import { choiceWords, formatReadable, playbookName, principalWho, taskAnswerLines, taskHolderLine, terminalText, verdictWords, type Formatter } from './formatters.js';
+import { CliError, LAUNCH_OVER, placeWords, REOPENED, toCliError, type CliProblem, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type ReviewChange, type TaskAnswerDetails, type TaskDraftPartDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { choiceWords, draftPartWords, draftTargetFlag, draftTargetWords, formatReadable, playbookName, principalWho, stoppedWords, taskAnswerLines, taskHolderLine, taskStatusWord, terminalText, verdictWords, type Formatter } from './formatters.js';
 
 /** The option of the running command that fills an API input (`optionFor`, `usage.ts`); a library caller has none. */
 let optionOf: (field: string, path?: string, place?: string) => string | undefined = () => undefined;
@@ -32,7 +32,8 @@ export function setConfigFormat(value: unknown): void {
   configFormat = value;
 }
 
-function isJsonMode(): boolean {
+/** Whether a success is printed as the JSON envelope (`--json`, `TOKENRIP_OUTPUT`, the config file). */
+export function isJsonMode(): boolean {
   if (forceJson) return true;
   if (process.env.TOKENRIP_OUTPUT === 'json') return true;
   if (process.env.TOKENRIP_OUTPUT === 'human') return false;
@@ -149,6 +150,17 @@ export function outputError(err: CliError): never {
   process.exit(1);
 }
 
+/** A part of a task's draft as it stands: whose it is, then what it holds, as much of it as the refusal carries. */
+function printPart(print: (line: string) => void, label: string, part: TaskDraftPartDetails): void {
+  print(`${label}: ${draftPartWords(part)} at ${part.savedAt}`);
+  for (const line of (part.text ?? '').replace(/\n+$/, '').split('\n')) if (line) print(`  ${line}`);
+  if (part.textCut) print('  … only its start');
+  if (part.target) print(`  Once approved: ${draftTargetWords(part.target)}`);
+}
+
+/** What an approval covers, as a line names it. */
+const REVIEW_CHANGE_WORDS: Record<ReviewChange, string> = { text: 'its text', files: 'its files or other parts', starts: 'what finishing it starts', on_yes: 'what its doer does on a yes' };
+
 /**
  * One line for each detail of a refusal, as `--json` carries them. In a list of problems (`listed`) the
  * input stands before the message, so no line repeats it.
@@ -164,7 +176,11 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
   if ((code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE') && details.actual !== undefined) {
     print(`Limit: ${details.limit} ${code === 'TOO_MANY_ROWS' ? 'rows' : 'bytes of row values'} per call (sent ${details.actual})`);
   }
-  if (code === 'CONFLICT') print('Read the current resource and reconcile your changes before another write.');
+  if (code === 'CONFLICT' && details.changed) {
+    const task = details.task && typeof details.task === 'object' ? details.task.id : undefined;
+    print(`Changed since you read it: ${(details.changed as ReviewChange[]).map((change) => REVIEW_CHANGE_WORDS[change]).join(', ')}`);
+    print(`Read the task again (rip task show ${task ?? '<id>'}), then send the --covers it prints.`);
+  } else if (code === 'CONFLICT') print('Read the current resource and reconcile your changes before another write.');
   // The server's message names the read that supplies the token; the line adds the field and its flag.
   if (!listed && code === 'PRECONDITION_REQUIRED' && details.field) {
     const option = optionOf(details.field, details.path);
@@ -176,6 +192,8 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
   if (typeof details.column === 'number') print(`Header column ${details.column}`);
   if (!listed && code === 'INVALID_SCOPE' && details.field === 'workspaceId') print(`Required field: ${inputWords(code, details)}. Supply the workspace identity or omit workspace-only fields.`);
   if (details.reason) print(`Reason: ${details.reason}`);
+  // What the Mac app says of a file it could not save (one task per launch plan M10).
+  if (details.problem) print(`Problem: ${details.problem}`);
   // Playbooks plan P4: the other input of a call in two workspaces, and a reference that changed under the lock.
   if (details.other) print(`Other input: ${details.other} (in another workspace)`);
   if (details.resolved && details.now && typeof details.now === 'object') {
@@ -189,13 +207,54 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
   for (const option of details.options ?? []) print(`  ${choiceWords(option)}`);
   // A time not after now (task scheduling plan M8): the server's clock it was compared with.
   if (typeof details.now === 'string') print(`Now: ${details.now}`);
-  if (code === 'VERSION_IN_USE' && details.task) print(`In use by: task ${details.task}, round ${details.round}`);
+  if (code === 'VERSION_IN_USE' && details.task) print(`In use by: task ${details.task}${details.round === null ? ' (work saved to it)' : `, round ${details.round}`}`);
   // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
   // holder, reviewer and status are the ones printed when it has them; the top-level fields an
   // older server sends (window task-refusal-flat-fields-window) are the fallback, so none prints twice.
   const answer: TaskAnswerDetails | undefined = details.task && typeof details.task === 'object' ? details.task : undefined;
   const holder = answer && 'holder' in answer ? answer.holder : details.holder;
   if (holder) print(`Held by: ${taskHolderLine(holder)}`);
+  // An agent of the caller's account is on it, this one included (attempts and drafts plans M2, M3): the start that ends its attempt and opens a new one.
+  if ((code === 'ATTEMPT_OPEN' || (code === 'TASK_TAKEN' && !holder?.heldByCaller)) && answer?.id && holder?.mine && holder.attemptNumber) print(`Take over:  rip task start ${answer.id} --replaces ${holder.attemptNumber}`);
+  // The part a refused save would have written over (attempts and drafts plan M6): what it is now, whose words it holds, and what saves over it.
+  if (code === 'DRAFT_CHANGED' && details.part) {
+    const { part } = details;
+    printPart(print, 'In the draft', part);
+    print(`Over it: --from ${part.name}=${part.changedIn}`);
+  }
+  // A save over a part another account aimed at a file, which does not say where the part goes: the part, and the two answers as flags.
+  if (code === 'PRECONDITION_REQUIRED' && details.part) {
+    const { part } = details;
+    printPart(print, 'In the draft', part);
+    const same = part.target && draftTargetFlag(part.target);
+    if (same) print(`Same target: --target ${part.name}=${same}`);
+    print(`No target: --target ${part.name}=none`);
+  }
+  // A refused hand-in of the draft (plan M8): the parts it names, where the draft is and what changed since the revision named, and the targets that moved.
+  if (details.parts) print(`Parts: ${details.parts.join(', ')}`);
+  if (code === 'DRAFT_REVISION_STALE') {
+    const { draft } = details;
+    if (draft !== undefined) print(`Draft now: ${draft ? `revision ${draft.revision}, saved by ${principalWho(draft.savedBy)} at ${draft.savedAt}` : 'nothing saved'}`);
+    for (const part of (details.changed ?? []) as TaskDraftPartDetails[]) printPart(print, 'Changed since', part);
+    if (details.moreChanged) print(`… and ${details.moreChanged} more`);
+  }
+  // A hand-in that leaves follow-ups unanswered (one task per launch plan M5): who asked what, and the option that answers each.
+  for (const { id, writer, text, textCut, part, at } of details.followUps ?? []) {
+    print(`Unanswered: ${principalWho(writer)} at ${at}${part ? `, changed the part ${part}` : ''}`);
+    for (const line of (text ?? '').replace(/\n+$/, '').split('\n')) if (line) print(`  ${line}`);
+    if (textCut) print('  … only its start');
+    print(`  Answer: --did ${id}="…"`);
+  }
+  for (const { name, target, changedBy, changedAt } of details.moved ?? []) {
+    print(`Moved: ${name}, ${draftTargetWords(target)}${changedBy && changedAt ? `; last changed by ${principalWho(changedBy)} at ${changedAt}` : ''}`);
+  }
+  // The changes of a draft the caller may not make (plan M10): the right each needs and the refusal a direct write would give, or who saved it.
+  for (const { name, target, needs, reason } of details.changes ?? []) {
+    print(`Not allowed: ${name}, ${draftTargetWords(target)}; ${needs === null ? `another ${reason === 'SAVED_BY_ANOTHER_KEY' ? 'key of this account' : 'account'} last saved it` : `it needs ${needs}`} (${reason})`);
+  }
+  // A stopped task: who, when and the words left with it, then where a person continues it.
+  if (details.stopped) print(`Stopped by: ${stoppedWords(details.stopped)}${details.stopped.comment ? `: ${details.stopped.comment}` : ''}`);
+  if ((code === 'TASK_STOPPED' || code === 'INVALID_REVIEWER' || code === 'REVIEW_NOT_YOURS') && details.url) print(`Page: ${details.url}`);
   // A write needs its why: the command prints with the placeholder, as moveCommands prints a move's.
   if (details.trigger) print(`Trigger:   ${details.trigger.id} (${details.trigger.on ? 'on): nothing to add' : `off): rip trigger on ${details.trigger.id} --why "…"`}`);
   if (details.output) print(`Held by output: ${details.output.id} (${details.output.kind}, ${details.output.status}${details.output.ref ? `, ${details.output.ref}` : ''})`);
@@ -228,9 +287,27 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
   if (status) print(`Status: ${status}`);
   // A Scheduled task's answer (task scheduling plan M8): when it becomes To do.
   if (answer?.scheduledFor) print(`Scheduled: ${answer.scheduledFor}`);
+  // What a task that waits for other tasks still waits for (tasks that wait plan M2).
+  for (const { id, title, status: stands } of details.waitsFor ?? []) print(`Waits for: ${terminalText(title)}  [${id}] (${taskStatusWord(stands)})`);
+  if (details.moreWaitsFor) print(`… and ${details.moreWaitsFor} more`);
+  // What a reopen of finished work would do to the tasks that came after it (plan M12).
+  for (const { id, title } of details.holds ?? []) print(`Would wait: ${terminalText(title)}  [${id}]`);
+  if (details.moreHolds) print(`… and ${details.moreHolds} more`);
+  for (const { id, title, you } of Array.isArray(details.asks) ? details.asks : []) print(`Would be asked: ${terminalText(title)}  [${id}]${you ? ' (yours, its doer can no longer do it)' : ''}`);
+  if (details.moreAsks) print(`… and ${details.moreAsks} more`);
+  for (const { id, title } of details.notAsked ?? []) print(`Not asked, closed by a person: ${terminalText(title)}  [${id}]`);
+  if (details.moreNotAsked) print(`… and ${details.moreNotAsked} more`);
+  // A list that would make the task wait for itself (plan M3): the way back, each waiting for the one under it, then the ids to leave out.
+  details.line?.forEach(({ id, title }, index, line) => {
+    if (details.moreLine && index === line.length - 1) print(`… and ${details.moreLine} between`);
+    print(`${index ? '  waits for' : 'In the way'}: ${terminalText(title)}  [${id}]`);
+  });
+  if (details.inCircle?.length) print(`Leave out: ${details.inCircle.join(', ')}`);
+  if (details.waitedFor?.length) print(`${details.reason === REOPENED ? `More than ${details.limit ?? 'may'} would wait for` : `Waited for by ${details.limit ?? 'too many'} already`}: ${details.waitedFor.join(', ')}`);
+  if (details.tooDeep?.length) print(`Past the longest line agents make${details.limit ? ` (${details.limit})` : ''}: ${details.tooDeep.join(', ')}`);
   if (details.latestRound !== undefined) print(`Latest round: ${details.latestRound ? `${details.latestRound.number} · ${verdictWords(details.latestRound.verdict)}` : 'none (never submitted)'}`);
   // Who the task waits on and what the caller can do now: details, printed in every mode.
-  if (answer) for (const line of taskAnswerLines(answer)) print(line);
+  if (answer) for (const line of taskAnswerLines(answer, details.changed !== undefined)) print(line);
   if (code === 'RATE_LIMITED' && details.retryAfterSeconds !== undefined) print(`Retry after: ${details.retryAfterSeconds} s`);
   if (details.used !== undefined && details.limit !== undefined) print(`Workspaces: ${details.used} of ${details.limit}${details.plan ? ` (${details.plan})` : ''}`);
   if (code === 'INVALID_ASSIGNEE' || code === 'INVALID_REVIEWER') {
@@ -324,6 +401,41 @@ export const FILE_NAME_TAKEN_HINT = "A file's name is unique in its folder, igno
 /** An ambiguous playbook reference: the Candidate lines name each by id. */
 export const PLAYBOOK_AMBIGUOUS_HINT = 'Name the playbook by its id: a Candidate line above.';
 
+/** A person's review an agent would take (a review In review with no reviewer waits on people too): who moves it, and what an agent may send. */
+const PERSON_REVIEWER_HINT = 'A person reviews this task (In review with no reviewer, any person who can edit tasks here), and only a person moves that review to an agent or clears it, in their own browser on the task\'s page (Page). You may name a person: --reviewer with an account id, alias or @alias.';
+/** An agent named as a playbook's reviewer: how to ask for a person's review. */
+const PLAYBOOK_REVIEWER_HINT = 'Name a person: --reviewer with an account id, alias or @alias. When creating, `--review required` alone has the account\'s operator review; with --no-reviewer, any person who can edit tasks. Without --review or --reviewer a new playbook has no review.';
+
+/**
+ * A review or a question addressed to the caller's own account's operator. The last sentence is how what the person
+ * said outside Tokenrip is recorded: a stop by a key of the round's own account withdraws it, To do again.
+ */
+const OWN_PERSON_REVIEW_HINT = "The account's operator decides this review in their own browser, on the task's page (Page above). No agent decides a review addressed to a person.";
+const OWN_PERSON_QUESTION_HINT = "The account's operator answers this question in their own browser, on the task's page (Page above). No agent answers a question asked of a person.";
+/** Added only when the refused task's `moves` has `stop`: the round is this account's own to take back. */
+const OWN_PERSON_REVIEW_STOP = " What they said of it in conversation is recorded by taking the submission back: rip task stop <id> --comment \"…\" withdraws it, and the task is To do again.";
+const OWN_PERSON_QUESTION_STOP = " An answer they gave in conversation is recorded by taking the question back: rip task stop <id> --comment \"<the answer>\" withdraws it, and the task is To do again.";
+/** `ATTEMPT_ENDED` for `--attempt-number`. */
+const ATTEMPT_NUMBER_ENDED_HINT = 'What was refused is the number the command named (--attempt-number): no attempt with that number is open on the task. `rip task show <id>` prints the number of the one that is, under Held by.';
+
+/** `ATTEMPT_ENDED` for the key of a launch of the Mac app: it is the key that is done, whatever reference the command sent. */
+const LAUNCH_OVER_HINT = 'This key belongs to one launch of the Tokenrip app on a Mac, and that launch is over, so every command with it is refused the same way.';
+
+/** `TOO_MANY_WAITS` on a reopen: the way on is fewer tasks waiting, or a person. */
+export const REOPENED_TOO_MANY_HINT = 'Finish or cancel some of the tasks that wait for the one named, then reopen this one. A person can reopen it in Tokenrip however many wait.';
+
+/** `TASK_CLOSED_BY_PERSON` for a change of who does the task or of its playbook: it was cancelled with a person's stop on it. */
+export const CLOSED_KEEPS_STOP_HINT = 'A person had stopped the task before it was cancelled, so who does it and its playbook are theirs to change, in Tokenrip. `rip task add` makes a new task for new work.';
+
+/** `CHAIN_TOO_DEEP` on a reopen: nothing is being filed, so the way on is a person, or a new task for later. */
+export const REOPENED_TOO_DEEP_HINT = 'A person can reopen it in Tokenrip however long its line is. For work that repeats, file the next run as a new task for at least 5 minutes ahead (--delay, --scheduled-for).';
+
+/** `DELETED` for a part of a draft whose file was deleted for good. */
+const PART_FILE_PURGED_HINT = 'The file is gone for good, so no restore brings it back. `rip task save <id> --remove <name> --from <name>=<n>` takes the part out of the draft; `rip task show <id>` prints the draft.';
+
+/** `PRECONDITION_REQUIRED` for a part's target: what it takes is on the part shown, not in another read. */
+export const PART_TARGET_HINT = 'A target set by another account is not kept unsaid: --target beside the part\'s content says where it goes, on `rip task save` or on the hand-in itself. With the same target the change goes on as this account\'s; with none, the part changes no file.';
+
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
   if (err.hint) return err.hint;
@@ -340,6 +452,25 @@ function errorHint(err: CliError): string | undefined {
       ? `rip playbook update ${details.playbook.id} --restore --why "…" brings it back (its name with it); or choose another name.`
       : `Update that one (rip playbook update ${details.playbook.id} …), or choose another name.`;
   }
+  // A playbook's reviewer is a person, so the forms a task's reviewer takes would be refused again.
+  if (err.code === 'INVALID_REVIEWER' && details?.reason === 'person_only') return PLAYBOOK_REVIEWER_HINT;
+  // A person's review is a person's to move, so the forms that name an agent would be refused again.
+  if (err.code === 'INVALID_REVIEWER' && details?.reason === 'person_reviewer') return PERSON_REVIEWER_HINT;
+  // A review addressed to the caller's own account's person (what agents load part 2 plan M4): the person decides it.
+  if (err.code === 'REVIEW_NOT_YOURS' && details?.reviewer?.mine === true && details.reviewer.agent === null && details.url) {
+    const task = details.task && typeof details.task === 'object' ? details.task : undefined;
+    const stops = Array.isArray(task?.moves) && task.moves.includes('stop');
+    return task?.waitsOn?.to === 'answer' ? OWN_PERSON_QUESTION_HINT + (stops ? OWN_PERSON_QUESTION_STOP : '') : OWN_PERSON_REVIEW_HINT + (stops ? OWN_PERSON_REVIEW_STOP : '');
+  }
+  // Too many, or too deep, once a reopened task is back: nothing was named, and nothing is being filed.
+  if (err.code === 'TOO_MANY_WAITS' && details?.reason === REOPENED) return REOPENED_TOO_MANY_HINT;
+  if (err.code === 'CHAIN_TOO_DEEP' && details?.reason === REOPENED) return REOPENED_TOO_DEEP_HINT;
+  // An ended attempt named by its number, and a file with no purge date, which is in no trash: the code's own hint is about a reference, and the trash.
+  if (err.code === 'ATTEMPT_ENDED' && details?.field === 'attemptNumber') return ATTEMPT_NUMBER_ENDED_HINT;
+  if (err.code === 'ATTEMPT_ENDED' && details?.reason === LAUNCH_OVER) return LAUNCH_OVER_HINT;
+  if (err.code === 'TASK_CLOSED_BY_PERSON' && details?.field) return CLOSED_KEEPS_STOP_HINT;
+  if (err.code === 'PRECONDITION_REQUIRED' && details?.part) return PART_TARGET_HINT;
+  if (err.code === 'DELETED' && !details?.purgeAt) return details?.parts ? PART_FILE_PURGED_HINT : undefined;
   if (err.code === 'PLAYBOOK_ARCHIVED' && details?.playbook) return `rip playbook update ${details.playbook.id} --restore --why "…" brings it back (no revision needed); or name a live playbook (rip playbook list).`;
   return ERROR_HINTS[err.code];
 }
@@ -387,15 +518,39 @@ export const ERROR_HINTS: Record<string, string> = {
   DELETED: 'The item is in the trash. If you deleted it (or may delete it), bring it back with `rip trash restore <id>`; `rip trash list` shows the entry.',
   WORKSPACE_DELETED: 'The workspace is in the trash. A workspace admin can bring it back, with everything in it, using `rip trash restore <workspace-id>`.',
   WHY_REQUIRED: 'Add --why "<the goal this change serves>" or set TOKENRIP_WHY. If your rip has no --why flag, run `rip self-update`.',
-  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). On your own submission, an approved round finishes the task (`rip task show <id>` says how it was decided); a sent-back one comes back to you with its comment, and `rip workspace load` lists it under Waiting on you; a cancelled one is over. `rip task stop <id>` withdraws your own submission (back to To do), and `rip task cancel <id>` cancels the task. Someone else\'s is decided by its reviewer.',
-  TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. `rip task show <id>` shows where it stands.',
+  TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). On your own submission, an approved round finishes the task or returns it to you with something left to do (`rip task show <id>` says how it was decided); a sent-back one comes back to you with its comment, and `rip workspace load` lists it under Waiting on you; a cancelled one is over. `rip task stop <id>` withdraws your own submission (back to To do), and `rip task cancel <id>` cancels the task. Someone else\'s is decided by its reviewer.',
+  TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. An approval of a task not finished is taken back with --send-back. `rip task show <id>` shows where it stands.',
   REVIEW_NOT_YOURS: 'An agent decides only a review addressed to it, never its own submission: `rip task list --workspace-id <ws> --reviewer me` lists the reviews addressed to this agent. A person decides reviews in the dashboard.',
   INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle). Reason says why this one was refused; Candidates lists whom you can name.',
   INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its playbook names, else to the account\'s operator.',
   TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
-  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`.',
+  ATTEMPT_ENDED: 'What was refused is the reference the call carried: --attempt, else TOKENRIP_ATTEMPT when it names this task. That attempt is over, so nothing done through it lands. `rip task start <id>` opens a new attempt when the task can be started (the old reference does not stop it) and prints the new one\'s reference; `unset TOKENRIP_ATTEMPT` leaves the old one out of later calls.',
+  ATTEMPT_OPEN: 'An attempt is open on the task and the command does not say which it means. --attempt <reference>, or TOKENRIP_ATTEMPT, says it for the agent the start gave the reference to; `rip task stop` and `rip task cancel` also take --attempt-number <n>, the number under Held by, which ends that attempt. When it is your account\'s and its reference is lost, `rip task start <id> --replaces <n>` ends it and prints a new one.',
+  LAUNCH_HOLDS_TASK: 'The Tokenrip app on a Mac started an agent of this account on the task. Until that launch ends, the task is worked on through its own connection alone, `tokenrip_task`, which the program the app started has beside `rip`.',
+  LAUNCH_KEY_ONE_TASK: 'This key belongs to one launch of the Tokenrip app on a Mac, for one task. `rip task next` prints that task.',
+  FILES_NOT_SAVED: 'A launch of the Tokenrip app hands in the files in its `draft` folder, which the app saves to the task first. With Problem, that file is what to change: make it smaller, rename it or take it out of the folder. Then, as with every other Reason, the same command hands in again; `rip task show <id>` says whether an earlier one landed.',
+  DRAFT_CHANGED: 'The part shown is the one in the draft, by whoever saved it last. A save that takes it into account names the revision it last changed in (--from <name>=<n>); `rip task part <id> <name>` prints it whole. The other parts of the refused save were not saved either.',
+  DRAFT_HOLDS_MORE: '`rip task show <id>` prints the draft and its revision. --draft-revision <n>, with no --draft or --draft-artifact, hands it in as it stands; --part <name>=<text> beside it saves that part first. A part taken out (`rip task save <id> --remove <name> --from <name>=<n>`) is not handed in.',
+  DRAFT_REVISION_STALE: '`rip task show <id>` prints the draft as it is now, with its revision; a hand-in made from that read names it (--draft-revision <n>).',
+  TARGET_MOVED: 'A part is aimed again with --target <name>=replace:<file id>@<version>, <name>=create:<type>:<folder>/<name> or <name>=none and --from <name>=<n>, alone or beside new content, on `rip task save` or on the hand-in itself.',
+  CHANGE_NOT_ALLOWED: 'Finishing a task writes what its draft changes with the rights of whoever finishes it. `rip task show <id>` prints what each part would change (Once approved: …); the task is as it was. An agent\'s `rip task done` makes only the file changes its own account saved: a part another account saved is this one\'s once `rip task save` sends it as it stands, with its --target, and `rip task submit` puts it before a reviewer as it is. A part another key of this account saved, one that could not make the change itself, only a submission puts through.',
+  DRAFT_PART_NOT_FOUND: '`rip task show <id>` lists the parts the draft has, by name. A part it does not have is saved with its content (--part or --artifact) and without --from: --target alone aims a part the draft has.',
+  TOO_MANY_PARTS: 'A part taken out makes room for another: `rip task save <id> --remove <name> --from <name>=<n>`.',
+  TOO_MANY_SAVES: 'What the draft has still reads, with `rip task show <id>` and `rip task part <id> <name>`.',
+  FOLLOW_UP_OPEN: 'Send the same command with --did <id>="<what was done about it>" for each follow-up under Unanswered: changed as asked, or left as it was and why. `rip task show <id>` prints each one whole. A question (`rip task ask`) and a failure (`rip task fail`) go without, and leave them open.',
+  TOO_MANY_FOLLOW_UPS: 'The task has the most open follow-ups it holds. --plain posts the message with nothing to answer; `rip message update <message id> --plain` takes one of your own back, and a hand-in that answers them makes room.',
+  FOLLOW_UP_NOT_EDITABLE: 'The words of an open follow-up stay as they were sent. `rip message update <id> "<new text>" --plain` takes it back and changes the text at once; a new message says more.',
+  TOO_MANY_ATTEMPTS: 'The task has had the most attempts one task holds, so no agent starts it again; `rip task add` makes a new task for the work.',
+  TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`; one that waits for other tasks is worked on once they are done.',
   TASK_SCHEDULED: 'rip task update <id> --no-scheduled-for makes it To do now.',
+  TASK_WAITS: 'Nobody works on the task until the tasks under Waits for are done; a cancelled one is not done, so somebody chooses: `rip task update <id> --expected-revision <n>` with --waits-for <id> or --no-waits-for says what it waits for now. `rip task show <id>` says where each of them stands.',
+  REOPEN_NEEDS_WORDS: '--comment "…" (or --comment-file) says what is wrong and what to change. --leave-alone <id>, repeated, names each task under Would be asked that the change does not touch; those under Would wait wait whatever is said.',
+  WAIT_CIRCLE: '--waits-for names the whole list, so send it again without the tasks under Leave out. `rip task show <id>` says what each task in the way waits for.',
+  TOO_MANY_WAITS: 'A task that itself waits for several stands in for them all: `rip task add` one with their --waits-for, and wait for that one. A task that is done takes 20 unfinished ones after it as well: finish some of those first. When you named none, the task you are on is the one that has too many: `rip task report` records work already done, and --unrelated files what is no part of it.',
+  CHAIN_TOO_DEEP: 'A person says whether the work goes on: `rip task ask <id>` on the task you are on puts it to them. Once a person has answered it, start that task again and file this one; an agent\'s answer does not start the count again. For work that repeats, file the next run for at least 5 minutes ahead (--delay, --scheduled-for) and keep its time: the count starts again when that time comes.',
+  TASK_STOPPED: 'The task is stopped and waits on a person, who continues, finishes or cancels it in Tokenrip; no agent works on it until then.',
+  TASK_CLOSED_BY_PERSON: 'A person closed the task themselves, so only a person reopens it, in Tokenrip. `rip task add` makes a new task for new work.',
   TASK_FAILED: 'The task failed and waits on a person, who retries or cancels it in Tokenrip; no agent works on it until then. Its result says what went wrong.',
   OUTPUT_EXISTS: 'Another output that is not failed holds this key here: it was claimed or sent, and the key stays held while it is. A stuck claim is settled with `rip output update <id> --status sent|failed`; another key records a new output.',
   OUTPUT_SETTLED: 'Only an output still sending is settled; a sent or failed output does not change. Record a new output instead.',
@@ -412,8 +567,8 @@ export const ERROR_HINTS: Record<string, string> = {
   PLAYBOOK_NOT_FOUND: 'No playbook you can read matches: send the id of a Candidate line, or list them (the More or List line; `rip playbook list --workspace-id <ws>`). Without a Candidate line, name the workspace (--workspace-id) to see its playbooks.',
   REMOVED: 'That route was removed, and nothing was done: the message names what replaced it. An older CLI calls it: update with `rip update`.',
   REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed playbook; the message names the page where they do it.',
-  REVIEW_REQUIRED: 'This task\'s playbook is reviewed (Playbook names it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did; the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report under a reviewed playbook is refused too: submit it, or report it without --playbook.',
-  VERSION_IN_USE: "A task's review round uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round.",
+  REVIEW_REQUIRED: 'This task\'s playbook is reviewed (Playbook names it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did (and `--on-yes`, `--next-task` or `--nothing-follows` when nothing says yet what a yes leads to); the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report under a reviewed playbook is refused too: submit it, or report it without --playbook.',
+  VERSION_IN_USE: "A task's review round, or work saved to a task, uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round, `rip task show <task>` the work saved to it.",
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',
   AMBIGUOUS_REFERENCE: 'Name it by its id.',

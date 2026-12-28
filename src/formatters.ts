@@ -1,4 +1,6 @@
+import type { TaskFailureHow } from './errors.js';
 import { loadTeams } from './teams.js';
+import { ACCOUNT_DECIDED_SCAN, ACCOUNT_DECIDED_WINDOW_DAYS } from './errors.js';
 
 export type Formatter = (data: Record<string, unknown>) => string;
 
@@ -83,8 +85,8 @@ function forkSourceLine(value: unknown): string | null {
  * the same way: the server puts a file's name there.
  */
 export function fileLabel(file: { name?: unknown; title?: unknown } | null | undefined): string {
-  if (typeof file?.name === 'string' && file.name) return file.name;
-  if (typeof file?.title === 'string' && file.title) return file.title;
+  if (typeof file?.name === 'string' && file.name) return terminalText(file.name);
+  if (typeof file?.title === 'string' && file.title) return terminalText(file.title);
   return 'Untitled';
 }
 
@@ -325,7 +327,7 @@ export const formatVersionsPruned: Formatter = (data) => {
   const removed = Number(data.removed);
   const remaining = Number(data.versionCount);
   const inUse = Number(data.keptInUse ?? 0);
-  const kept = `${remaining} version${remaining === 1 ? '' : 's'} left${inUse > 0 ? `; ${inUse} kept because a review round uses ${inUse === 1 ? 'it' : 'them'}` : ''}`;
+  const kept = `${remaining} version${remaining === 1 ? '' : 's'} left${inUse > 0 ? `; ${inUse} kept because a task uses ${inUse === 1 ? 'it' : 'them'}` : ''}`;
   if (removed === 0) return `No old versions to delete from artifact ${data.artifactId} (${kept})`;
   return `Deleted ${removed} old version${removed === 1 ? '' : 's'} from artifact ${data.artifactId}, freeing ${formatDecimalBytes(Number(data.freedBytes))} (${kept})`;
 };
@@ -404,6 +406,8 @@ interface ArtifactTaskView {
   id: string;
   title: string;
   status: string;
+  /** It is stopped: To do, and no agent works on it until a person continues it. Older servers send none. */
+  stopped?: boolean;
   made: boolean;
   result: boolean;
 }
@@ -422,7 +426,7 @@ function taskRelationship(task: ArtifactTaskView): string {
 function artifactTaskLines(tasks: ArtifactTaskView[] | undefined, total: number | undefined): string[] {
   if (!Array.isArray(tasks) || tasks.length === 0) return [];
   const count = total ?? tasks.length;
-  const lines = [`  Tasks:       ${count}`, ...tasks.map((task) => `    ${task.status} · ${taskRelationship(task)} · ${task.title} (${task.id})`)];
+  const lines = [`  Tasks:       ${count}`, ...tasks.map((task) => `    ${task.status}${task.stopped ? ' (stopped)' : ''} · ${taskRelationship(task)} · ${task.title} (${task.id})`)];
   if (count > tasks.length) lines.push(`    … and ${count - tasks.length} more`);
   return lines;
 }
@@ -538,6 +542,32 @@ export const formatArtifactMetadata: Formatter = (data) => {
   lines.push(...contentLinksLines(data.contentLinks));
   return lines.join('\n');
 };
+
+/**
+ * A text as one short part of a row: its words while they fit in `max` characters, then ` …` when any was left
+ * out, apart from what precedes it so it never reads as part of a URL or an id. A word is cut only when it is
+ * longer than `max` by itself, as a text written without spaces is, and never inside an unbroken run of plain
+ * ASCII characters, which may be an address, an id or a hash: the cut falls at the run's start, or after the run
+ * when it opens the row.
+ */
+function shortWords(text: string, max: number): string {
+  let line = '';
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const before = line ? `${line} ` : '';
+    const room = max - [...before].length;
+    if ([...word].length > room) {
+      let kept = '';
+      // Each run of plain characters whole, every other character by itself.
+      for (const piece of [...word].length > max ? word.match(/[!-~]+|[^!-~]/gu) ?? [] : []) {
+        if ((line || kept) && [...kept, ...piece].length > room) break;
+        kept += piece;
+      }
+      if (kept !== word) return `${kept ? `${before}${kept}` : line} …`;
+    }
+    line = `${before}${word}`;
+  }
+  return line;
+}
 
 /**
  * A long text as one list line (agent call friction plan M5: a version description holds up to 64,000
@@ -830,7 +860,7 @@ interface NoticeReach {
    * The Mac channel (local agents plan M6), only while one is registered: the program the Tokenrip app
    * there starts (`claude_code`, `codex`, `antigravity`), its state and why it paused (`signed_out`,
    * `not_installed`, `cannot_start`), whether it asks its person first (`asks_first`, `by_itself`), the
-   * Mac's own name and when the app there last asked for its wakes. Only the agent and its person read it.
+   * Mac's own name and when the app there last read its work. Only the agent and its person read it.
    */
   app?: {
     harness?: string; state?: 'active' | 'paused'; pausedAt?: string | null; pauseReason?: string | null;
@@ -883,7 +913,7 @@ function endpointHostAndHeader(endpoint: NonNullable<NoticeReach['endpoint']>): 
  * note words the reason. A paused endpoint resumes when a test is delivered (or it is set again).
  */
 function endpointRung(endpoint: NoticeReach['endpoint'], appInUse = false): string {
-  // While the Tokenrip app on the Mac starts the agent, an endpoint registered now would come first and take its wakes.
+  // While the Tokenrip app on the Mac starts the agent, an endpoint registered now would come first and be called instead.
   if (!endpoint) {
     return appInUse
       ? 'none (one registered now would be called instead of the Tokenrip app: rip notify endpoint set <address> --header-env <VAR>)'
@@ -912,7 +942,7 @@ const APP_START_RULE_WORDS: Readonly<Record<string, string>> = { asks_first: 'as
 const APP_PAUSE_WORDS: Readonly<Record<string, (harness: string) => string>> = {
   signed_out: (harness) => `${harness} is signed out on that Mac`,
   not_installed: (harness) => `${harness} is no longer installed on that Mac`,
-  cannot_start: (harness) => `three runs of ${harness} in a row could not start or ended in an error`,
+  cannot_start: (harness) => `three starts of ${harness} in a row failed on that Mac, or ${harness} there is older than the app can start`,
 };
 
 const wordFor = (table: Readonly<Record<string, string>>, value: string | undefined) =>
@@ -926,8 +956,8 @@ function appPauseWords(app: NonNullable<NoticeReach['app']>): string {
 
 /**
  * The Mac rung: the Mac's name, the program, the start rule and when the Mac was last seen, then its
- * state (paused: since when and why, in words), and its last wake. Facts only: the server's note says
- * what resumes it, which the person does on that Mac, not the agent.
+ * state (paused: since when and why, in words). No wake goes to a Mac, so none is shown but the last one an older
+ * server answers. Facts only: the server's note says what resumes it, which the person does on that Mac, not the agent.
  */
 function appRung(app: NonNullable<NoticeReach['app']>): string {
   const head = `the Tokenrip app on ${app.deviceName ?? '?'}, ${wordFor(APP_HARNESS_WORDS, app.harness)}, ${wordFor(APP_START_RULE_WORDS, app.startRule)}${app.lastSeenAt ? `, Mac last seen ${app.lastSeenAt}` : ''}`;
@@ -938,7 +968,7 @@ function appRung(app: NonNullable<NoticeReach['app']>): string {
   } else {
     parts.push(app.state ?? 'active');
   }
-  parts.push(app.lastWake?.result ? lastWakeWords(app.lastWake) : 'no wake yet');
+  if (app.lastWake?.result) parts.push(lastWakeWords(app.lastWake));
   return parts.join(' · ');
 }
 
@@ -975,8 +1005,8 @@ function reachLadderLines(reach: NoticeReach, agent: NoticeSettingsView['agent']
   ];
   if (agent) {
     lines.push(agent.tellPerson
-      ? "  tell person: on (the account's operator is emailed once when Tokenrip cannot wake this agent)"
-      : "  tell person: off (the account's operator is not emailed when Tokenrip cannot wake this agent)");
+      ? "  tell person: on (the account's operator is emailed once when Tokenrip cannot wake this agent or it has not started its work)"
+      : "  tell person: off (the account's operator is not emailed when Tokenrip cannot wake this agent or it has not started its work)");
   }
   if (reach.toldAt !== undefined) lines.push(`  person told: ${reach.toldAt ?? 'no'}`);
   if (reach.note) lines.push(`  ${reach.note}`);
@@ -1011,11 +1041,11 @@ function noticeMailboxLine(agent: NonNullable<NoticeSettingsView['agent']>): str
 }
 
 /**
- * Under an agent's overrides: when its own settings do nothing yet. Without `reach` (a server from before
+ * Under an agent's overrides: what its own settings do as it is reached now. Without `reach` (a server from before
  * endpoints), they act once it confirms a mailbox. With it, they follow the channel: an agent woken by
- * its endpoint, started by the Tokenrip app on the account's operator's Mac, or woken by its mailbox is told itself,
- * every type (wake and follows plan M4; local agents plan M6); one `paused` or `none` is not, and its
- * work waits until it checks.
+ * its endpoint or its mailbox is told itself, every type (wake and follows plan M4); for one the Tokenrip app on the
+ * account's operator's Mac starts, `addressed` off or once a day makes that app ask first, `mentions` off or once a day means
+ * a message that names it opens no task, and no other type does anything (one task per launch plans M16 and M17); one `paused` or `none` is not told, and its work waits until it checks.
  */
 function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach: NoticeReach | undefined, overrides: NoticeSettingsView['overrides']): string | null {
   const on = overrides.filter((o) => o.delivery !== 'off');
@@ -1024,8 +1054,22 @@ function overrideWarning(agent: NonNullable<NoticeSettingsView['agent']>, reach:
       ? "These take effect only once this agent confirms a mailbox (rip notify mailbox <address>). Until then, work waiting on it goes to the account's operator, by their addressed setting, which --for-person changes."
       : null;
   }
-  if (reach.channel === 'mailbox' || reach.channel === 'app' || reach.channel === 'endpoint' || !on.length) return null;
-  return "These take effect only while this agent has an endpoint, the Tokenrip app on the account's operator's Mac or a confirmed mailbox in use (rip notify endpoint set, rip notify mailbox <address>). Until then, work waiting on it waits until it checks.";
+  const wakeable = 'only while this agent has an endpoint or a confirmed mailbox in use (rip notify endpoint set, rip notify mailbox <address>)';
+  if (reach.channel === 'app') {
+    const lines: string[] = [];
+    if (overrides.some((o) => o.type === 'addressed' && o.delivery !== 'soon')) {
+      lines.push("Where addressed is off or digest, each start of this agent waits for a yes on the account's operator's Mac, even when the Tokenrip app there starts it by itself elsewhere.");
+    }
+    if (overrides.some((o) => o.type === 'mentions' && o.delivery !== 'soon')) {
+      lines.push('Where mentions is off or digest, a message that names this agent opens no task for it: it reads the message inside its next task.');
+    }
+    if (on.some((o) => o.type !== 'addressed' && o.type !== 'mentions')) {
+      lines.push(`Settings for messages and followed changes act ${wakeable}: the app starts it on tasks only, and anything else shows when it checks.`);
+    }
+    return lines.join(' ') || null;
+  }
+  if (reach.channel === 'mailbox' || reach.channel === 'endpoint' || !on.length) return null;
+  return `These take effect ${wakeable}. Until then, work waiting on it waits until it checks.`;
 }
 
 /** `rip notify`, `rip notify set`, `rip notify digest` — whose settings, the digest, the defaults and what differs. */
@@ -1598,6 +1642,8 @@ export interface TaskHolderView {
   leaseExpiresAt: string | null;
   mine: boolean;
   heldByCaller: boolean;
+  /** The number of the attempt that is open; null: a hold taken before attempts were numbered. Absent from an older server. */
+  attemptNumber?: number | null;
   /** Sent only when true: Tokenrip itself holds it, doing a routine (file assessments and cleanup plan M4); no key, no lease. */
   tokenrip?: true;
 }
@@ -1610,9 +1656,9 @@ function holderWho(holder: TaskHolderView): string {
   });
 }
 
-/** The holder in who-words, with since and an agent hold's lease. */
+/** The holder in who-words, with since, an agent hold's lease and the number of its attempt. */
 export function taskHolderLine(holder: TaskHolderView): string {
-  return `${holderWho(holder)} since ${holder.since}${holder.leaseExpiresAt ? `, lease until ${holder.leaseExpiresAt}` : ''}`;
+  return `${holderWho(holder)} since ${holder.since}${holder.leaseExpiresAt ? `, lease until ${holder.leaseExpiresAt}` : ''}${holder.attemptNumber ? `, attempt ${holder.attemptNumber}` : ''}`;
 }
 
 /**
@@ -1702,16 +1748,19 @@ function deciderWords(r: Record<string, any>): string {
   return r.decidedBy ? ` by ${principalWho(r.decidedBy as TaskPrincipalView)}` : '';
 }
 
+/** An approval that went on as finished work was reopened (`approvalKept`, tasks that wait plan M12): nobody handed anything in, so it is no review. */
+const KEPT = 'approval kept';
+
 /** `waitsOn.to` in words, after "to". */
 const WAITS_ON_TO_WORDS: Record<string, string> = {
-  do: 'do it', decide: 'decide', answer: 'answer', finish: 'finish', retry: 'retry or cancel it', arrive: 'arrive',
+  do: 'do it', decide: 'decide', answer: 'answer', finish: 'finish', retry: 'retry or cancel it', continue: 'continue or cancel it', arrive: 'arrive', choose: 'say what it waits for now',
 };
 
 /**
  * Who a task waits on and why, from the server's `waitsOn` (task turns plan M7): "~alek to decide",
  * "anyone (you) to do it". `who` names the field of the same task that holds the principal, read in
- * the who-words that field prints in elsewhere. An unaddressed review reads "any person who can edit
- * tasks": only a person decides one. "(you)" marks a task waiting on the reader, unless the who-words
+ * the who-words that field prints in elsewhere. An unaddressed review, a failed task and a stopped one read
+ * "any person who can edit tasks": only a person decides, retries or continues one. "(you)" marks a task waiting on the reader, unless the who-words
  * already say so ("You …", "… this agent"). Null when the task waits on no one (finished) or the
  * server sent no `waitsOn`.
  */
@@ -1719,14 +1768,29 @@ export function waitsOnWords(t: Record<string, any>): string | null {
   const waits = t.waitsOn;
   if (!waits || typeof waits !== 'object') return null;
   let who: string;
-  if (waits.who === 'anyone') who = waits.to === 'decide' || waits.to === 'answer' || waits.to === 'retry' ? 'any person who can edit tasks' : 'anyone';
+  // A task it waits for was cancelled: whoever can edit tasks, an agent too, says what it waits for now.
+  if (waits.to === 'choose') who = 'anyone who can edit tasks';
+  else if (waits.who === 'anyone') who = ['decide', 'answer', 'retry', 'continue'].includes(waits.to) ? 'any person who can edit tasks' : 'anyone';
   else if (waits.who === 'holder' && t.holder) who = holderWho(t.holder as TaskHolderView);
   else if ((waits.who === 'assignee' || waits.who === 'reviewer') && t[waits.who]) who = principalWho(t[waits.who] as TaskPrincipalView);
   // A Scheduled task waits on its time, not on anyone (task scheduling plan M8).
   else if (waits.who === 'schedule') who = 'its scheduled time';
+  // Nor does one that waits for other tasks (tasks that wait plan M2).
+  else if (waits.who === 'tasks') who = 'other tasks';
   else who = `its ${waits.who}`;
   const marked = waits.you && !who.startsWith('You') && !who.endsWith('this agent');
   return `${who}${marked ? ' (you)' : ''} to ${WAITS_ON_TO_WORDS[waits.to] ?? waits.to}`;
+}
+
+/**
+ * Since when a task has waited on whoever's turn it is, and when that agent was told of it: ` · since <time> · told at
+ * <time>`, from the `since` and `toldAt` of a task's `waitsOn` or of a task the check lists. Empty while nobody's turn
+ * runs (work in progress says since when beside its holder), for a task an agent filed for itself, and from an older
+ * server, which sends neither.
+ */
+function waitingSinceWords(turn: { since?: unknown; toldAt?: unknown } | null | undefined): string {
+  if (typeof turn?.since !== 'string') return '';
+  return ` · since ${turn.since}${typeof turn.toldAt === 'string' ? ` · told at ${turn.toldAt}` : ''}`;
 }
 
 /**
@@ -1740,23 +1804,75 @@ function waitsForAnswer(t: Record<string, any>): boolean {
 }
 
 /**
+ * What a submission hands in, as the read lets it be sent (attempts and drafts plan M8): a text of its own, with the
+ * draft's revision over one that waits for review, and where a person last saved a part of the draft (a reviewer's edit,
+ * after a send back); or, where the draft holds work saved under names of its own, which
+ * a text alone is refused over, that draft as it stands. A write's receipt carries no draft: a task sent back then names the
+ * revision with no number, since its reviewer may have edited it, and the task's read supplies it. A refused move's answer
+ * carries neither draft nor round, so a submission printed from it may be refused for the revision, which says so.
+ */
+function submitWith(t: Record<string, any>): string {
+  const parts = (t.draft?.parts ?? []) as { name: string; savedBy?: { agent?: unknown; tokenrip?: boolean } | null }[];
+  const named = ` --draft-revision ${t.draft?.revision ?? t.draftRevision ?? "<the draft's revision>"}`;
+  if (parts.some(({ name }) => !/^(?:draft|file-(?:[1-9]|10))$/.test(name))) return named;
+  const unsaved = t.draft === null || t.draftRevision === null || (t.draft === undefined && t.draftRevision === undefined && waitsForAnswer(t));
+  const byPerson = parts.some(({ savedBy }) => savedBy?.agent === null && !savedBy.tokenrip);
+  const unseen = t.draft === undefined && t.latestRound && verdictOf(t.latestRound) === 'sent_back';
+  return ` --draft-file <path>${byPerson || unseen || (t.status === 'review' && !unsaved) ? named : ''}`;
+}
+
+/** A follow-up of a task as its whole read and its start carry it (one task per launch plan M5): `answer` null while it is open. */
+interface FollowUpView {
+  id: string;
+  writer: TaskPrincipalView;
+  role: string | null;
+  text: string | null;
+  part: string | null;
+  at: string;
+  seenAt: string | null;
+  answer: { did: string; at: string } | null;
+}
+const openFollowUps = (t: Record<string, any>): FollowUpView[] => ((t.followUps ?? []) as FollowUpView[]).filter(({ answer }) => !answer);
+
+/** What a hand-in answers, an option for each follow-up open on the task: by its id where the read lists them, else one to repeat. */
+function answersWith(t: Record<string, any>): string {
+  if (!t.followUpsOpen) return '';
+  const open = openFollowUps(t);
+  return open.length ? open.map(({ id }) => ` --did ${id}="…"`).join('') : ' --did <follow-up id>="…"';
+}
+
+/**
  * The commands that make each move the server lists in `moves`, each one runnable as written once
  * its placeholders are filled (no task move needs a why: call friction sweep plan M2), and decide prints its two choices as two
- * commands, never joined by `|`, which a shell reads as a pipe. A question's decide is its answer
+ * commands, never joined by `|`, which a shell reads as a pipe. Submit prints its two answers to what a yes
+ * leads to when this read says neither the task nor a rule answers it. A question's decide is its answer
  * (agent requests to a person plan M6): by a choice's number, unless the round offers none, or in words.
  * A refused move's answer carries no revision, so decide then shows `<revision>`: the task's read
- * supplies it. A move this CLI does not know prints as its word.
+ * supplies it. Submit and done answer each follow-up open on the task ({@link answersWith}). A draft that changes files of the workspace carries what finishing covers (`draft.covers`, attempts and
+ * drafts plan M10): approve and done then name the draft too, as the server writes what it changes. An approval or a
+ * completion refused because what it covers changed (`reviewChanged`) prints that read in its command's place: the
+ * revision may not have moved, so the command without `--covers` would finish what changed unseen. A move this CLI does not know prints as its word.
  */
-function moveCommands(move: string, t: Record<string, any>): string[] {
+function moveCommands(move: string, t: Record<string, any>, reviewChanged: boolean): string[] {
   const id = t.id ?? '<id>';
+  // A draft that changes files: what finishing covers, and the revision that names it.
+  const changes = typeof t.draft?.covers === 'string' ? t.draft as { covers: string; revision: number } : null;
+  const draftNamed = changes ? ` --draft-revision ${changes.revision}` : '';
   switch (move) {
     case 'start': return [`rip task start ${id}`];
     case 'stop': return [`rip task stop ${id}`];
-    case 'complete': return [`rip task done ${id}`];
+    case 'complete': return [reviewChanged ? `rip task show ${id}` : `rip task done ${id}${changes ? `${draftNamed} --covers ${changes.covers}` : ''}${answersWith(t)}`];
     case 'fail': return [`rip task fail ${id} --result "…"`];
     case 'cancel': return [`rip task cancel ${id}`];
     case 'reopen': return [`rip task reopen ${id}`];
-    case 'submit': return [`rip task submit ${id} --draft-file <path>`];
+    case 'submit': {
+      const submit = `rip task submit ${id}${submitWith(t)}${answersWith(t)}`;
+      // The submission says what a yes leads to, unless the last one did, that nothing does included (a line struck with its yes said it once), or a
+      // task that waits for it or a rule of its playbook does (`whenDone`).
+      const said = t.latestRound?.nothingFollows || (t.latestRound?.onYes && !t.latestRound.onYesSkipped);
+      const unsaid = !said && Array.isArray(t.whenDone) && t.whenDone.length === 0;
+      return unsaid ? [`${submit} --on-yes "<what you will do on this task after a yes>"`, `${submit} --nothing-follows`] : [submit];
+    }
     case 'ask': return [`rip task ask ${id} --question "…"`];
     case 'decide': {
       const expected = `--expected-revision ${t.revision ?? '<revision>'}`;
@@ -1765,7 +1881,13 @@ function moveCommands(move: string, t: Record<string, any>): string[] {
         const words = `rip task decide ${id} --answer --comment "…" ${expected}`;
         return Array.isArray(options) && options.length === 0 ? [words] : [`rip task decide ${id} --answer --option <n> ${expected}`, words];
       }
-      return [`rip task decide ${id} --approve ${expected}`, `rip task decide ${id} --send-back --comment "…" ${expected}`];
+      const sendBack = `rip task decide ${id} --send-back --comment "…" ${expected}`;
+      // Approved and not finished: there is only the yes to take back.
+      if (t.status !== undefined && t.status !== 'review') return [sendBack];
+      // What a yes covers, as this read shows it: sent back, the approval is refused when any of it changed since.
+      const covers = typeof t.latestRound?.covers === 'string' ? ` --covers ${t.latestRound.covers}` : '';
+      const approve = reviewChanged ? `rip task show ${id}` : `rip task decide ${id} --approve ${expected}${covers}${draftNamed}`;
+      return [approve, sendBack];
     }
     case 'report': return [`rip task report ${id} --result "…"`];
     default: return [move];
@@ -1773,31 +1895,54 @@ function moveCommands(move: string, t: Record<string, any>): string[] {
 }
 
 /**
- * The task's answer as lines (`rip task show`, and a refused move's `task`): `Waits on:` (with
- * `Blocked:` when the reader's sign-in cannot make the move expected of it) and `You can:`, each
+ * The task's answer as lines (`rip task show`, and a refused move's `task`): `Waits on:` (since when, and when its
+ * agent was told: {@link waitingSinceWords}), `Blocked:` when the reader's sign-in cannot make the move expected of it,
+ * and `You can:`, each
  * open move as its command (decide as its two) in the order sent, or "nothing right now". A field the server did not
- * send prints no line, so an older server prints none.
+ * send prints no line, so an older server prints none. `reviewChanged`: the answer of an approval or a completion refused
+ * because what it covers changed ({@link moveCommands}).
  */
-export function taskAnswerLines(t: Record<string, any>): string[] {
+export function taskAnswerLines(t: Record<string, any>, reviewChanged = false): string[] {
   const lines: string[] = [];
   const waits = waitsOnWords(t);
-  if (waits) lines.push(`Waits on:   ${waits}`);
+  if (waits) lines.push(`Waits on:   ${waits}${waitingSinceWords(t.waitsOn)}`);
   if (waits && t.waitsOn.blocked) lines.push(`Blocked:    this sign-in cannot make that move (${t.waitsOn.blocked})`);
   if (Array.isArray(t.moves)) {
     const moves = t.moves as string[];
-    if (moves.length) lines.push('You can:', ...moves.flatMap((move) => moveCommands(move, t)).map((command) => `  ${command}`));
+    if (moves.length) lines.push('You can:', ...moves.flatMap((move) => moveCommands(move, t, reviewChanged)).map((command) => `  ${command}`));
     else lines.push('You can:    nothing right now');
   }
   return lines;
 }
 
+/** A stop as the server sends it (stop and silence plan M1): `comment` is the words left with it, null for none. */
+interface TaskStoppedView {
+  at: string;
+  by: TaskPrincipalView | null;
+  comment?: string | null;
+}
+
+/** Who stopped a task and when: "~alek at <time>". */
+export function stoppedWords(stopped: TaskStoppedView): string {
+  return `${stopped.by ? principalWho(stopped.by) : 'someone'} at ${stopped.at}`;
+}
+
+/** The stop of a task that has one; null when it is not stopped, or an older server sends none. */
+const stopOf = (t: Record<string, any>): TaskStoppedView | null => (t.stopped && typeof t.stopped === 'object' ? t.stopped : null);
+
+/** The most characters of a stop's words in a row: `rip task show` prints them whole. */
+const STOP_WORDS_IN_ROW = 60;
+
 /**
- * Who a listed task is with, after its latest round. From a server that sends `waitsOn`: who it
+ * Who a listed task is with, after its latest round and, on a stopped one, who stopped it, when and the start of the
+ * words left with it. From a server that sends `waitsOn`: who it
  * waits on and why (a finished task, which waits on no one, keeps who it was for). From an older
  * one: its holder, who an In review task waits on, or who it is for.
  */
 function taskWho(t: Record<string, any>): string {
   const parts: string[] = t.latestRound ? [roundWords(t.latestRound)] : [];
+  const stop = stopOf(t);
+  if (stop) parts.push(`stopped by ${stoppedWords(stop)}${stop.comment ? `: ${terminalText(shortWords(stop.comment, STOP_WORDS_IN_ROW))}` : ''}`);
   // A Scheduled task (task scheduling plan M8): when it becomes To do, and who it is for.
   if (t.status === 'scheduled' && typeof t.scheduledFor === 'string') {
     parts.push(`at ${scheduledWords(t.scheduledFor)}`);
@@ -1805,6 +1950,13 @@ function taskWho(t: Record<string, any>): string {
     return parts.join(' · ');
   }
   const waits = waitsOnWords(t);
+  // A Waiting task (tasks that wait plan M3): the time it keeps, and who it is for, as a Scheduled one says them.
+  if (t.status === 'waiting') {
+    if (waits) parts.push(`waits on ${waits}`);
+    if (typeof t.scheduledFor === 'string') parts.push(`not before ${scheduledWords(t.scheduledFor)}`);
+    if (t.assignee) parts.push(`for ${principalWho(t.assignee as TaskPrincipalView)}`);
+    return parts.join(' · ');
+  }
   if (waits) parts.push(`waits on ${waits}`);
   else if (t.holder && !('waitsOn' in t)) parts.push(holderWho(t.holder as TaskHolderView));
   else if (t.status === 'review' && !('waitsOn' in t)) parts.push(`waiting on ${t.reviewer ? principalWho(t.reviewer as TaskPrincipalView) : 'anyone'}`);
@@ -1833,7 +1985,7 @@ function taskLabels(t: Record<string, any>): string {
   return Array.isArray(t.labels) ? (t.labels as string[]).join(', ') : '';
 }
 
-/** `rip task list` — one row per task: the status as sent, its playbook, title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id and its labels. */
+/** `rip task list` — one row per task: the status as sent, its playbook, title, then who it waits on and why (an older server: who holds it, who it waits on, or who it is for), the id, how many follow-ups are open on it when any are, and its labels. */
 export const formatTaskList: Formatter = (data) => {
   const tasks = ((data as any).tasks ?? []) as Array<Record<string, any>>;
   const nextCursor = (data as any).nextCursor as string | null;
@@ -1841,7 +1993,8 @@ export const formatTaskList: Formatter = (data) => {
   const lines = tasks.map((t) => {
     const who = taskWho(t);
     const labels = taskLabels(t);
-    return `${String(t.status).padEnd(9)} ${taskPlaybookColumn(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${labels ? `  ${labels}` : ''}`;
+    const open = t.followUpsOpen ? `  ${t.followUpsOpen} ${t.followUpsOpen === 1 ? 'follow-up' : 'follow-ups'} open` : '';
+    return `${String(t.status).padEnd(9)} ${taskPlaybookColumn(t).padEnd(24)} ${String(t.title).slice(0, 60).padEnd(60)} ${who.padEnd(70)} [${t.id}]${open}${labels ? `  ${labels}` : ''}`;
   });
   // The cursor only encodes the active order's key, so it has to be replayed against the
   // same filters — printing a bare command would silently paginate a different query.
@@ -1850,20 +2003,148 @@ export const formatTaskList: Formatter = (data) => {
 };
 
 /**
- * The approved round's final text is labelled by the status: the task's result (Done, where an
- * approval leaves it), or the text alone (To do or Doing, on a task approved before an approval
- * finished it; Cancelled). The exact characters are `approvedRound.final.text` in `--json`; this
- * prints them indented.
+ * The yes a task that is not finished stands on (tasks that wait plan M9): who gave it and when, and, when a later round (a
+ * question) stands where the reader would find them, what was said with it and what its submitter does on it. Last, whose change of
+ * the draft it does not cover.
  */
-function finalTextLabel(status: unknown, number: number): string {
-  if (status === 'done') return `Approved text (round ${number}, the result):`;
-  return `Approved text (round ${number}):`;
+function standingYesLines(t: Record<string, any>): string[] {
+  const yes = t.approvedRound;
+  if (!yes?.at || t.status === 'done' || t.status === 'cancelled') return [];
+  const lines = ['', `Approved, not finished: round ${yes.number}${yes.by ? ` by ${principalWho(yes.by as TaskPrincipalView)}` : ''} at ${yes.at}`];
+  if (t.latestRound?.number !== yes.number) {
+    if (yes.words) lines.push('  Comment:', ...indented(yes.words, '    '));
+    if (yes.onYes) lines.push('  On a yes:', ...indented(yes.onYes, '    '));
+  }
+  // Said at the pickup, before the work is done: whoever takes the task over is refused such a finish.
+  lines.push('  If its playbook requires review and somebody other than the approver, or whoever they left the task for, changes the draft: submit it.');
+  return lines;
 }
 
 /** A version as a round names it: "v3 (<id>)". */
 function versionWords(version: { id: string; number: number } | null | undefined): string {
   return version ? `v${version.number} (${version.id})` : '-';
 }
+
+/** A part of the work saved to a task (attempts and drafts plan M6), as a read, a save's receipt and a refused save name it. */
+export interface DraftPartView {
+  name: string;
+  changedIn: number;
+  savedBy?: TaskPrincipalView;
+  savedAt?: string;
+  kind: string;
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  text?: string | null;
+  textCut?: boolean;
+  artifact?: { id: string; name?: string; title?: string | null; version?: { id: string; number: number | null }; inTrash?: boolean } | null;
+  target?: Record<string, any> | null;
+}
+
+/** What a part is: a file of the workspace at its version, else its media type and size. */
+export function draftPartKind(part: Pick<DraftPartView, 'kind' | 'mimeType' | 'sizeBytes' | 'artifact'>): string {
+  if (part.kind === 'removed') return 'taken out of the draft';
+  if (part.kind === 'file') {
+    if (!part.artifact) return 'a workspace file (deleted)';
+    const { id, version, inTrash } = part.artifact;
+    return `the workspace file ${fileLabel(part.artifact)}  [${id}]${version ? `  ${version.number === null ? version.id : `v${version.number} (${version.id})`}` : ''}${inTrash ? ', in the trash' : ''}`;
+  }
+  return [part.mimeType ? terminalText(part.mimeType) : null, typeof part.sizeBytes === 'number' ? fileSizeWords(part.sizeBytes) : null].filter(Boolean).join(', ') || part.kind;
+}
+
+/** A part as one line: its name, what it is, the revision it last changed in (the `--from` of a save over it) and whose words it holds. */
+export function draftPartWords(part: DraftPartView): string {
+  return `${part.name}  ${draftPartKind(part)}, last changed in ${part.changedIn}${part.savedBy ? ` by ${principalWho(part.savedBy)}` : ''}`;
+}
+
+/** What approving a part would change in the workspace, and whether what it was aimed at has moved since. */
+export function draftTargetWords(target: Record<string, any>): string {
+  if (target.kind === 'replace') {
+    const from = target.fromVersion?.number ? `v${target.fromVersion.number}` : `version ${target.fromVersion?.id ?? '?'}`;
+    if (!target.artifact) return `a new version of a file, made from ${from}; that file was deleted since`;
+    const now = target.currentVersion?.number ? `: it is at v${target.currentVersion.number} now` : '';
+    const moved = target.moved === 'changed' ? `; the file changed since${now}` : target.moved === 'deleted' ? '; the file is in the trash' : '';
+    return `a new version of ${fileLabel(target.artifact)}  [${target.artifact.id}], made from ${from}${moved}`;
+  }
+  const where = target.folder ? `in the folder ${terminalText(String(target.folder.slug))}` : target.moved === 'folder_deleted' ? 'in a folder that was deleted since' : "in the workspace's root";
+  const taken = target.moved === 'name_taken' ? `; a file has that name there now${target.nameHolder ? `  [${target.nameHolder.id}]` : ''}` : '';
+  return `a new file, ${terminalText(String(target.name))} (${target.type}), ${where}${taken}`;
+}
+
+/** The same as `--target` takes it on a part, or undefined where its file or folder is gone, or its name is not one the flag can say. */
+export function draftTargetFlag(target: Record<string, any>): string | undefined {
+  if (target.kind === 'replace') return target.artifact ? `replace:${target.artifact.id}@${target.fromVersion.number ?? target.fromVersion.id}` : undefined;
+  if (target.moved === 'folder_deleted' || String(target.name).includes('/')) return undefined;
+  return workspaceShellArgument(`create:${target.type}:${target.folder ? `${target.folder.slug}/` : ''}${target.name}`);
+}
+
+/** How the attempt a draft was last saved in ended, in a few words; whoever closed it is named where a person or an agent did. */
+const ATTEMPT_ENDED_WORDS: Record<string, (who: string) => string> = {
+  handed_in: () => 'handed in', gave_back: (who) => `put down by ${who}`, timed_out: () => 'timed out', replaced: (who) => `taken over by ${who}`,
+  stopped: (who) => `stopped by ${who}`, task_closed: (who) => `ended when ${who} closed the task`, access_removed: () => 'ended when its agent lost access',
+  launch_ended: () => 'ended without handing in', split: (who) => `put down by ${who} to wait for its parts`, held: (who) => `ended when ${who} opened earlier work again`,
+};
+
+/**
+ * The work saved to a task: its newest revision, who saved it and how that attempt stands, then each part in order, with
+ * its text (`text`, on a read) as `savedBy` wrote it. A text that is only its start, and content that is not text, read
+ * whole by the part's name.
+ */
+function draftLines(draft: Record<string, any>, taskId: string): string[] {
+  const { savedIn } = draft;
+  const ended = savedIn?.ended ? `, ${ATTEMPT_ENDED_WORDS[savedIn.ended.how]?.(savedIn.ended.by ? principalWho(savedIn.ended.by) : 'someone') ?? 'over'} at ${savedIn.ended.at}` : '';
+  const parts = (draft.parts ?? []) as DraftPartView[];
+  const lines = [`Draft (revision ${draft.revision}, saved by ${principalWho(draft.savedBy)} at ${draft.savedAt}${savedIn ? `, attempt ${savedIn.attemptNumber}${ended}` : ''}):`];
+  if (!parts.length) lines.push('  no parts: every part was taken out');
+  for (const part of parts) {
+    lines.push(`  ${draftPartWords(part)}`);
+    if (part.target) lines.push(`    Once approved: ${draftTargetWords(part.target)}`);
+    if (typeof part.text === 'string') lines.push(...indented(part.text.replace(/\n+$/, ''), '    '));
+    if (part.textCut) lines.push(`    … only its start: rip task part ${taskId} ${part.name}`);
+    else if (part.kind === 'stored' && 'text' in part) lines.push(`    rip task part ${taskId} ${part.name} --out <path>`);
+  }
+  return lines;
+}
+
+/** How many follow-ups are open, and where they are: under it on a read that lists them, else in the task's read. */
+function followUpsLine(t: Record<string, any>): string[] {
+  if (!t.followUpsOpen) return [];
+  return [`Follow-ups: ${t.followUpsOpen} open${openFollowUps(t).length ? ', listed below' : `: rip task show ${t.id} lists them`}`];
+}
+
+/** What the task's agent is asked beside the brief: each open one by the id that answers it, then those the open round, or the hand-in that finished the task, answered, with what was said. */
+function followUpLines(t: Record<string, any>): string[] {
+  const all = (t.followUps ?? []) as FollowUpView[];
+  if (!all.length) return [];
+  const lines = ['', `Follow-ups (${t.followUpsOpen ? `${t.followUpsOpen} open; a hand-in answers each` : 'none open'}):`];
+  for (const { id, writer, role, text, part, at, seenAt, answer } of all) {
+    const stands = answer ? `answered ${answer.at}` : seenAt ? `seen ${seenAt}` : 'not seen yet';
+    lines.push(`  [${id}]  ${principalWho(writer)} (${role ?? 'no longer a member'}) at ${at}, ${stands}`);
+    lines.push(...(text == null ? [`    Changed the part ${part}`] : indented(text.replace(/\n+$/, ''), '    ')));
+    if (answer) lines.push('    Did:', ...indented(answer.did.replace(/\n+$/, ''), '      '));
+  }
+  return lines;
+}
+
+/** The message a task was opened from (one task per launch plan M17): who wrote it and where it is. What it asks is the task's body, printed as any task's. None, or a server before it, prints nothing. */
+function openedFromLines({ openedFrom }: Record<string, any>): string[] {
+  if (!openedFrom) return [];
+  return ['', `Asked in a message by ${principalWho(openedFrom.writer)} (message ${openedFrom.messageId}, thread ${openedFrom.threadId}); the result is posted there as a reply.`];
+}
+
+/** `rip task save`: which parts it changed, how many follow-ups are open on the task, then the draft as it stands, without the texts just sent. */
+export const formatTaskSaved: Formatter = (data) => {
+  const task = taskPrintable(data) as Record<string, any>;
+  const { id, changed, draft } = task;
+  const names = (changed ?? []) as string[];
+  return [
+    names.length ? `Saved to task ${id}: ${names.join(', ')}` : `Nothing changed: task ${id} has every part as it was sent`,
+    ...followUpsLine(task),
+    ...(draft ? draftLines(draft, id) : []),
+  ].join('\n');
+};
+
+/** `rip task part --out`: where the content went, and which part it is at which revision. */
+export const formatDraftPartWritten: Formatter = (data) => `Saved: ${data.file}\nPart:  ${draftPartWords(data as unknown as DraftPartView)}`;
 
 /**
  * A round's draft files (task rounds plan M7), one per part in the submitter's order: the file by
@@ -1894,6 +2175,7 @@ function draftFileLines(parts: Array<Record<string, any>>): string[] {
 function roundVerdictLine(r: Record<string, any>): string {
   const verdict = verdictOf(r);
   if (!verdict) return r.asks === 'answer' ? 'in review (waiting for an answer)' : 'in review (waiting for a decision)';
+  if (r.approvalKept) return `${KEPT}${deciderWords(r)} at ${r.decidedAt}`;
   return `${verdictWords(verdict)}${deciderWords(r)} at ${r.decidedAt}${r.edits?.text != null ? ', with an edit' : ''}`;
 }
 
@@ -1906,11 +2188,11 @@ function roundVerdictLine(r: Record<string, any>): string {
 function roundLines(heading: string, r: Record<string, any>, approvedNumber: number | null, taskId: string): string[] {
   if (r.asks === 'answer') return questionRoundLines(heading, r);
   const approved = r.number === approvedNumber;
-  const lines = [
-    '', `${heading}:`,
-    `  Submitted:  ${principalWho(r.submittedBy as TaskPrincipalView)} at ${r.submittedAt}`,
-  ];
+  const lines = ['', `${heading}:`];
+  if (!r.approvalKept) lines.push(`  Submitted:  ${principalWho(r.submittedBy as TaskPrincipalView)} at ${r.submittedAt}`);
   if (r.approveVerb) lines.push(`  Approve:   ${r.approveVerb}`);
+  if (r.onYes) lines.push(r.onYesSkipped ? '  On a yes (struck out by the approver, so not to be done):' : '  On a yes:', ...indented(r.onYes, '    '));
+  else if (r.nothingFollows) lines.push('  On a yes:   nothing follows');
   lines.push(`  Verdict:   ${roundVerdictLine(r)}`);
   lines.push(...roundCommentLines(r));
   const draft = r.draft?.text;
@@ -1951,6 +2233,32 @@ function roundCommentLines(r: Record<string, any>): string[] {
 const TERMINAL_HIDDEN = /(?![\t\n\u200C\u200D])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 export function terminalText(text: string, multiline = false): string {
   return (multiline ? text : text.replace(/[\t\n]/g, ' ')).replace(TERMINAL_HIDDEN, '');
+}
+
+/** A task's texts of several lines, each printed indented under its label; every other string on a task is one line. */
+const TASK_TEXTS = new Set(['text', 'body', 'brief', 'result', 'comment', 'did']);
+
+/**
+ * A text with each control character but the tab and the line break as its JSON escape (ESC: `\u001b`): the reader sees
+ * it is there, and the terminal does nothing with it.
+ */
+const controlsShown = (text: string): string =>
+  text.replace(/(?![\t\n])[\p{Cc}\u2028\u2029]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+/**
+ * A task as its page and its timeline print it: they hold other accounts' words, and an approver reads them, so no
+ * field can print a line of its own or move the cursor over one of the page's. A one-line field (a title, a file's
+ * name, a why, a target) is one line of plain text, as {@link terminalText} makes it. A text has one kind of line
+ * break, so what indents it indents each of its lines, and shows its control characters ({@link controlsShown}). A
+ * payload and a question are left to what prints them: JSON with its controls shown, and {@link questionText} and
+ * {@link choiceWords}.
+ */
+function taskPrintable<T>(value: T, key = ''): T {
+  if (key === 'payload' || key === 'question') return value;
+  if (typeof value === 'string') return (TASK_TEXTS.has(key) ? controlsShown(value.replace(/\r\n|[\r\v\f\u0085\u2028\u2029]/g, '\n')) : terminalText(value)) as T;
+  if (Array.isArray(value)) return value.map((item) => taskPrintable(item, key)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, taskPrintable(item, name)])) as T;
+  return value;
 }
 
 /**
@@ -2000,7 +2308,7 @@ function roundEntryLines(at: string, r: Record<string, any>, taskId: string | un
   // A round that asks a question (agent requests to a person plan M6) is asked, not submitted.
   const asked = r.asks === 'answer' ? 'asked' : 'submitted';
   const what = verdict
-    ? `${verdictWords(verdict)}${deciderWords(r)}${r.edits?.text != null ? ', with an edit' : ''}`
+    ? `${r.approvalKept ? KEPT : verdictWords(verdict)}${deciderWords(r)}${r.edits?.text != null ? ', with an edit' : ''}`
     : `${asked} by ${principalWho(r.submittedBy as TaskPrincipalView)}`;
   const head = `  ${at}  Round ${r.number} · ${what}`;
   const body = r.comment?.body != null ? String(r.comment.body).replace(/\n+$/, '') : null;
@@ -2020,7 +2328,18 @@ function roundEntryLines(at: string, r: Record<string, any>, taskId: string | un
   return lines;
 }
 
-/** A timeline step from the activity log: when, the action (a failed task's reopen reads `retried`), who, and the why (a browser step states none by design). */
+/**
+ * The why of a history entry. One on a failure of Tokenrip's (`bySystem`: no agent and no person made the entry) is the
+ * agent's whose own stop failed the task: Tokenrip states none, so the line says whose words they are.
+ */
+function saidWhy(type: string, bySystem: boolean, why: string): string {
+  return bySystem && type === 'task.failed' ? `its agent said: ${why}` : why;
+}
+
+/** What ended the approval a task was open on (the server's `YES_ENDINGS`, `task-vocabulary.ts`), in a timeline step's words. */
+const YES_ENDED_BY: Record<string, string> = { draft_changed: 'its draft was changed', more_asked: 'something more was asked', task_rewritten: 'its title or brief was changed' };
+
+/** A timeline step from the activity log: when, the action (a failed task's reopen reads `retried`, a stopped one's `continued`), who, and the why (a browser step states none by design). */
 function eventLine(at: string, step: Record<string, any>): string {
   const actor = step.actor as TaskPrincipalView | null;
   let who: string;
@@ -2030,10 +2349,28 @@ function eventLine(at: string, step: Record<string, any>): string {
   else if (step.viaBrowser) who = whoWords({ mine: actor.mine, alias: actor.account.alias, accountId: actor.account.id, former: actor.account.former, inBrowser: true });
   else who = principalWho(actor);
   // A browser step states no goal by design, and neither does Tokenrip's own step (a system write).
-  const why = step.why ?? (step.viaBrowser || !actor || actor.tokenrip ? null : 'no stated goal');
-  // A reopen that left Failed is the task's retry (`from`, chains and triggers plan M19).
-  const action = step.verb === 'task.reopened' && step.from === 'failed' ? 'retried' : verbAction(step.verb);
-  return `  ${at}  ${action}${scheduleEntryWords(step, Boolean(actor))}  ${who}${why ? `: ${why}` : ''}`;
+  const unstated = step.viaBrowser || !actor || actor.tokenrip ? null : 'no stated goal';
+  const why = step.why != null ? saidWhy(step.verb, !actor, step.why) : unstated;
+  // A reopen that left Failed is the task's retry (`from`, chains and triggers plan M19); one that left To do
+  // is a stopped task's Continue (stop and silence plan M10): no other To do task is reopened.
+  const reopenedAs = step.from === 'failed' ? 'retried' : step.from === 'todo' ? 'continued' : 'reopened';
+  const action = step.verb === 'task.reopened' ? reopenedAs : verbAction(step.verb);
+  // The one entry for an attempt that ended by itself: its time passed, or the Mac app's launch of it ended.
+  const ended = step.how === 'launch_ended' ? ' (its launch ended without handing in)' : '';
+  // Begun with nothing done: the task it was filed on was put down to wait for it.
+  const waited = step.waitedForBy ? ` (the task it was filed on, ${step.waitedForBy}, now waits for it)` : '';
+  // The approval the task was open on ended with this step (tasks that wait design § 5.4).
+  const yesEnded = step.yesEnded ? ` (${YES_ENDED_BY[step.yesEnded] ?? 'updated'}: its approval no longer stands)` : '';
+  return `  ${at}  ${action}${scheduleEntryWords(step, Boolean(actor))}${waited}${ended}${yesEnded}${openedAgainWords(step)}  ${who}${why ? `: ${why}` : ''}`;
+}
+
+/** The other task whose opening again held this one, asked it to look at the change or brought it back (`with`, tasks that wait plan M12), or one it waits for that was cancelled, and the finished one it was reached by. */
+function openedAgainWords({ verb, from, with: other, through }: Record<string, any>): string {
+  if (!other) return '';
+  if (verb === 'task.waits_changed') return ` (${other}, which it waits for, was cancelled)`;
+  const by = through ? `, through ${through}` : '';
+  if (verb === 'task.held') return ` (waits again for ${other}, which was reopened${by})`;
+  return from === 'cancelled' ? ` (with ${other}, whose cancel took it along)` : ` (asked to look at the change of ${other}, which was reopened${by})`;
 }
 
 /**
@@ -2042,10 +2379,24 @@ function eventLine(at: string, step: Record<string, any>): string {
  * a member who cleared it). Nothing on an entry that carries none.
  */
 function scheduleEntryWords(step: Record<string, any>, byMember: boolean): string {
-  const at = typeof step.scheduledFor === 'string' ? step.scheduledFor : null;
-  if (!at) return '';
+  const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+  const [at, from, delay, fromDelay] = [text(step.scheduledFor), text(step.previousScheduledFor), text(step.delay), text(step.previousDelay)];
+  // A delay on a task that waits for other tasks (tasks that wait plan M3), alone or in place of what it had.
+  const after = 'after what it waits for';
+  // Filed, or put down, to wait for other tasks (tasks that wait plan M15): it is not scheduled, whatever time it carries.
+  if (step.status === 'waiting' && !delay) {
+    if (step.verb === 'task.stopped') return ' (put down to wait for other tasks)';
+    return at ? ` (to begin at ${at}, once what it waits for is done)` : ' (waits for other tasks)';
+  }
+  if (delay) return from || fromDelay ? ` (moved from ${from ?? fromDelay} to ${delay} ${after})` : ` (to begin ${delay} ${after})`;
+  // Taken off a task that waits for other tasks, which stays Waiting.
+  if (!at) {
+    if (step.verb !== 'task.scheduled') return '';
+    if (from) return ` (its time ${from} taken off)`;
+    return fromDelay ? ` (its delay of ${fromDelay} taken off)` : '';
+  }
   if (step.verb === 'task.ready') return byMember ? ` (made To do now; it was scheduled for ${at})` : ` (its scheduled time ${at} arrived)`;
-  if (typeof step.previousScheduledFor === 'string') return ` (moved from ${step.previousScheduledFor} to ${at})`;
+  if (from || fromDelay) return ` (moved from ${from ?? `${fromDelay} ${after}`} to ${at})`;
   return ` (scheduled for ${at})`;
 }
 
@@ -2060,6 +2411,8 @@ function messageLines(at: string, message: Record<string, any>, where = ''): str
   if (message.deleted) return [`  ${at}  message #${message.position}${place} deleted  ${who}  [${message.id}]`];
   return [
     `  ${at}  message #${message.position}${place}  ${who}  [${message.id}]${message.editedAt ? ' (edited)' : ''}`,
+    // At two spaces, where no message's own text prints: its lines start at four.
+    ...((message.opened ?? []) as OpenedTaskView[]).map((one) => `  ${openedTaskWords(one)}`),
     ...String(message.body ?? '').replace(/\n+$/, '').split('\n').map((line) => `    ${line}`),
   ];
 }
@@ -2074,9 +2427,10 @@ function timelineLines(entry: Record<string, any>, taskId: string | undefined): 
 
 /** `rip task timeline` — the whole timeline, newest first. */
 export const formatTaskTimeline: Formatter = (data) => {
-  const entries = (data.entries ?? []) as Array<Record<string, any>>;
-  const name = typeof data.title === 'string' ? data.title : data.taskId;
-  const taskId = typeof data.taskId === 'string' ? data.taskId : undefined;
+  const t = taskPrintable(data) as Record<string, any>;
+  const entries = (t.entries ?? []) as Array<Record<string, any>>;
+  const name = typeof t.title === 'string' ? t.title : t.taskId;
+  const taskId = typeof t.taskId === 'string' ? t.taskId : undefined;
   return [`Timeline of ${name} (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}, newest first):`, ...entries.flatMap((entry) => timelineLines(entry, taskId))].join('\n');
 };
 
@@ -2090,7 +2444,7 @@ interface MessageMentionView {
 interface MessageToldView {
   who: TaskPrincipalView;
   because: 'mention' | 'follow' | 'wrote' | 'role';
-  by: 'wake' | 'email' | 'check';
+  by: 'task' | 'wake' | 'email' | 'check';
 }
 
 /** An @word that named nobody (plan M5, P18): why, and the exact words that would name a member it may have meant. */
@@ -2120,6 +2474,84 @@ interface MessageReceiptView {
   told?: MessageToldView[];
   toldMore?: number;
   unmatched?: MessageUnmatchedView[];
+  /** What the write did about the follow-up a task's message may be (one task per launch plan M2); null: it touched none. */
+  followUp?: { opened: true; id: string; byDefault: boolean } | { opened: false; because: string } | null;
+  /** The tasks the message opened for the agents a Mac runs that it names, on every read of it too; those this write opened none for; those an edit left with the text they had; and those a deleted message had opened, as the delete left them (plan M17). */
+  opened?: OpenedTaskView[];
+  notOpened?: Array<{ agent: TaskPrincipalView; because: string }>;
+  notUpdated?: OpenedTaskView[];
+  hadOpened?: OpenedTaskView[];
+}
+
+/** A task a message opened, as it stands at the read: its own title and status, and whom it is for now (null: nobody). */
+interface OpenedTaskView {
+  task: { id: string; title: string; status: string };
+  agent: TaskPrincipalView | null;
+}
+
+/** Why a message on a task is a plain one, as the receipt says it. */
+const PLAIN_WORDS: Record<string, string> = {
+  guest: ': you are a guest here, or may not write tasks',
+  sent_plain: ', as sent',
+  not_marked: ": an agent's message is one only with --follow-up",
+  task_closed: ': the task is done or cancelled',
+  no_agent_does_it: ': no agent does this task',
+};
+
+/** Whether a write made its message a follow-up, which the task's agent answers when it hands the work in, or took it back. */
+function followUpReceiptLine({ followUp }: MessageReceiptView): string[] {
+  if (!followUp) return [];
+  if (followUp.opened) return [`Follow-up: open [${followUp.id}]: the agent that hands the task in says what it did about it`];
+  if (followUp.because === 'taken_back') return ['Follow-up: taken back: nobody has to answer it'];
+  // The one it has may be open still, so the message is not called plain.
+  if (followUp.because === 'had_one') return ['Follow-up: no new one: this message was one already, and still is while it is open; a message is one only once'];
+  return [`Follow-up: none, a plain message${PLAIN_WORDS[followUp.because] ?? `: ${terminalText(followUp.because)}`}`];
+}
+
+/** Why the words sent with a send back or a reopen opened no follow-up, as the answer says it. */
+const STEP_PLAIN_WORDS: Record<string, string> = {
+  guest: PLAIN_WORDS.guest!,
+  no_agent_does_it: PLAIN_WORDS.no_agent_does_it!,
+  not_marked: ': you do this task yourself',
+  too_many: ': the task holds as many open follow-ups as it may, so nobody has to answer them',
+};
+
+/** What became of the words sent with a send back or a reopen: a follow-up the task's agent answers, or a comment and why; nothing when the answer says nothing of it. */
+function stepFollowUpLines(data: unknown): string[] {
+  const { followUp } = data as { followUp?: { opened: boolean; id?: string; because?: string } };
+  if (!followUp) return [];
+  if (followUp.opened) return [`Follow-up: open [${followUp.id}]: the agent that hands the task in says what it did about your words`];
+  return [`Follow-up: none, your words are a comment${STEP_PLAIN_WORDS[followUp.because!] ?? `: ${terminalText(String(followUp.because))}`}`];
+}
+
+/** Why a mention of an agent a Mac runs opened no task for it, as the receipt says it. */
+const NO_TASK_WORDS: Record<string, string> = {
+  cannot_write_tasks: 'you may not file a task here',
+  no_person: 'your account has no person with a proven email behind it',
+  had_one: 'this message opened one for it before',
+  agent_cannot_edit_tasks: 'it may not work on tasks here',
+  agent_reads_mentions_later: 'its mentions are off or once a day here, so it reads the message inside its next task; rip task add files one',
+  depth_limit: "this chain of agents starting each other has reached its limit, and a person's message that names the agent starts it again",
+  limit: 'as many tasks as an hour allows were opened this way for this account already; rip task add files one',
+};
+
+/** A task a message opened, on one line: a title is a member's own words, kept to it. */
+function openedTaskWords({ task, agent }: OpenedTaskView): string {
+  return `Task opened: ${terminalText(task.title)} [${task.id}] (${terminalText(task.status)}) for ${agent ? principalWho(agent) : 'nobody'}`;
+}
+
+/**
+ * The tasks a message opened for the agents it names that the Tokenrip app starts on a Mac, which it starts on tasks only,
+ * and what the write did beside: why another it newly names got none, and which of the tasks an edit left with the text they
+ * had, with where to say what changed (one task per launch plan M17).
+ */
+function openedTaskLines({ opened, notOpened, notUpdated }: MessageReceiptView): string[] {
+  const over = (status: string) => status === 'done' || status === 'cancelled';
+  return [
+    ...(opened ?? []).map((one) => `${openedTaskWords(one)}${over(one.task.status) ? '' : '; its result is posted here as a reply'}`),
+    ...(notOpened ?? []).map(({ agent, because }) => `No task for ${principalWho(agent)}, the message was posted all the same: ${NO_TASK_WORDS[because] ?? terminalText(because)}`),
+    ...(notUpdated ?? []).map(({ task }) => `Not updated: ${terminalText(task.title)} [${task.id}] keeps the text it had: it was started, or changed on the task, since it was opened (or you may no longer edit tasks here). Say what changed on the task itself: rip message post --task ${workspaceShellArgument(task.id)} --follow-up "…"`),
+  ];
 }
 
 /** Why a reader was told, as the receipt says it. */
@@ -2135,6 +2567,7 @@ const TOLD_BECAUSE_WORDS: Record<MessageToldView['because'], string> = {
  * a mail's limits, the person reading it first, or the message's share can still delay or drop it.
  */
 const TOLD_BY_WORDS: Record<MessageToldView['by'], string> = {
+  task: 'by a task, which the Tokenrip app starts it on',
   wake: 'by a wake',
   email: 'by email',
   check: 'at its next check',
@@ -2181,7 +2614,8 @@ function toldLines(m: MessageReceiptView): string[] {
 /**
  * A message write's reply (workspace threads plan M8; named threads and mentions plan M12): the message,
  * its thread, its author, whom its text names, whom it told with why and how, each @word that named
- * nobody with the words that would; then its text as sent (or that it is deleted, with no receipt lines).
+ * nobody with the words that would, the tasks it opened ({@link openedTaskLines}), and whether it is a follow-up of its task; then its text as sent. A deleted
+ * one has no receipt line but what became of the tasks it had opened and the follow-up it took back.
  */
 export const formatMessage: Formatter = (data) => {
   const m = data as unknown as MessageReceiptView;
@@ -2190,7 +2624,7 @@ export const formatMessage: Formatter = (data) => {
     `By:      ${principalWho(m.author)}`,
     `Written: ${m.createdAt}${m.editedAt ? `, edited ${m.editedAt}` : ''}`,
   ];
-  if (m.deleted) return lines.join('\n');
+  if (m.deleted) return [...lines, ...(m.hadOpened ?? []).map((one) => `${openedTaskWords(one)}; it keeps its own copy of the text`), ...followUpReceiptLine(m)].join('\n');
   if (m.mentions?.length) lines.push(`Names:   ${m.mentions.map((mention) => `@${mention.word} (${principalWho(mention.who)})`).join(', ')}`);
   lines.push(...toldLines(m));
   if (m.unmatched?.length) {
@@ -2200,6 +2634,7 @@ export const formatMessage: Formatter = (data) => {
       lines.push(`  @${word.word}: ${UNMATCHED_WORDS[word.reason] ?? word.reason}${could}`);
     }
   }
+  lines.push(...openedTaskLines(m), ...followUpReceiptLine(m));
   lines.push('', ...String(m.body ?? '').replace(/\n+$/, '').split('\n').map((line) => `  ${line}`));
   return lines.join('\n');
 };
@@ -2298,7 +2733,7 @@ export function formatThreadList(workspace: string): Formatter {
 /** How a followed thread's messages reach this agent (the follow's `reachedBy`), after "and". */
 const FOLLOW_REACH_WORDS: Record<string, string> = {
   endpoint: 'it is woken by a call to its endpoint',
-  app: "it is started by the Tokenrip app on its account's operator's Mac",
+  app: "the Tokenrip app on its account's operator's Mac starts it on tasks only, so it finds them at its next check",
   mailbox: 'it is woken by a mail to its mailbox',
   paused: 'its wake channel is paused, so it finds them at its next check',
   none: 'nothing wakes it, so it finds them at its next check',
@@ -2551,18 +2986,105 @@ function taskPlaybookLines(t: Record<string, any>): string[] {
   const d = t.playbook as Record<string, any> | null | undefined;
   if (!d || typeof d !== 'object' || !('review' in d)) return [];
   if (d.archived) return [`Playbook instructions: none (the playbook is archived: it requires nothing until restored, rip playbook update ${d.id} --restore)`];
-  const instructions = d.instructions as Record<string, any> | null;
-  const lines = [`Playbook instructions: ${instructions ? `v${instructions.version}` : 'none'}`];
-  // A whole read counts the corrections in force (corrections and outcomes plan M2); a pickup carries them whole, below.
+  return [
+    ...playbookVersionLines(d),
+    ...(d.description ? [`Description: ${d.description}`] : []),
+    // A cleanup playbook's limits (plan M15b): the rule whoever does the work keeps to, as `rip playbook show` prints it.
+    ...(d.cleanup ? [`Files it considers: ${limitsWords(d.cleanup)}.`] : []),
+    `Review:     ${playbookReviewWords(d.review)}`,
+    ...playbookTextLines(d),
+  ];
+}
+
+/**
+ * The earlier work's playbook on a task it started that follows none (`input.playbook`, exact decisions design
+ * § 5.5): whose work it belongs to and what of it holds here, then its instructions and corrections as a
+ * playbook a task follows prints them. An archived one gives its name alone; none prints nothing.
+ */
+function earlierPlaybookLines(d: Record<string, any> | null | undefined): string[] {
+  if (!d) return [];
+  return [
+    `Playbook of the earlier work: ${d.name}  [${d.id}]`,
+    `  from ${d.task.title}  [${d.task.id}]`,
+    `  ${d.message}`,
+    ...(d.archived ? ['Playbook instructions: none (the playbook is archived)'] : [...playbookVersionLines(d), ...playbookTextLines(d)]),
+  ];
+}
+
+/** A file a finished task handed on, at a version; `artifact` null: deleted for good. */
+interface HandedFileView {
+  artifact: { id: string; name: string; title: string | null; inTrash: boolean } | null;
+  version: { id: string; number: number } | null;
+}
+
+/** One finished task a task waited for (`input.results`, tasks that wait plan M7), as the server sends it. */
+interface TaskResultView {
+  task: { id: string; title: string };
+  finished: { how: string; by: TaskPrincipalView | null; at: string };
+  approval: { round: number; decidedBy: TaskPrincipalView | null; byInstructions: { version: number } | null } | null;
+  message: string | null;
+  text: string | null;
+  files: HandedFileView[];
+  /** The files it names as its result, which no approval covers. A server before them sends none. */
+  resultFiles?: HandedFileView[];
+  parts: Array<{ name: string; kind: string }>;
+  result: string | null;
+  words: Array<{ text: string; by: TaskPrincipalView; at: string; answer: { did: string; by: TaskPrincipalView | null; at: string } | null }>;
+  outputs: Array<Record<string, any>>;
+  outputsTotal: number;
+  cut: string[];
+  rest: Array<{ gives: string[]; cli: string }>;
+}
+
+/**
+ * What each task it waited for handed on, in the order it waits for them: which task, how and by whom it was finished, what
+ * Tokenrip says of it, then the material, its result, the approver's words with what was done about them, and what it
+ * recorded; last, the command for whatever was left out. A server before them sends none.
+ */
+function resultLines(results: TaskResultView[] | undefined): string[] {
+  return (results ?? []).flatMap((one) => [
+    '', `Result of ${startTaskRef(one.task)}:`,
+    `  ${one.finished.how[0]!.toUpperCase()}${one.finished.how.slice(1)}${one.finished.by ? ` by ${principalWho(one.finished.by)}` : ''} at ${one.finished.at}${one.approval ? `; ${approvalWords(one.approval)}` : ''}`,
+    ...(one.message ? [`  ${one.message}`] : []),
+    ...(one.text === null ? [] : ['  Text:', ...indented(one.text, '    ')]),
+    ...handedFileLines('Files (these versions)', one.files),
+    ...handedFileLines('Files named as its result by whoever did the work or reported on it (no approval covers them)', one.resultFiles ?? []),
+    ...(one.parts.length ? [`  Other parts: ${one.parts.map((part) => `${terminalText(part.name)} (${part.kind})`).join(', ')}`] : []),
+    ...(one.result === null ? [] : ['  Its result:', ...indented(one.result, '    ')]),
+    ...one.words.flatMap((said) => [
+      `  ${principalWho(said.by)} said at ${said.at}:`, ...indented(said.text, '    '),
+      ...(said.answer ? [`    Done about it${said.answer.by ? `, by ${principalWho(said.answer.by)}` : ''}:`, ...indented(said.answer.did, '      ')] : []),
+    ]),
+    ...(one.outputs.length ? [`  Outputs (${one.outputsTotal}):`, ...one.outputs.map((output) => `  ${outputLine(output)}`)] : []),
+    ...one.rest.map(({ gives, cli }) => `  Not whole here: ${gives.join(', ')}. Read with: ${terminalText(cli)}`),
+  ]);
+}
+
+/** Files a finished task handed on, under what they are; none prints nothing. */
+function handedFileLines(title: string, files: readonly HandedFileView[]): string[] {
+  return files.length ? [`  ${title}:`, ...files.map(({ artifact, version }) => (artifact
+    ? `    ${fileLabel(artifact)}  [${artifact.id}]  ${versionWords(version)}${artifact.inTrash ? '  (in the trash)' : ''}` : '    (deleted)'))] : [];
+}
+
+/** An approval in words: its round, `of` whose when it is another task's, and who gave it. */
+function approvalWords(approval: { round: number; decidedBy?: TaskPrincipalView | null; byInstructions?: { version: number } | null }, of = ''): string {
+  return `round ${approval.round}${of}${approval.decidedBy ? `, approved by ${principalWho(approval.decidedBy)}` : approval.byInstructions ? `, approved on its own (instructions v${approval.byInstructions.version})` : ''}`;
+}
+
+/** A live playbook's instructions version, and, on a whole read, how many corrections are in force (corrections and outcomes plan M2). */
+function playbookVersionLines(d: Record<string, any>): string[] {
+  const lines = [`Playbook instructions: ${d.instructions ? `v${d.instructions.version}` : 'none'}`];
   if (typeof d.correctionsInForce === 'number' && d.correctionsInForce > 0) {
     lines.push(`Corrections: ${d.correctionsInForce} in force (rip playbook show ${d.id} prints them)`);
   }
-  if (d.description) lines.push(`Description: ${terminalText(String(d.description))}`);
-  // A cleanup playbook's limits (plan M15b): the rule whoever does the work keeps to, as `rip playbook show` prints it.
-  if (d.cleanup) lines.push(`Files it considers: ${limitsWords(d.cleanup)}.`);
-  lines.push(`Review:     ${playbookReviewWords(d.review)}`);
+  return lines;
+}
+
+/** On a pickup, a playbook's instructions whole, after their links, then its corrections in force. */
+function playbookTextLines(d: Record<string, any>): string[] {
+  const instructions = d.instructions as Record<string, any> | null;
   // The instructions' links (links plan L6), before their text, as the pickup sends them.
-  lines.push(...contentLinksLines(instructions?.contentLinks));
+  const lines = [...contentLinksLines(instructions?.contentLinks)];
   if (instructions && typeof instructions.text === 'string') {
     lines.push('', `Instructions (v${instructions.version}, saved by ${principalWho(instructions.savedBy as TaskPrincipalView)} at ${instructions.savedAt}):`, ...indented(instructions.text));
   }
@@ -2588,8 +3110,7 @@ function numberedLines(marker: string, text: string, after: string[]): string[] 
 /** Where a correction came from: its task (or that the task is gone) and round; null for one recorded with no task. */
 function correctionSource(source: Record<string, any> | null | undefined): string | null {
   if (!source) return null;
-  const task = source.task ? `${source.task.title}  [${source.task.id}]` : 'a task now gone';
-  return `${task}${typeof source.round === 'number' ? `, round ${source.round}` : ''}`;
+  return `${startTaskRef(source.task)}${typeof source.round === 'number' ? `, round ${source.round}` : ''}`;
 }
 
 /**
@@ -2614,13 +3135,13 @@ const UNADDRESSED_WORDS: Record<string, string> = {
 
 /** A task a start names: its title and id, or that it is gone. */
 function startTaskRef(task: { id: string; title: string } | null | undefined): string {
-  return task ? `${task.title}  [${task.id}]` : 'a task now gone';
+  return task ? `${terminalText(String(task.title))}  [${task.id}]` : 'a task now gone';
 }
 
 /**
  * What started a task Tokenrip started (chains and triggers plan M9; `startedBy`): a follow-on of a
- * finished task, the approval of a submission handed back to its submitter, or a trigger (when a task
- * was done, on its schedule, or when a file arrived), then the approved round with who approved it and
+ * finished task, a trigger (when a task was done, on its schedule, or when a file arrived), or the approval
+ * of an agent's submission (a source older starts carry), then the approved round with who approved it and
  * the verb, the depth past one, and why the start named no doer. None for a task someone filed. A
  * file's arrival names the trigger's folder and the file's title from the task's input file (task
  * reads whole plan M2).
@@ -2638,16 +3159,21 @@ function startedByLines(by: Record<string, any> | null | undefined, inputFile?: 
     return lines;
   }
   let head: string;
+  let made: string | null = null;
   if (by.source === 'then_start') head = `a follow-on of ${startTaskRef(by.task)}`;
-  else if (by.source === 'approval') head = `the approval of ${startTaskRef(by.task)}, handed back to its submitter`;
+  else if (by.source === 'approval') head = `the approval of ${startTaskRef(by.task)}, for the agent whose submission was approved`;
   else if (by.source === 'trigger') {
     const trigger = by.trigger?.id ? `trigger ${by.trigger.id}` : 'a trigger now gone';
     const kind = by.when?.kind;
     if (kind === 'schedule') head = `${trigger}, on its schedule${by.dueAt ? `, due ${by.dueAt}` : ''}`;
-    else if (kind === 'file_added') head = fileAddedWords(by, trigger, inputFile);
+    else if (kind === 'file_added') {
+      head = fileAddedWords(by, trigger, inputFile);
+      // A file a finished task made from its draft; any other names no task.
+      if (by.task) made = `${pad}the file was made by ${startTaskRef(by.task)}`;
+    }
     else head = `${trigger}, when ${startTaskRef(by.task)} was done`;
   } else head = 'Tokenrip';
-  lines.push(`Started by: ${head}`);
+  lines.push(`Started by: ${head}`, ...(made ? [made] : []));
   if (typeof by.round === 'number') {
     const who = by.approvedBy ? ` approved by ${principalWho(by.approvedBy as TaskPrincipalView)}` : '';
     lines.push(`${pad}round ${by.round}${who}${by.approveVerb ? ` ("${by.approveVerb}")` : ''}`);
@@ -2660,11 +3186,11 @@ function startedByLines(by: Record<string, any> | null | undefined, inputFile?: 
 }
 
 /**
- * Whom a follow-on's or a rule's task will go to: the doer it names; else, from a server that sends `willGoTo`
+ * Whom a rule's task will go to: the doer it names; else, from a server that sends `willGoTo`
  * (links plan L10), its playbook's doer by name, or no one when the playbook names none; an older server's entry
  * "its playbook's doer".
  */
-function followOnWho(entry: Record<string, any>): string {
+function ruleTaskWho(entry: Record<string, any>): string {
   if (entry.assignee) return principalWho(entry.assignee as TaskPrincipalView);
   if (!('willGoTo' in entry)) return "its playbook's doer";
   return entry.willGoTo
@@ -2672,41 +3198,39 @@ function followOnWho(entry: Record<string, any>): string {
     : 'no one yet (its playbook names no doer: anyone who can edit tasks takes it)';
 }
 
-/** The playbook a follow-on or a rule starts, by name with its id: "Publish  [<id>]"; "a task" for none. */
+/** The playbook a rule starts, by name with its id: "Publish  [<id>]"; "a task" for none. */
 function startsPlaybookWords(p: Record<string, any> | null | undefined): string {
   return p && typeof p === 'object' ? `${playbookName(p.name)}  [${p.id}]${p.archived ? ' (archived)' : ''}` : 'a task';
 }
 
 /**
- * What finishing the task will start, as things stand (`whenDone`): each follow-on with its playbook,
- * doer and title, each rule listening for its playbook, or the hand-back to the agent that submitted it;
- * "nothing starts" for none. Null (done or cancelled) prints nothing. More rules than listed name the list.
+ * What finishing the task will start, as things stand (`whenDone`): each rule that will start a task: one of its playbook, or one on the folder of a file its draft
+ * makes, with that file; and each task there already that waits for it, with its time or delay; "nothing starts" for none. Null (done or cancelled) prints nothing. More than listed says how
+ * many, and names the list of its playbook's rules when it follows one.
  */
 function whenDoneLines(t: Record<string, any>): string[] {
   const entries = t.whenDone as Array<Record<string, any>> | null | undefined;
   if (!Array.isArray(entries)) return [];
-  const who = followOnWho;
   const rows = entries.map((entry) => {
-    if (entry.by === 'submitter') return `a new task for ${who(entry)}, handed back on approval`;
-    if (entry.by === 'trigger') return `${startsPlaybookWords(entry.playbook)} for ${who(entry)} (trigger ${entry.trigger?.id})${delayWords(entry.delay)}`;
-    return `${startsPlaybookWords(entry.playbook)} for ${who(entry)}, "${entry.title}"${delayWords(entry.delay)}`;
+    if (entry.by === 'wait') {
+      const at = entry.scheduledFor ? `, scheduled for ${entry.scheduledFor}` : delayWords(entry.delay);
+      const for_ = entry.assignee ? principalWho(entry.assignee as TaskPrincipalView) : 'no one';
+      if (entry.stopped) return `${startTaskRef(entry.task)} for ${for_}, which waits for it and stays stopped until a person continues it`;
+      if (entry.needsChoice) return `${startTaskRef(entry.task)} for ${for_}, which waits for it and for a cancelled task, so it needs a choice`;
+      if (!entry.finishedBefore) return `${startTaskRef(entry.task)} for ${for_}, which waits for it${entry.waitsForOthers ? ' and for others still' : ''}${at}`;
+      return `${startTaskRef(entry.task)} for ${for_}, finished before, to bring up to date${entry.waitsForOthers ? ' once others are done too' : ''}${at}`;
+    }
+    const file = entry.file ? `, when ${fileLabel(entry.file)} is added to ${terminalText(String(entry.file.folder?.slug ?? 'its folder'))}` : '';
+    return `${startsPlaybookWords(entry.playbook)} for ${ruleTaskWho(entry)} (trigger ${entry.trigger?.id})${file}${delayWords(entry.delay)}`;
   });
-  if (typeof t.whenDoneTriggersTotal === 'number' && t.playbook && typeof t.playbook === 'object') {
-    rows.push(`(${t.whenDoneTriggersTotal} rules listen for ${playbookName(t.playbook.name)}: rip trigger list --workspace-id ${t.workspaceId} --source ${t.playbook.id})`);
+  if (typeof t.whenDoneTriggersTotal === 'number') {
+    const list = t.playbook && typeof t.playbook === 'object'
+      ? `; the rules that follow ${playbookName(t.playbook.name)}: rip trigger list --workspace-id ${t.workspaceId} --source ${t.playbook.id}` : '';
+    rows.push(`(rules start ${t.whenDoneTriggersTotal} tasks when it is done${list})`);
   }
+  if (typeof t.whenDoneWaitsTotal === 'number') rows.push(`(${t.whenDoneWaitsTotal} tasks wait for it)`);
   if (!rows.length) return ['When done:  nothing starts'];
-  // A follow-on's hand-on (links plan L10): the server's sentence under it, and the command that makes it standing
-  // (adds the rule, or turns on the one that is off). Server-built text, cleaned for the terminal as every server string is.
-  const notes = entries.map((entry) => {
-    const handOn = entry.by === 'then_start' && entry.handOn && typeof entry.handOn === 'object' ? entry.handOn as Record<string, any> : null;
-    if (!handOn) return [];
-    const label = handOn.next?.tool === 'trigger_update' ? 'Turn the rule on' : 'Make it standing';
-    return [
-      ...(handOn.message ? [`              ${terminalText(String(handOn.message))}`] : []),
-      ...(handOn.next?.cli ? [`              ${label}: ${terminalText(String(handOn.next.cli))}`] : []),
-    ];
-  });
-  return rows.flatMap((row, i) => [`${i === 0 ? 'When done:  ' : '            '}${row}`, ...(notes[i] ?? [])]);
+  return rows.map((row, i) => `${i === 0 ? 'When done:  ' : '            '}${row}`);
 }
 
 /** The file a file's start began with, as it is now (`input.file`, task reads whole plan M1). */
@@ -2743,34 +3267,37 @@ function inputFileLines(file: TaskInputFileView, versionId: string | null): stri
   return ['', 'Input (the file that started it):', `  ${fileLabel(file)}  [${file.id}]  ${version} · ${where}${file.movedSince ? ' · moved since' : ''}`];
 }
 
+/** Why a start was dropped instead of making its task (`started[].dropReason`), in words. */
+const DROP_REASON_WORDS: Record<string, string> = {
+  trigger_off: 'its rule was turned off', playbook_archived: 'its playbook was archived', file_left: 'its file left the folder first',
+  skipped: 'skipped for this task', cause_reopened: 'the task was reopened first',
+};
+
+/** The two reasons that are about the one task, not the rule, in words on the rule's own list; the others print as their code. */
+const TASK_DROP_WORDS: Record<string, string> = { skipped: 'skipped for this task', cause_reopened: 'not started: the task was reopened first' };
+
 /**
- * What the task itself says starts when it is done (`thenStart`, as written; chains and triggers plan
- * M9), beside `When done:`, which is what will start as things stand: each follow-on with its doer
- * and title, `nothing` for the empty list (`--no-then-start`), `the default` for null. A server that
- * sends no `thenStart` prints no line.
+ * A start whose task is not made (`started[]` with no `task`): what it starts, for whom and when, as the write
+ * that finished the task recorded it, then where it stands. A server that sends no `title` gives where it stands alone.
  */
-function thenStartLines(t: Record<string, any>): string[] {
-  if (!('thenStart' in t)) return [];
-  const entries = t.thenStart as Array<Record<string, any>> | null;
-  if (entries === null) return ['Then start: the default'];
-  if (!entries.length) return ["Then start: nothing (the workspace's triggers still apply)"];
-  return entries.map((entry, i) => {
-    const who = followOnWho(entry);
-    const title = entry.title ? `"${entry.title}"` : "with this task's title";
-    return `${i === 0 ? 'Then start: ' : '            '}${startsPlaybookWords(entry.playbook)} for ${who}, ${title}${delayWords(entry.delay)}`;
-  });
+function unmadeStartWords(row: Record<string, any>): string {
+  const reason = row.dropReason ? `: ${DROP_REASON_WORDS[row.dropReason] ?? row.dropReason}` : '';
+  const stands = row.state === 'waiting' ? '(not started yet)' : row.state === 'started' ? '(a task now gone)' : `(${row.dropReason === 'cause_reopened' ? 'not' : 'never'} started${reason})`;
+  if (typeof row.title !== 'string') return stands;
+  const who = row.assignee ? principalWho(row.assignee as TaskPrincipalView) : 'no one';
+  const when = typeof row.scheduledFor === 'string' ? `  scheduled for ${row.scheduledFor}` : '';
+  return `${row.title}, ${startsPlaybookWords(row.playbook)} for ${who}${when}  ${stands}`;
 }
 
-/** What the task's finishes started (`started`, newest first, at most 20; `startedTotal` counts them all). */
+/** What the task's finishes started (`started`, at most 20: the tasks that waited for it, then the starts, newest first; `startedTotal` counts them all). */
 function startedLines(t: Record<string, any>): string[] {
   const rows = t.started as Array<Record<string, any>> | undefined;
   if (!Array.isArray(rows) || !rows.length) return [];
   const total = typeof t.startedTotal === 'number' ? t.startedTotal : rows.length;
-  const lines = ['', `Started (${total}, newest first):`];
+  const lines = ['', `Started (${total}${rows.some((row) => row.by === 'wait') ? '' : ', newest first'}):`];
   for (const row of rows) {
-    const what = row.task ? `${row.task.title}  [${row.task.id}]  ${startedStatusWords(row.task)}`
-      : row.state === 'waiting' ? '(not started yet)' : row.state === 'started' ? '(a task now gone)' : '(never started)';
-    lines.push(`  ${row.state}  ${what}  (${row.source})`);
+    const what = row.task ? `${startTaskRef(row.task)}  ${startedStatusWords(row.task)}` : unmadeStartWords(row);
+    lines.push(`  ${row.state}  ${what}  (${row.by === 'wait' ? 'waited for it' : row.source})`);
   }
   if (total > rows.length) lines.push(`  (the newest ${rows.length} of ${total})`);
   return lines;
@@ -2804,14 +3331,14 @@ function triggerWhenOnly(when: Record<string, any>, long: boolean): string {
 
 /** One start of a trigger: when, its state, its depth, its cause, and the task it started. */
 function triggerFiringLine(firing: Record<string, any>): string {
-  const state = firing.state === 'dropped' ? `dropped${firing.dropReason ? ` (${firing.dropReason})` : ''}`
+  const state = firing.state === 'dropped' ? `dropped${firing.dropReason ? ` (${TASK_DROP_WORDS[firing.dropReason] ?? firing.dropReason})` : ''}`
     : firing.state === 'waiting' && firing.notBefore ? `waiting until ${firing.notBefore}` : String(firing.state);
   const cause = firing.cause ?? {};
   const after = cause.kind === 'schedule' ? (cause.dueAt ? `for ${cause.dueAt}` : '')
     : cause.kind === 'file_added' ? (cause.file ? `after file ${cause.file.id}` : 'after a file since purged')
       : `after ${startTaskRef(cause.task)}`;
   const parts = [firing.at, state, `depth ${firing.depth}`, ...(after ? [after] : [])];
-  const task = firing.task ? `  → ${firing.task.title}  [${firing.task.id}]  ${startedStatusWords(firing.task)}` : '';
+  const task = firing.task ? `  → ${startTaskRef(firing.task)}  ${startedStatusWords(firing.task)}` : '';
   return `  ${parts.join('  ')}${task}`;
 }
 
@@ -2865,26 +3392,51 @@ export const formatTriggerList: Formatter = (data) => {
   return lines.join('\n');
 };
 
+/** A whole reference, and nothing after it: the line it prints on is one a person or an agent runs. */
+const ATTEMPT_REFERENCE = /^tr_at_[0-9a-f-]{36}_[A-Za-z0-9_-]{43}$/;
+
+/**
+ * What a start that opened an attempt prints before the task (attempts and drafts plan M2): the attempt's reference,
+ * which no later read returns, on the line that exports it. First, since a long task's end may be cut off. A start
+ * that renewed one opens none and prints nothing here.
+ */
+function attemptLines(attempt: unknown, task: Record<string, unknown>): string {
+  if (typeof attempt !== 'string' || !ATTEMPT_REFERENCE.test(attempt)) return '';
+  const number = (task.holder as TaskHolderView | null | undefined)?.attemptNumber;
+  return `${number ? `Attempt ${number}` : 'An attempt'} is open. Its reference is printed only here. Exported, it goes with every later rip call on this task; --attempt <reference> gives it to one call:\n`
+    + `  export TOKENRIP_ATTEMPT=${attempt}\n\n`;
+}
+
+/** Start by id: the reference of the attempt it opened, then the task. */
+export const formatTaskStart: Formatter = ({ attempt, ...task }) => attemptLines(attempt, task) + formatTask(task);
+
 /**
  * Next (task definitions plan M4): the task it took (or the review to decide), or "No task" when
  * nothing was free to take just now (none waits, or the one that does was locked by another write),
- * naming the tasks this agent holds there, to resume by id.
+ * naming the tasks this agent holds there and what a start of one needs.
  */
 export const formatTaskStarted: Formatter = (data) => {
   const task = data.task as Record<string, unknown> | null | undefined;
-  if (task) return formatTask(task);
+  if (task) return attemptLines(data.attempt, task) + formatTask(task);
   const holding = (data.holding ?? { total: 0, ids: [] }) as { total: number; ids: string[] };
   if (!holding.total) return 'No task: nothing was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold no task here.';
   const more = holding.total > holding.ids.length ? ` (the first ${holding.ids.length} of ${holding.total})` : '';
   return [
-    `No task: nothing else was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold ${holding.total} task${holding.total === 1 ? '' : 's'} here${more}; resume one with rip task start <id>:`,
+    `No task: nothing else was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold ${holding.total} task${holding.total === 1 ? '' : 's'} here${more}. rip task start <id> goes on with one, with the reference its start printed (--attempt, or TOKENRIP_ATTEMPT), or with --replaces <n>, its attempt's number, when that is lost:`,
     ...holding.ids.map((id) => `  ${id}`),
   ].join('\n');
 };
 
-/** A task's status in words: In review (for a decision, or for an answer to a question) and Failed say what they wait on. */
+/** A task's status as a word a person reads beside another task: "in review", "to do", else the status as sent. */
+export function taskStatusWord(status: string): string {
+  return ({ todo: 'to do', review: 'in review' } as Record<string, string>)[status] ?? status;
+}
+
+/** A task's status in words: In review (for a decision, or for an answer to a question), Failed and a stopped To do say what they wait on. */
 function statusWords(t: Record<string, any>): string {
   const status = t.status;
+  if (status === 'waiting') return `waiting (for other tasks to finish${stopOf(t) ? '; stopped too' : ''})`;
+  if (stopOf(t)) return `${status} (stopped: waiting on a person to continue or cancel it)`;
   if (status === 'review') return `review (In review: waiting for ${waitsForAnswer(t) ? 'an answer' : 'a decision'})`;
   if (status === 'failed') return 'failed (waiting on a person to retry or cancel it)';
   if (status === 'scheduled') return 'scheduled (becomes To do at its time)';
@@ -2914,21 +3466,21 @@ function scheduledWords(iso: string): string {
   return until ? `${iso} (${until})` : iso;
 }
 
-/** A follow-on's or a trigger's delay as printed after it (", after 3d"); nothing without one. */
+/** A rule's or a waiting task's delay as printed after it (", after 3d"); nothing without one. */
 function delayWords(delay: unknown): string {
   return typeof delay === 'string' && delay ? `, after ${delay}` : '';
 }
 
-/** A started task's status, with its time while it is Scheduled. */
+/** A started task's status, with its time while it is Scheduled, or that it waits for other tasks. */
 function startedStatusWords(task: Record<string, any>): string {
-  return task.status === 'scheduled' && typeof task.scheduledFor === 'string' ? `scheduled for ${task.scheduledFor}` : String(task.status);
+  return task.status === 'scheduled' && typeof task.scheduledFor === 'string' ? `scheduled for ${task.scheduledFor}` : task.status === 'waiting' ? 'waiting (for other tasks to finish)' : String(task.status);
 }
 
 /** A failed task's `failed` (chains and triggers plan M16): when, whose failure, and how. */
 interface TaskFailedView {
   at: string;
   by: TaskPrincipalView | null;
-  how: 'reported' | 'lapsed';
+  how: TaskFailureHow;
 }
 
 /**
@@ -2983,12 +3535,27 @@ function tokenripWorkLine(work: TokenripWorkView | null | undefined): string | n
   return `Paused: Tokenrip's work is paused until Tokenrip resumes it.${read}`;
 }
 
-/** "<who> at <when>, reported" or "<who> stopped responding (Tokenrip failed it) at <when>". */
+/** What the agent of a task Tokenrip failed did, by how it failed: the server's words (`TASK_FAILED_WORDS`). */
+const TASK_FAILED_WORDS: Record<Exclude<TaskFailureHow, 'reported'>, string> = {
+  lapsed: 'stopped responding',
+  no_progress: 'stopped with nothing saved, the last of 3 attempts in a row to do so',
+  too_many_launches: 'stopped without handing it in, the last of 10 programs to do so',
+};
+
+/** "<who> at <when>, with the report below", or "<who> <what it did>; Tokenrip failed it at <when>". A kind this CLI does not know reads as the first: the report says it. */
 function failedWords(failed: TaskFailedView): string {
   const who = failed.by ? principalWho(failed.by) : 'an agent';
-  return failed.how === 'lapsed'
-    ? `${who} stopped responding; Tokenrip failed it at ${failed.at}`
-    : `${who} at ${failed.at}, with the report below`;
+  const words = failed.how === 'reported' ? undefined : TASK_FAILED_WORDS[failed.how];
+  return words ? `${who} ${words}; Tokenrip failed it at ${failed.at}` : `${who} at ${failed.at}, with the report below`;
+}
+
+/** A stopped task's `Stopped:` line, with the words left with it: on it when they are one line, else whole under it. */
+function stoppedLines(t: Record<string, any>): string[] {
+  const stop = stopOf(t);
+  if (!stop) return [];
+  const words = String(stop.comment ?? '').replace(/\n+$/, '');
+  const line = `Stopped:    ${stoppedWords(stop)}${words ? ':' : ''}`;
+  return words.includes('\n') ? [line, ...indented(words)] : [`${line}${words ? ` ${words}` : ''}`];
 }
 
 /**
@@ -3001,17 +3568,100 @@ function scheduledLines(t: Record<string, any>): string[] {
   return [`Scheduled:  ${t.scheduledFor}${notes.length ? ` (${notes.join('; ')})` : ''}`];
 }
 
+/** One task another waits for, as `rip task show` lists it: where it stands, and what came of the wait. */
+function waitLine(wait: Record<string, any>): string {
+  const notes = [
+    wait.finishedAt ? `done at ${wait.finishedAt}` : taskStatusWord(String(wait.status)),
+    wait.carriesYes ? 'its approval carries over' : '',
+    wait.through ? `through ${terminalText(String(wait.through.title))} [${wait.through.id}]` : '',
+    wait.waivedAt ? `taken off at ${wait.waivedAt}` : '',
+  ].filter(Boolean);
+  return `${terminalText(String(wait.title))}  [${wait.id}] (${notes.join('; ')})`;
+}
+
+/**
+ * What a new task was filed as part of (tasks that wait plan M5), on its receipt alone: the task its agent is on, the
+ * waits it took over because of that, or that it was filed alone as its agent is on several.
+ */
+function filedFromLines(filed: Record<string, any> | null | undefined): string[] {
+  if (!filed || typeof filed !== 'object') return [];
+  if (filed.several === true) return ['Filed from: no task: you are on several, so it takes over nothing (--parent-id names the one it belongs to)'];
+  if (!filed.task) return [];
+  const took: string[] = Array.isArray(filed.tookOver) ? filed.tookOver : [];
+  return [
+    `Filed from: ${startTaskRef(filed.task)}, the task you are on (--unrelated files one alone)`,
+    ...(took.length ? [`  takes over ${counted(took.length, 'wait', 'waits')}: ${took.join(', ')}`] : []),
+  ];
+}
+
+/** The next tasks a submission named (tasks that wait plan M10), on its receipt alone: each filed now, or one like it that waited here already. */
+function nextTasksLines(next: unknown): string[] {
+  if (!Array.isArray(next) || !next.length) return [];
+  return ['Next tasks, which wait for this one:', ...next.map((task) => `  ${terminalText(String(task.title))}  [${task.id}]${task.existing ? ' (waited here already)' : ''}`)];
+}
+
+const LATER_WORDS: Record<string, string> = { cancelled: 'cancelled with it', goes_on: 'goes on without it', needs_choice: 'waits for a person to choose', brought_back: 'brought back', held: 'waits for it now', asked: 'done, asked to look at the change', not_asked: 'done, not asked: a person closed it, so only a person reopens it' };
+/** On a finished task a reopen asks about, whose doer can no longer do it: it falls to whoever reopens. */
+const YOURS = '; yours, its doer can no longer do it';
+
+/** What a cancel did to the tasks that waited for this one, an approval to those that waited for one it struck out, or which of them a reopen brought back (tasks that wait plan M6), or what opening work again did to those that came after it (plan M12), on that receipt alone, and how to say it for one that needs a choice. */
+function laterTasksLines(t: Record<string, any>, heading = 'Waited for it:'): string[] {
+  const later: Record<string, any>[] = Array.isArray(t.laterTasks) ? t.laterTasks : [];
+  if (!later.length) return [];
+  return [
+    later.some((task) => ['held', 'asked', 'not_asked'].includes(task.now)) ? 'Came after it:' : heading,
+    ...later.map((task) => `  ${terminalText(String(task.title))}  [${task.id}] (${LATER_WORDS[task.now] ?? task.now}${task.you ? YOURS : ''})`),
+    ...(t.moreLaterTasks ? [`  and ${t.moreLaterTasks} more`] : []),
+    ...(later.some((task) => task.now === 'needs_choice')
+      ? ['  To choose: rip task update <id> --expected-revision <n> --waits-for <id> | --no-waits-for, or rip task cancel <id>'] : []),
+  ];
+}
+
+/** What a failed task holds up until it is retried or somebody goes on without it (tasks that wait plan M6). */
+function holdsUpLines(t: Record<string, any>): string[] {
+  const held: Record<string, any>[] = Array.isArray(t.holdsUp) ? t.holdsUp : [];
+  return [
+    ...held.map((task, index) => `${index ? '            ' : 'Holds up:   '}${terminalText(String(task.title))}  [${task.id}]`),
+    ...(t.moreHoldsUp ? [`            and ${t.moreHoldsUp} more`] : []),
+  ];
+}
+
+/** What a reopen of done work, or a send back of work approved and still open, would do to the tasks that came after it (`ifReopened`, tasks that wait plan M12), and that its own doer can no longer do it, on a whole read; nothing when it has neither to say. */
+function ifReopenedLines(t: Record<string, any>): string[] {
+  const reach = t.ifReopened as Record<string, any> | undefined;
+  const lines = ([['holds', 'moreHolds', 'would wait for it again'], ['asks', 'moreAsks', 'done, would be asked to look at the change'], ['notAsked', 'moreNotAsked', 'done, not asked: a person closed it, so only a person reopens it']] as const).flatMap(([list, left, words]) => {
+    const tasks: Record<string, any>[] = Array.isArray(reach?.[list]) ? reach[list] : [];
+    return [...tasks.map((task) => `  ${terminalText(String(task.title))}  [${task.id}] (${words}${task.you ? YOURS : ''})`), ...(reach?.[left] ? [`  and ${reach[left]} more (${words})`] : [])];
+  });
+  // A send back names nobody: there somebody is named afterwards.
+  if (reach?.doerGone) lines.push(`  Its doer can no longer do it${t.status === 'done' ? ': name another with --assignee' : ''}`);
+  if (!lines.length) return [];
+  const send = t.status === 'done'
+    ? `rip task reopen ${t.id} --comment "…"${reach!.doerGone ? ' --assignee <who>' : ''}${reach!.mayKeepApproval === true ? ` [--keep-approval --expected-revision ${t.revision}]` : ''}${reach!.asks?.length ? ' [--leave-alone <id>]' : ''}`
+    : `rip task decide ${t.id} --send-back --expected-revision ${t.revision} --comment "…"`;
+  return ['If reopened:', ...lines, `  ${send}`];
+}
+
+/** What a task waits for (tasks that wait plan M3), one line each, those finished and taken off included, and the delay counted from the last finish. */
+function waitsForLines(t: Record<string, any>): string[] {
+  const waits: Record<string, any>[] = Array.isArray(t.waitsFor) ? t.waitsFor : [];
+  return [
+    ...waits.map((wait, index) => `${index ? '            ' : 'Waits for:  '}${waitLine(wait)}`),
+    ...(typeof t.delay === 'string' ? [`Delay:      ${t.delay} after the last of them finishes`] : []),
+  ];
+}
+
 /**
  * `rip task show` — one task: who it is for and who reviews it, where Tokenrip's work on it stands
- * while it is Tokenrip's ({@link tokenripWorkLine}), who it waits on and what the reader
- * can do now as commands ({@link taskAnswerLines}), the approved text (the approved round's final
+ * while it is Tokenrip's ({@link tokenripWorkLine}), what its program on a Mac is doing (`launch.text`), who it waits on and what the reader
+ * can do now as commands ({@link taskAnswerLines}), the message it was opened from ({@link openedFromLines}), what its agent is asked beside the brief ({@link followUpLines}), the approved text (the approved round's final
  * text, the task's result), its latest round (and `--round`'s), the result, its Files (the detail's
  * derived `files`, each with its relationship) and Links (its URL links, results marked), children
  * and the newest page of its timeline. A write receipt has no `files`, so it prints "Files & links"
  * and "Result links" from `links`. Reads principals, never the deprecated window fields.
  */
 export const formatTask: Formatter = (data) => {
-  const t = data as Record<string, any>;
+  const t = taskPrintable(data) as Record<string, any>;
   const lines = [
     `${t.title}`,
     `ID:         ${t.id}`,
@@ -3019,6 +3669,11 @@ export const formatTask: Formatter = (data) => {
     `Workspace:  ${t.workspaceId}`,
     `Revision:   ${t.revision ?? '-'}`,
     `Status:     ${statusWords(t)}`,
+    // What a submission handed in (attempts and drafts plan M8): the revision one over it names.
+    ...(t.draftRevision ? [`Draft:      revision ${t.draftRevision}`] : []),
+    ...followUpsLine(t),
+    ...stoppedLines(t),
+    ...waitsForLines(t),
     ...scheduledLines(t),
     ...('playbook' in t ? [`Playbook:   ${playbookRefWords(t.playbook, 'none')}`] : []),
     `Labels:     ${taskLabels(t) || '-'}`,
@@ -3030,16 +3685,21 @@ export const formatTask: Formatter = (data) => {
   // File assessments and cleanup plan M12: where Tokenrip's work on it stands, while it is Tokenrip's turn or hold.
   const work = tokenripWorkLine(t.tokenrip as TokenripWorkView | null | undefined);
   if (work) lines.push(`Progress:   ${work}`);
+  // One task per launch plan M11: what the program the Tokenrip app starts for it on a Mac is doing; a server before it sends none.
+  if (typeof t.launch?.text === 'string') lines.push(`Launch:     ${terminalText(t.launch.text)}`);
   lines.push(...taskAnswerLines(t));
   // A whole read for the agent who would do it (links plan L10): the start, ready to run, and what it returns.
   if (t.next?.cli) lines.push(`Next:       ${terminalText(String(t.next.cli))}`, ...(t.next.message ? [`            ${terminalText(String(t.next.message))}`] : []));
   if (t.parentId) lines.push(`Parent:     ${t.parentId}`);
+  lines.push(...filedFromLines(t.filedFrom));
+  lines.push(...nextTasksLines(t.nextTasks));
   if (t.completedAt) lines.push(`Completed:  ${t.completedBy ? principalWho(t.completedBy as TaskPrincipalView) : (t.completedById ?? '-')} at ${t.completedAt}`);
   if (t.status === 'cancelled' && t.cancelledAt) {
     lines.push(`Cancelled:  ${t.cancelledById ?? '-'} at ${t.cancelledAt}${t.cancelReason ? ` — ${t.cancelReason}` : ''}`);
   }
   // Chains and triggers plan M16: who failed it and how; the report is its result, printed below.
   if (t.status === 'failed' && t.failed) lines.push(`Failed:     ${failedWords(t.failed as TaskFailedView)}`);
+  lines.push(...holdsUpLines(t), ...ifReopenedLines(t), ...laterTasksLines(t));
   if (t.recorded === true) lines.push('Recorded:   a record of work (work already done, filed Done)');
   lines.push(`Created:    ${t.createdAt} by ${t.createdBy ? principalLine(t.createdBy as TaskPrincipalView) : (t.createdById ?? 'Tokenrip')}`);
   // Lists plan M10: a create's receipt names the list entries it was made from, each now removed and pointing at it.
@@ -3049,32 +3709,50 @@ export const formatTask: Formatter = (data) => {
   }
   const inputFile = (t.input?.file ?? null) as TaskInputFileView | null;
   lines.push(...startedByLines(t.startedBy, inputFile));
-  if (t.result) lines.push(t.status === 'failed' ? `Report:     ${t.result}` : `Result:     ${t.result}`);
-  lines.push(...thenStartLines(t));
+  if (t.result) {
+    const label = t.status === 'failed' ? 'Report:' : 'Result:';
+    lines.push(...(String(t.result).includes('\n') ? [label, ...indented(t.result)] : [`${label}     ${t.result}`]));
+  }
   lines.push(...whenDoneLines(t));
-  const playbookBlock = taskPlaybookLines(t);
+  lines.push(...unsettledSendLines(t));
+  const playbookBlock = [...taskPlaybookLines(t), ...earlierPlaybookLines(t.input?.playbook)];
   if (playbookBlock.length) lines.push('', ...playbookBlock);
   if (inputFile) lines.push(...inputFileLines(inputFile, ((t.links ?? []) as TaskLinkView[]).find((link) => link.artifact?.id === inputFile.id)?.artifact?.version?.id ?? null));
   // A pickup's input (chains and triggers plan M5): the finished task's approved text, else its result.
   if (typeof t.input?.text === 'string') lines.push('', "Input (the approved text, or the finished task's result):", ...indented(t.input.text));
+  lines.push(...resultLines(t.input?.results));
   // The brief it descends from (plan M14): the nearest task back along the chain with one, and its context links.
   if (t.input?.from) {
     const from = t.input.from as { task: { id: string; title: string }; brief: string; links: TaskLinkView[] };
-    lines.push('', `Brief (from ${from.task.title}  [${from.task.id}]):`, ...indented(from.brief));
+    lines.push('', `Brief (from ${startTaskRef(from.task)}):`, ...indented(from.brief));
     if (from.links.length) lines.push('Its files & links:', ...from.links.map(taskLinkLine));
   }
   const approvedNumber: number | null = t.approvedRound?.number ?? null;
-  if (t.approvedRound?.final?.text != null) lines.push('', finalTextLabel(t.status, t.approvedRound.number), ...indented(t.approvedRound.final.text));
+  lines.push(...standingYesLines(t));
+  if (t.approvedRound?.final?.text != null) lines.push('', `Approved text (round ${t.approvedRound.number}):`, ...indented(t.approvedRound.final.text));
   const finalFiles = (t.approvedRound?.final?.artifacts ?? []) as Array<Record<string, any>>;
   if (finalFiles.length) {
     lines.push('', `Approved files (round ${t.approvedRound.number}, these versions):`, ...finalFiles.map((part) => (part.artifact
       ? `  ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}`
       : `  ${part.position}. (deleted)`)));
   }
+  // What the finish wrote of the draft's changes (attempts and drafts plan M10), on its receipt alone.
+  const applied = (t.applied ?? []) as Array<Record<string, any>>;
+  if (applied.length) {
+    lines.push('', 'Written to the workspace:', ...applied.map((part) => `  ${part.name}: ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}${part.created ? ', a new file' : ''}`));
+  }
+  // Where a completion posted its result (one task per launch plan M17), on its receipt alone.
+  if (t.reply) {
+    const reply = t.reply as { messageId: string; threadId: string; cut: boolean };
+    lines.push('', `Result posted as a reply [${reply.messageId}] in thread ${reply.threadId}${reply.cut ? ': its start, as it is longer than a message' : ''}`);
+  }
   if (t.latestRound) lines.push(...roundLines(`Latest round (${t.latestRound.number})`, t.latestRound, approvedNumber, t.id));
   if (t.round && t.round.number !== t.latestRound?.number) lines.push(...roundLines(`Round ${t.round.number}`, t.round, approvedNumber, t.id));
-  if (t.body) lines.push('', t.body);
-  if (t.payload && Object.keys(t.payload).length) lines.push('', 'Payload:', JSON.stringify(t.payload, null, 2));
+  // The work saved to it so far (attempts and drafts plan M6), whoever had it.
+  if (t.draft && typeof t.draft === 'object') lines.push('', ...draftLines(t.draft, t.id));
+  if (t.body) lines.push('', 'Body:', ...indented(t.body));
+  lines.push(...openedFromLines(t), ...followUpLines(t));
+  if (t.payload && Object.keys(t.payload).length) lines.push('', 'Payload:', controlsShown(JSON.stringify(t.payload, null, 2)));
   const links = (t.links ?? []) as TaskLinkView[];
   if (Array.isArray(t.files)) {
     // The detail read: its files (derived, with each one's relationship), then its URL links.
@@ -3112,6 +3790,9 @@ export const formatTask: Formatter = (data) => {
   return lines.join('\n');
 };
 
+/** `rip task reopen`, and a decision's task: the task, then what became of the words sent with the step ({@link stepFollowUpLines}). */
+export const formatTaskStep: Formatter = (data) => [formatTask(data), ...stepFollowUpLines(data)].join('\n\n');
+
 /**
  * `rip task decide` (corrections and outcomes plan M12): the task, then the correction the decision
  * recorded when one was sent: in force for every task of the playbook, how many of how many, and whether
@@ -3119,16 +3800,18 @@ export const formatTask: Formatter = (data) => {
  * A guest's correction is posted as their comment on the task's thread instead (`correctionPosted`), and says so.
  */
 export const formatDecision: Formatter = (data) => {
+  const { laterTasks, moreLaterTasks, ...decided } = data as Record<string, any>;
+  const task = [formatTaskStep(decided), ...laterTasksLines({ laterTasks, moreLaterTasks }, 'Waited for what this yes struck out:')].join('\n');
   const posted = (data as Record<string, any>).correctionPosted as Record<string, any> | undefined;
   if (posted && typeof posted === 'object') {
-    return `${formatTask(data)}\n\nCorrection: posted as your comment on this task's thread (message ${posted.messageId}); not recorded as a correction`;
+    return `${task}\n\nCorrection: posted as your comment on this task's thread (message ${posted.messageId}); not recorded as a correction`;
   }
   const c = (data as Record<string, any>).correction as Record<string, any> | undefined;
-  if (!c || typeof c !== 'object') return formatTask(data);
+  if (!c || typeof c !== 'object') return task;
   const line = c.existing
     ? `Correction: ${c.id}  already in force (the same text), so nothing was recorded (${c.inForce} of ${c.limit})`
     : `Correction: ${c.id}  in force for every task of this playbook (${c.inForce} of ${c.limit})${c.personTold ? "; the account's operator is told (by their notice setting) and can retire it on its page" : ''}`;
-  return `${formatTask(data)}\n\n${line}`;
+  return `${task}\n\n${line}`;
 };
 
 /** The `true` capability names, so an agent sees what it may do without `--json`. */
@@ -3305,7 +3988,8 @@ export const formatWorkspace: Formatter = (data) => {
 };
 
 /**
- * One row per workspace; `needsYou` is how much waits on you (this key) there: reviews addressed
+ * One row per workspace; `accountOpen`, printed when above zero, counts the tasks the key's account left open
+ * there under its other agent keys (what agents load part 2 plan M3); `needsYou` is how much waits on you (this key) there: reviews addressed
  * to it, To do tasks naming it. `unread` is the messages in this key's threads there it has not
  * been shown, never its own (`100+` past the server's cap; workspace threads plan M8, named threads
  * and mentions plan M9), and `mentions`, beside it when above 0, those of them that name this key
@@ -3314,7 +3998,7 @@ export const formatWorkspace: Formatter = (data) => {
 export const formatWorkspaceList: Formatter = (data) => {
   const rows = data as unknown as Array<Record<string, any>>;
   if (!rows.length) return 'No workspaces.';
-  return rows.map(w => `${w.name}  ${accessWords(w)}  [${w.id}]  slug=${w.slug}  home=${w.ownerAccountId ?? (w.teamId ? `team ${w.teamId}` : '-')}  can=${capabilityList(w.capabilities) || '-'}${typeof w.needsYou === 'number' ? `  needsYou=${w.needsYou}` : ''}${typeof w.unreadMessages === 'number' ? `  unread=${w.unreadMessages}${w.unreadMessagesTruncated ? '+' : ''}` : ''}${Number(w.mentions) > 0 ? `  mentions=${w.mentions}` : ''}`).join('\n');
+  return rows.map(w => `${w.name}  ${accessWords(w)}  [${w.id}]  slug=${w.slug}  home=${w.ownerAccountId ?? (w.teamId ? `team ${w.teamId}` : '-')}  can=${capabilityList(w.capabilities) || '-'}${typeof w.needsYou === 'number' ? `  needsYou=${w.needsYou}` : ''}${Number(w.accountOpen) > 0 ? `  accountOpen=${w.accountOpen}` : ''}${typeof w.unreadMessages === 'number' ? `  unread=${w.unreadMessages}${w.unreadMessagesTruncated ? '+' : ''}` : ''}${Number(w.mentions) > 0 ? `  mentions=${w.mentions}` : ''}`).join('\n');
 };
 
 /**
@@ -3359,11 +4043,120 @@ export const formatWorkspaceGuide: Formatter = (data) => {
 };
 
 /** A workspace the check lists (check and map plan M7); a part left out of `--include` is absent. */
+/** One task the key's account left open under another of its agent keys, as check and load send it (the task's own fields, as `rip task show` reads them). */
+interface AccountOpenView {
+  id: string;
+  title: string;
+  status: string;
+  heldBy?: { account: { id: string; alias: string | null; former?: true }; agent: { name: string } | null; surface: string | null; inBrowser: boolean; mine: boolean; attemptNumber?: number | null };
+  assignee?: TaskPrincipalView | null;
+  last: string | null;
+  /** On an answered or sent-back item: what the person wrote with that decision; null: nothing. */
+  comment?: string | null;
+  commentTruncated?: true;
+  /** On an answered question: the option the answer chose. */
+  option?: string;
+  moves: string[];
+}
+
+const ACCOUNT_OPEN_STATUS: Record<string, string> = { todo: 'To do', doing: 'Doing', review: 'In review' };
+const ACCOUNT_OPEN_LAST: Record<string, string> = { sent_back: 'sent back', answered: 'answered', approved: 'approved' };
+
+/** One such task on a line: its status, title and id, who holds it or whom it is for, how its latest round was decided with what the person wrote, and the moves open to this key. */
+function accountOpenLine(item: AccountOpenView, indent: string): string {
+  const held = item.heldBy;
+  const who = held
+    ? `  held by ${personWords({ mine: held.mine, alias: held.account.alias, accountId: held.account.id, former: held.account.former, agentName: held.agent?.name, surface: held.surface, inBrowser: held.inBrowser })}${held.attemptNumber ? `, attempt ${held.attemptNumber}` : ''}`
+    : item.assignee ? `  for ${principalWho(item.assignee)}` : '';
+  const option = item.option ? ` "${quotable(item.option, 80)}"` : '';
+  const comment = item.comment ? `: "${quotable(item.comment, 200)}${item.commentTruncated ? '…' : ''}"`
+    : item.commentTruncated ? ': (their words are not shown: rip task show reads them)' : '';
+  const last = item.last ? `  ${ACCOUNT_OPEN_LAST[item.last] ?? item.last}${option}${comment}` : '';
+  const moves = Array.isArray(item.moves) && item.moves.length ? item.moves.join(', ') : 'nothing (this key cannot edit tasks here, or no move is open)';
+  return `${indent}${ACCOUNT_OPEN_STATUS[item.status] ?? item.status}: ${item.title}  [${item.id}]${who}${last}  you can: ${moves}`;
+}
+
+/** What waits on the account's operator, in words: `2 tasks, 1 mention`; empty when nothing does. */
+function personWaitingWords(person: { waiting?: number; mentions?: number } | undefined, joiner: string): string {
+  return [
+    ...(person?.waiting ? [counted(person.waiting, 'task', 'tasks')] : []),
+    ...(person?.mentions ? [counted(person.mentions, 'mention', 'mentions')] : []),
+  ].join(joiner);
+}
+
+/**
+ * A title or a name as one line of a sentence: the hidden characters dropped ({@link terminalText}: zero-width and
+ * direction-changing ones would hide or reorder the sentence's own words), every run of white space, control characters
+ * and line breaks one space, cut by code point (never through a surrogate pair).
+ */
+export function sentenceText(text: string, max = 80): string {
+  // eslint-disable-next-line no-control-regex
+  const line = String(text).replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+  const points = [...line];
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : line;
+}
+
+/** {@link sentenceText} for a place between double quotes: a double quote of the text's own becomes a single one, so it cannot end the quotation. */
+function quotable(text: string, max = 80): string {
+  return sentenceText(text, max).replace(/"/g, "'");
+}
+
+/**
+ * The check's sentences after what names this key (the MCP tool's `accountSummary`): how many tasks the account's
+ * other agent keys hold or left open, in which listed workspaces and which; what a person approved or cancelled of their submissions; then
+ * what waits on the account's operator, a task in both said once. "and N more" is the count less the titles named,
+ * never the items listed. Empty when there is none, and for a server from before them.
+ */
+function checkAccountSentences(d: CheckView): string {
+  const open = d.account?.open ?? 0;
+  const both = Math.min(open, d.account?.onOperator ?? 0);
+  const leftIn = d.workspaces.filter((entry) => (entry.account?.open ?? 0) > 0);
+  const some = (all: string[], total = all.length) => {
+    const shown = all.slice(0, 3);
+    const more = Math.max(0, total - shown.length);
+    return `${shown.join(', ')}${more ? ` and ${more} more` : ''}`;
+  };
+  const quoted = (title: string) => `"${quotable(title)}"`;
+  const leftItems = leftIn.flatMap((entry) => entry.account?.items ?? []);
+  const left = open
+    ? ` ${counted(open, 'task', 'tasks')} this account's other agent keys hold or left open${leftIn.length ? ` in ${some(leftIn.map((entry) => sentenceText(entry.name)))}` : ''}${both ? ` (${both} of them ${both === 1 ? 'waits' : 'wait'} on the account's operator)` : ''}${leftItems.length ? `: ${some(leftItems.map((item) => quoted(item.title)), open)}` : ''}. Not every open task is among them: rip task list lists them all.`
+    : '';
+  const decidedCount = d.account?.decided ?? 0;
+  const decidedItems = d.workspaces.flatMap((entry) => entry.account?.decided?.items ?? []);
+  const decided = decidedCount
+    ? ` A person approved, or cancelled while In review, ${counted(decidedCount, 'task', 'tasks')} this account's other agent keys submitted, in the last ${ACCOUNT_DECIDED_WINDOW_DAYS} days (among each workspace's ${ACCOUNT_DECIDED_SCAN} most recently finished, and its open ones), not changed by an agent key of this account since${decidedItems.length ? `: ${some(decidedItems.map((item) => `${quoted(item.title)} (${item.last}${item.edited ? ', edited' : ''}${item.leavesOpen ? ', not finished' : ''})`), decidedCount)}` : ''}.`
+    : '';
+  // The operator's titles not already said, only from a workspace where that tells the two apart (it lists every task
+  // the account left open, or none of them also waits on the operator); never more titles than the count.
+  const waiting = Math.max(0, (d.person?.waiting ?? 0) - both);
+  const mentions = d.person?.mentions ?? 0;
+  const personItems = waiting ? d.workspaces.flatMap((entry) => {
+    if (entry.account?.hasMore && (entry.account.onOperator ?? 0) > 0) return [];
+    const said = new Set((entry.account?.items ?? []).map((item) => item.id));
+    return (entry.person?.items ?? []).filter((item) => !said.has(item.id));
+  }).slice(0, waiting) : [];
+  const theirs = [
+    ...(waiting ? [`${waiting} ${both ? 'other ' : ''}${waiting === 1 ? 'task' : 'tasks'}`] : []),
+    ...(mentions ? [counted(mentions, 'mention', 'mentions')] : []),
+  ].join(' and ');
+  const person = theirs
+    ? ` ${theirs} ${waiting + mentions === 1 ? 'waits' : 'wait'} on the account's operator${personItems.length ? `: ${some(personItems.map((item) => quoted(item.title)), waiting)}` : ''}.`
+    : '';
+  return `${left}${decided}${person}`;
+}
+
+/** A task a person approved, or cancelled while In review, on another agent key's submission (the check's `account.decided`). */
+interface AccountDecidedView { id: string; title: string; last: string; since: string; comment: string | null; commentTruncated?: true; edited?: true; leavesOpen?: true }
+
 interface CheckWorkspaceView {
   id: string;
   slug: string;
   name: string;
-  waiting?: { count: number; items: Array<{ id: string; title: string; playbook: { id: string; name: string } | null; to: 'do' | 'decide' | 'answer' }>; hasMore: boolean };
+  waiting?: { count: number; items: Array<{ id: string; title: string; playbook: { id: string; name: string } | null; to: 'do' | 'decide' | 'answer'; since?: string | null; toldAt?: string | null }>; hasMore: boolean };
+  /** The tasks the key's account left open here under its other agent keys (what agents load part 2 plan M3): the count, and the items the reply reached. */
+  account?: { open: number; onOperator?: number; items: AccountOpenView[]; hasMore: boolean; decided?: { count: number; items: AccountDecidedView[]; hasMore: boolean } };
+  /** What waits on the account's operator here: tasks addressed to them (the first few by id and title), and their open mentions. */
+  person?: { waiting: number; mentions: number; items?: Array<{ id: string; title: string }>; hasMore?: boolean };
   /** The messages in the key's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
@@ -3391,6 +4184,9 @@ interface CheckWorkspaceView {
 
 /** The check's reply; a part left out of `--include` is absent. A type, not an interface, so `Formatter` data casts to it. */
 type CheckView = {
+  /** With the waiting part: the totals of `account.open` and `person` over every workspace checked (what agents load part 2 plan M3). */
+  account?: { open: number; onOperator?: number; decided?: number };
+  person?: { waiting: number; mentions: number };
   asOf: string;
   waiting?: number;
   /** With the waiting part (task scheduling plan M8): when the key's next scheduled task becomes To do, or null. */
@@ -3427,7 +4223,7 @@ function followedWords(total: number, capped: boolean): string {
 /** The check's one line: what waits, what is unread, what is followed, what changed, how many were not listed; or that nothing is new (the MCP tool's summary). */
 function checkSummaryLine(d: CheckView): string {
   if (!d.workspaces.length) {
-    return `${d.waiting !== undefined ? 'Nothing waits on you. ' : ''}Nothing new in ${counted(d.quietWorkspaces, 'workspace', 'workspaces')}.`;
+    return `${d.waiting !== undefined ? 'Nothing waits on you. ' : ''}Nothing new in ${counted(d.quietWorkspaces, 'workspace', 'workspaces')}.${checkAccountSentences(d)}`;
   }
   const waitingIn = d.workspaces.filter((entry) => (entry.waiting?.count ?? 0) > 0).length;
   const changed = d.workspaces.filter((entry) => entry.lastChange).length;
@@ -3444,7 +4240,7 @@ function checkSummaryLine(d: CheckView): string {
     ...(changed ? [`${counted(changed, 'workspace', 'workspaces')} changed`] : []),
     ...(d.moreWorkspaces ? [`${counted(d.moreWorkspaces, 'more workspace', 'more workspaces')} not listed (at most 50 are)`] : []),
   ];
-  return `${parts.join('; ')}.`;
+  return `${parts.join('; ')}.${checkAccountSentences(d)}`;
 }
 
 /**
@@ -3487,7 +4283,8 @@ const CHECK_WAITING_WORDS: Record<string, string> = { decide: 'To decide', answe
 
 /**
  * `rip check`: the one line, then each listed workspace (its name, and its slug when that differs):
- * what waits on the agent with the command for the rest, its unread messages by thread, each with the
+ * what waits on the agent, since when and when it was told, with the command for the rest, the tasks its account's other agents
+ * left open and what waits on the account's operator (what agents load part 2 plan M3), its unread messages by thread, each with the
  * command that reads it (`checkUnreadLines`; each naming the workspace by id, which a slug two workspaces share cannot refuse), its last
  * change by someone else in History's who-words, and the changes it follows: their count by kind with
  * the followed read that lists them, then each item the reply's twenty reached (wake and follows plan
@@ -3502,10 +4299,34 @@ export const formatCheck: Formatter = (data) => {
   for (const entry of d.workspaces) {
     lines.push(entry.name === entry.slug ? entry.name : `${entry.name} (${entry.slug})`);
     for (const item of entry.waiting?.items ?? []) {
-      lines.push(`  ${CHECK_WAITING_WORDS[item.to] ?? item.to}: ${item.title}  [${item.id}]${waitingPlaybookWords(item.playbook)}`);
+      lines.push(`  ${CHECK_WAITING_WORDS[item.to] ?? item.to}: ${item.title}  [${item.id}]${waitingPlaybookWords(item.playbook)}${waitingSinceWords(item)}`);
     }
     if (entry.waiting?.hasMore) {
       lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
+    }
+    // What the account's other agent keys hold or left open here, what a person approved of theirs, and what waits on its operator (what agents load part 2 plan M3).
+    if (entry.account?.open) {
+      lines.push(`  Held or left open by this account's other agent keys (${entry.account.open}; not every open task here is among them):`);
+      for (const item of entry.account.items) lines.push(accountOpenLine(item, '    '));
+      const more = entry.account.open - entry.account.items.length;
+      if (more > 0) lines.push(`    … ${more} more: rip workspace load ${entry.id} lists up to 10, rip task list --workspace-id ${entry.id} all of the workspace's tasks`);
+    }
+    const decided = entry.account?.decided;
+    if (decided?.count) {
+      lines.push(`  Approved, or cancelled while In review, by a person, not changed by an agent key of this account since (${decided.count} among the ${ACCOUNT_DECIDED_SCAN} most recently finished, and the open ones):`);
+      for (const item of decided.items) {
+        const comment = item.comment ? `  "${quotable(item.comment, 200)}${item.commentTruncated ? '…' : ''}"` : '';
+        lines.push(`    ${sentenceText(item.title, 200)}  [${item.id}]  ${item.last === 'cancelled' ? 'cancelled' : `approved${item.edited ? ' with an edit' : ''}${item.leavesOpen ? ', not finished' : ''}`} ${formatTimeAgo(new Date(item.since))}${comment}`);
+      }
+      if (decided.count > decided.items.length) lines.push(`    … ${decided.count - decided.items.length} more: rip task list --workspace-id ${entry.id} --status done,cancelled`);
+    }
+    const theirs = personWaitingWords(entry.person, ', ');
+    if (theirs) {
+      lines.push(`  Waits on the account's operator: ${theirs}`);
+      const listed = entry.person?.items ?? [];
+      for (const item of listed) lines.push(`    ${sentenceText(item.title, 200)}  [${item.id}]`);
+      const more = (entry.person?.waiting ?? 0) - listed.length;
+      if (listed.length && more > 0) lines.push(`    … ${more} more`);
     }
     lines.push(...checkUnreadLines(entry));
     if (entry.lastChange) {
@@ -3540,6 +4361,25 @@ export const formatCheck: Formatter = (data) => {
   lines.push(`As of ${d.asOf}: pass it as --since next time`);
   return lines.join('\n');
 };
+
+/**
+ * Load's `accountOpen` and `personWaiting`: the tasks the key's account left open under its other agent keys, each on
+ * one line with the moves open to this key, then the tasks that wait on the account's operator by title. Each heading
+ * says how many of its count are listed (load trims the items to fit and keeps the counts).
+ */
+function loadAccountOpenLines(accountOpen: Record<string, any> | undefined, personWaiting: Record<string, any> | undefined, workspaceId: string): string[] {
+  const lines: string[] = [];
+  if (Number(accountOpen?.count) > 0) {
+    const items: AccountOpenView[] = Array.isArray(accountOpen?.items) ? accountOpen.items : [];
+    lines.push('', `Held or left open by this account's other agent keys (${trimmedCount(items.length, accountOpen?.count)}; not every open task here is among them${Number(accountOpen?.onOperator) > 0 ? `; ${accountOpen!.onOperator} also ${Number(accountOpen!.onOperator) === 1 ? 'waits' : 'wait'} on the account's operator` : ''}):`, ...items.map((item) => accountOpenLine(item, '  ')));
+    if (accountOpen?.hasMore) lines.push(`  More: rip task list --workspace-id ${workspaceShellArgument(workspaceId)}`);
+  }
+  if (Number(personWaiting?.count) > 0) {
+    const items: Array<Record<string, any>> = Array.isArray(personWaiting?.items) ? personWaiting.items : [];
+    lines.push('', `Waiting on the account's operator (${trimmedCount(items.length, personWaiting?.count)}): they decide or do each in their own browser`, ...items.map((item) => `  ${item.title}  [${item.id}]`));
+  }
+  return lines;
+}
 
 /** One `rip workspace load` section: a blank line, the heading, then its rows or `(none)`. */
 function loadSection(heading: string, rows: string[]): string[] {
@@ -3779,6 +4619,9 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, reachNote));
   // A server from before workspace threads sends no messages block, and nothing is printed for it.
   if (value.messages) lines.push(...loadMessagesLines(value.messages, workspaceId));
+  // What agents load part 2 plan M4: what the account's other agents left open here, and what waits on its operator.
+  // Nothing is printed for either when there is none, or for a server from before them.
+  lines.push(...loadAccountOpenLines(value.accountOpen, value.personWaiting, workspaceId));
   if (value.submissions && Number(value.submissions.inReview) > 0) lines.push('', `Your submissions In review: ${value.submissions.inReview}`);
   if (value.taskCounts) lines.push(...loadTaskCountLines(value.taskCounts, workspaceId));
   // Named threads and mentions plan M10: the named threads, after the task counts as load sends them. A server from before them sends none.
@@ -3825,19 +4668,25 @@ function loadGuideLines(guide: Record<string, any> | null | undefined): string[]
 
 /**
  * Load's task counts (check and map plan M8, M9): the workspace's open tasks as its Tasks tabs count
- * them, To do with its failed tasks, and the command that lists exactly those (the task list alone
- * reads todo and doing); then, when some are for nobody, the command that lists exactly those (To
- * do's rule is todo and failed; for nobody is unassigned).
+ * them, To do with its failed tasks, the stopped ones when there are any (To do and "for nobody" leave them
+ * out), and the command that lists them all, the stopped ones with To do (the task list alone reads todo and
+ * doing); then, when some are for nobody, the command that lists those (To do's rule is todo and failed; for
+ * nobody is unassigned), which lists the stopped ones for nobody too, and says so when any task is stopped.
  */
 function loadTaskCountLines(counts: Record<string, any>, workspaceId: string): string[] {
   const ws = workspaceShellArgument(workspaceId);
   const todo = Number(counts.todo) || 0;
   const forNobody = Number(counts.forNobody) || 0;
-  const lines = ['', `Tasks: ${todo} To do (failed included; ${forNobody} for nobody) · ${Number(counts.doing) || 0} Doing · ${Number(counts.inReview) || 0} In review: rip task list --workspace-id ${ws} --status todo,failed,doing,review`];
-  if (forNobody > 0) lines.push(`  For nobody: rip task list --workspace-id ${ws} --status todo,failed --unassigned`);
+  const stopped = Number(counts.stopped) || 0;
+  const stoppedPart = stopped > 0 ? ` · ${stopped} Stopped (each waits on a person to continue it)` : '';
+  const lines = ['', `Tasks: ${todo} To do (failed included; ${forNobody} for nobody)${stoppedPart} · ${Number(counts.doing) || 0} Doing · ${Number(counts.inReview) || 0} In review: rip task list --workspace-id ${ws} --status todo,failed,doing,review`];
+  if (forNobody > 0) lines.push(`  For nobody${stopped > 0 ? ' (stopped ones listed too)' : ''}: rip task list --workspace-id ${ws} --status todo,failed --unassigned`);
   // Task scheduling plan M8: the Scheduled tasks, which the list leaves out unless asked, soonest first.
   const scheduled = Number(counts.scheduled) || 0;
   if (scheduled > 0) lines.push(`  ${scheduled} Scheduled (each becomes To do at its time): rip task list --workspace-id ${ws} --status scheduled`);
+  // Tasks that wait plan M2: those that wait for other tasks, which the list leaves out too. Not what waits on the reader (`--waiting`).
+  const waiting = Number(counts.waiting) || 0;
+  if (waiting > 0) lines.push(`  ${waiting} waiting for other tasks to finish: rip task list --workspace-id ${ws} --status waiting`);
   return lines;
 }
 
@@ -3911,11 +4760,20 @@ function trimmedCount(shown: number, total: unknown): string {
   return typeof total === 'number' && total > shown ? `${shown} of ${total}` : String(shown);
 }
 
-/** A playbook's review in words: required, by whom; or none, with who turned it off and when. */
+/**
+ * A playbook's review in words: required, by whom, or none; then who last turned it on or off, when and
+ * the reason given (`set`, review where asked design § 5.3), quoted as its author's text: one line, its own
+ * double quotes single, so it cannot end the quotation. `set` null: nobody is recorded, which is said only
+ * of a review that is on. Without `set` (a server before the record, and a task's read of its playbook,
+ * which leaves it out) only `offBy` and `offAt` say more.
+ */
 function playbookReviewWords(review: Record<string, any> | undefined): string {
   if (!review) return '-';
-  if (review.required) return `required, by ${review.reviewer ? principalWho(review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}`;
-  return review.offBy ? `none (turned off by ${principalWho(review.offBy as TaskPrincipalView)} at ${review.offAt ?? '-'})` : 'none';
+  const words = review.required ? `required, by ${review.reviewer ? principalWho(review.reviewer as TaskPrincipalView) : 'any person who can edit tasks'}` : 'none';
+  const set = (review.set === undefined && review.offBy ? { by: review.offBy, at: review.offAt } : review.set) as Record<string, any> | null | undefined;
+  if (!set) return review.required && set === null ? `${words} (no record of who asked for it)` : words;
+  const why = set.why ? terminalText(String(set.why)).replace(/["\u201c\u201d\u201e\u201f]/g, "'").trim() : '';
+  return `${words} (${review.required ? 'asked for' : 'turned off'} by ${principalWho(set.by as TaskPrincipalView)} at ${set.at ?? '-'}${why ? `: "${why}"` : ''})`;
 }
 
 /** What a routine's kind means (the server's `ROUTINE_KIND_NAMES`, file assessments and cleanup design § 5.3); a kind this CLI does not know prints as itself. */
@@ -3981,6 +4839,13 @@ export function playbookName(name: unknown): string {
 /** How a read matched its reference, when it was not by id: the name or the shorthand may change, the id never does. */
 const MATCH_WORDS: Record<string, string> = { name: 'by its name', shorthand: 'by its shorthand' };
 
+/** Why a save that included corrections left the instructions update's task open (the server's `leftOpen`). */
+const LEFT_OPEN_WORDS: Record<string, string> = {
+  stopped: 'left open: it is stopped until a person continues it',
+  needs_start: 'left open: it needs a start, and this agent does not hold it',
+  changes_files: "left open: its draft has file changes. An approval or a person's Complete makes them; a completion naming the draft, if its account saved all",
+};
+
 /**
  * `rip playbook show|create|update` (playbooks plan P4; it was `rip definition`) — one playbook: its
  * name and id, its workspace, how the reference matched when not by id, whether a write changed anything
@@ -4029,7 +4894,10 @@ export const formatPlaybook: Formatter = (data) => {
   if (Array.isArray(d.numbers)) lines.push(...numbersLines(d.numbers as Array<Record<string, any>>));
   lines.push(...workflowLines(d));
   // A save that included corrections: the instructions update's task that waited on a person, and what the save did to it.
-  if (d.instructionsUpdateTask) lines.push(`Instructions update task: ${d.instructionsUpdateTask.id}  ${d.instructionsUpdateTask.status}${d.instructionsUpdateTask.status === 'done' ? ' (this save finished it)' : ' (left as it was)'}`);
+  if (d.instructionsUpdateTask) {
+    const { id, status, leftOpen } = d.instructionsUpdateTask as { id: string; status: string; leftOpen?: string };
+    lines.push(`Instructions update task: ${id}  ${status} (${status === 'done' ? 'this save finished it' : LEFT_OPEN_WORDS[leftOpen ?? ''] ?? 'left as it was'})`);
+  }
   if (d.createdAt) lines.push(`Created:    ${d.createdAt}`);
   if (d.updatedAt) lines.push(`Updated:    ${d.updatedAt}`);
   // A create or rename that made the playbook's name findable (links plan L6).
@@ -4320,19 +5188,38 @@ function outputLine(o: Record<string, any>): string {
 }
 
 /**
+ * The sends claimed on a task that nobody settled (stop and silence design § 5.5), on what a start answers: how many,
+ * then the newest with when each was claimed, what it was, to whom and by whom, the command that lists them all when
+ * some are not here, and what settles one.
+ */
+function unsettledSendLines(t: Record<string, any>): string[] {
+  const unsettled = t.unsettledSends as { total: number; sends: Array<Record<string, any>> } | undefined;
+  if (!unsettled) return [];
+  return [
+    '', `Sends nobody settled (${unsettled.total}, newest first):`,
+    ...unsettled.sends.map((send) => [
+      `  ${send.createdAt}`, send.kind, ...(send.target ? [`to ${send.target}`] : []), `by ${principalWho(send.agent as TaskPrincipalView)}`, `[${send.id}]`,
+    ].join('  ')),
+    ...(unsettled.total > unsettled.sends.length ? [`  (all: rip output list --workspace-id ${t.workspaceId} --task ${t.id} --status sending)`] : []),
+    "  Each was claimed before it was sent, so it may have gone out: rip output update <id> --status sent|failed settles it. What the outside service does not show, the account's operator may know.",
+  ];
+}
+
+/**
  * `rip output record|update` — one output whole: what it was, where it went, its reference and text,
  * the file it was made from, its task (marked when it is a record of work, as the one Tokenrip files
  * for an output with no task when it is sent; on a claim or a failed output with none, a line saying
- * so), labels, approval (who approved the task's round, or
- * none), who recorded it, its status and key (for `rip output update`).
+ * so), labels, approval (who approved the task's round, or that nobody did, or was asked;
+ * under an earlier task's, whether its own playbook asks for a review), who recorded it, its status and key (for `rip output update`).
  */
 export const formatOutput: Formatter = (data) => {
   const o = data as Record<string, any>;
-  // A round one step back is the task's that started this output's task: name it (chains and triggers plan M10 review).
+  // The round of an earlier task, whose yes this output's task holds: name it (chains and triggers plan M10 review).
   const roundOf = o.approval?.task && o.approval.task.id !== o.task?.id ? ` of ${o.approval.task.title} [${o.approval.task.id}]` : '';
   const approval = o.approval
-    ? `round ${o.approval.round}${roundOf}${o.approval.decidedBy ? `, approved by ${principalWho(o.approval.decidedBy as TaskPrincipalView)}` : o.approval.byInstructions ? `, approved on its own (instructions v${o.approval.byInstructions.version})` : ''}`
-    : 'none';
+    ? approvalWords(o.approval, roundOf)
+    // Work on no task, or filed as already done, was never sent for review; of any other, only that nobody approved it.
+    : !o.task || o.task.recorded ? 'none: nobody was asked' : 'none: nobody approved it';
   const lines = [
     `${o.kind}${o.target ? ` to ${o.target}` : ''}`,
     `ID:         ${o.id}`,
@@ -4346,9 +5233,13 @@ export const formatOutput: Formatter = (data) => {
   if (o.task) lines.push(`Task:       ${o.task.title}  [${o.task.id}]${o.task.recorded ? '  (a record of work, Done)' : ''}`);
   else if (o.status === 'sending') lines.push('Task:       none yet: settled as sent, it is filed as a record of work');
   else if (o.status === 'failed') lines.push('Task:       none: it did not go out, so no record of work is filed');
+  lines.push(...filedFromLines(o.filedFrom));
   if (Array.isArray(o.labels) && o.labels.length) lines.push(`Labels:     ${o.labels.join(', ')}`);
   if (o.file) lines.push(`File:       ${o.file.artifact}${o.file.version ? `  version ${o.file.version.number}` : ''}`);
   lines.push(`Approval:   ${approval}`);
+  // Of a task whose playbook asks a review of what it sends: an earlier task's yes was not that review (tasks that wait plan M7).
+  if (roundOf && o.approval.playbookRequiresReview === true) lines.push("            that approval is of earlier work: the playbook this output's task follows asks for a review of its own");
+  else if (roundOf && o.approval.playbookRequiresReview === false) lines.push('            that approval is of earlier work: no review was asked of this one');
   lines.push(`Recorded:   ${o.createdAt} by ${o.agent ? principalWho(o.agent as TaskPrincipalView) : (o.recordedBy ? accountName(o.recordedBy) : '-')}`);
   // What it achieved (corrections and outcomes plan M12): each outcome newest first, when it was observed and who recorded it.
   const outcomes = Array.isArray(o.outcomes) ? o.outcomes as Array<Record<string, any>> : [];
@@ -4397,7 +5288,7 @@ function waitingPlaybookWords(p: Record<string, any> | null | undefined): string
   return `  playbook ${playbookName(p.name)}${p.nameCut ? '…' : ''} [${p.id}]`;
 }
 
-const WAITING_WORDS: Record<string, string> = { decide: 'decide', answer: 'answer', do: 'do', retry: 'retry' };
+const WAITING_WORDS: Record<string, string> = { decide: 'decide', answer: 'answer', do: 'do', retry: 'retry', choose: 'choose' };
 const WAITING_NEXT: Record<string, string> = {
   decide: 'decide: rip task show <id>, then rip task decide <id> --approve --expected-revision <revision>, or rip task decide <id> --send-back --comment "…" --expected-revision <revision> (to say no, rip task cancel <id>)',
   answer: 'answer: rip task show <id> prints the question and its numbered choices, then rip task decide <id> --answer --option <n> --expected-revision <revision> (a choice by its number), or --answer --comment "…" (in words, alone or beside --option)',
@@ -4503,7 +5394,7 @@ function loadThreadLines(threads: Record<string, any>, workspaceId: string): str
 
 /** The why of a change item, or what stands in for it: a browser edit states none by design. */
 function changeGoal(item: Record<string, any>): string {
-  if (item.why != null) return item.why;
+  if (item.why != null) return saidWhy(item.type, item.actor?.type === 'system', item.why);
   if (item.actor?.type === 'system') return 'system';
   return changeInBrowser(item) ? 'in the browser' : 'no stated goal';
 }
@@ -4576,7 +5467,8 @@ export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?
     if (next !== heading) lines.push(next);
     heading = next;
     prevItem = item;
-    lines.push(`  ${item.createdAt ?? '-'}  ${verbAction(item.type)}  ${subjectWords(item.subject)}${listEventCount(item)}`);
+    const action = item.type === 'task.reopened' && item.payload?.continued === true ? 'continued' : verbAction(item.type);
+    lines.push(`  ${item.createdAt ?? '-'}  ${action}  ${subjectWords(item.subject)}${listEventCount(item)}`);
   }
   if (value.refresh === 'required') lines.push('Access changed: re-read before continuing.');
   if (value.historyGap) lines.push('History gap: older changes were pruned.');

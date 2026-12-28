@@ -25,15 +25,21 @@ export interface OutputRecordOptions {
   /** `<artifact>` or `<artifact>@<version>` (a number or a version id). */
   file?: string;
   task?: string;
+  /** `--unrelated`: with no `task`, the record of work is filed alone, not as part of the task the agent is on (tasks that wait plan M5). */
+  unrelated?: boolean;
   label?: string[];
   status?: string;
   key?: string;
+  /** The reference the start of `task` printed; without it, `TOKENRIP_ATTEMPT` when it names that task (client.ts). */
+  attempt?: string;
 }
 
 export interface OutputUpdateOptions {
   status: string;
   ref?: string;
   text?: string;
+  /** `--unrelated`: the record of work a claim with no task files once sent is filed alone (tasks that wait plan M5). */
+  unrelated?: boolean;
 }
 
 export interface OutputListOptions {
@@ -74,9 +80,10 @@ const outputPath = (id?: string) => (id ? `/v0/outputs/${encodeURIComponent(id)}
 
 export async function outputRecord(options: OutputRecordOptions): Promise<void> {
   const body: Record<string, unknown> = { kind: options.kind };
-  for (const field of ['workspaceId', 'target', 'ref', 'text', 'task', 'status', 'key'] as const) {
+  for (const field of ['workspaceId', 'target', 'ref', 'text', 'task', 'status', 'key', 'attempt'] as const) {
     if (options[field] !== undefined) body[field] = options[field];
   }
+  if (options.unrelated) body.unrelated = true;
   if (options.file !== undefined) body.file = fileFlag(options.file);
   const labels = labelFlags(options.label);
   if (labels.length) body.labels = labels;
@@ -89,6 +96,7 @@ export async function outputUpdate(id: string, options: OutputUpdateOptions): Pr
   const body: Record<string, unknown> = { status: options.status };
   if (options.ref !== undefined) body.ref = options.ref;
   if (options.text !== undefined) body.text = options.text;
+  if (options.unrelated) body.unrelated = true;
   const { client } = requireAuthClient();
   const { data } = await client.patch(outputPath(id), body);
   outputSuccess(data.data, formatOutput);

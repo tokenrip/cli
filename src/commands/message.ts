@@ -30,6 +30,13 @@ export interface MessageTextOptions {
   file?: string;
 }
 
+/** On a task's thread, whether the message is a follow-up, which the task's agent answers when it hands the work in (one task per launch plan M5). At most one is given; neither leaves it to the server's default. */
+export interface MessageFollowUpOptions {
+  followUp?: boolean;
+  /** `--plain`: a message its agent does not have to answer; on an update, takes the follow-up back. */
+  plain?: boolean;
+}
+
 /** The task a thread names: `--task`, or its older spelling `--task-id`; the two at once must agree. */
 function taskOf(options: MessageThreadOptions): string | undefined {
   if (options.task !== undefined && options.taskId !== undefined && options.task !== options.taskId) {
@@ -59,9 +66,11 @@ function threadOf(options: MessageThreadOptions): { workspaceId: string; thread?
 const TEXT: TextFlags = { inline: 'the text', file: '--file' };
 const noText = (): CliError => new CliError('INVALID_ARGS', 'Give the message text, or --file with it.');
 
+const marked = ({ followUp, plain }: MessageFollowUpOptions): { followUp?: boolean } => (followUp ? { followUp: true } : plain ? { followUp: false } : {});
+
 const messagePath = (id?: string) => (id ? `/v0/messages/${encodeURIComponent(id)}` : '/v0/messages');
 
-export async function messagePost(text: string | undefined, options: MessageThreadOptions & MessageTextOptions): Promise<void> {
+export async function messagePost(text: string | undefined, options: MessageThreadOptions & MessageTextOptions & MessageFollowUpOptions): Promise<void> {
   const found = problems();
   const thread = found.run(() => threadOf(options));
   const message: { body?: string } = {};
@@ -69,7 +78,7 @@ export async function messagePost(text: string | undefined, options: MessageThre
   textInto(found, text, options.file, TEXT, (body) => { message.body = body; });
   found.throwIfAny();
   const { client } = requireAuthClient();
-  const { data } = await client.post(messagePath(), { ...thread, ...message });
+  const { data } = await client.post(messagePath(), { ...thread, ...message, ...marked(options) });
   outputSuccess(data.data, formatMessage);
 }
 
@@ -82,11 +91,12 @@ export async function messageRead(options: MessageThreadOptions & { limit?: stri
   outputSuccess(data.data, formatMessagePage);
 }
 
-export async function messageUpdate(id: string, text: string | undefined, options: MessageTextOptions): Promise<void> {
+export async function messageUpdate(id: string, text: string | undefined, options: MessageTextOptions & MessageFollowUpOptions): Promise<void> {
   const body = textFrom(text, options.file, TEXT);
-  if (body === undefined) throw noText();
+  const change = { ...(body !== undefined ? { body } : {}), ...marked(options) };
+  if (!Object.keys(change).length) throw new CliError('INVALID_ARGS', 'Give the new text (or --file with it), --follow-up or --plain, or a text with one of the two.');
   const { client } = requireAuthClient();
-  const { data } = await client.patch(messagePath(id), { body });
+  const { data } = await client.patch(messagePath(id), change);
   outputSuccess(data.data, formatMessage);
 }
 

@@ -30,7 +30,7 @@ export async function notifyShow(options: { workspaceId?: string; forPerson?: bo
 /**
  * `rip notify set <workspace-id> <type> <off|soon|digest> [--for-person]` changes one type in one
  * workspace; `rip notify set --tell-person <on|off>` turns this agent's switch (whether its person is
- * emailed once when Tokenrip cannot wake it). The server checks the values: `mentions` (a message
+ * emailed once when Tokenrip cannot wake it or it has not started its work). The server checks the values: `mentions` (a message
  * that names the reader, named threads and mentions plan M7) is everyone's; `corrections` is the
  * person's only (corrections and outcomes plan M5), so for an agent
  * the server refuses it naming `type`; the five follow kinds (`file_added`, `file_changed`, `task_done`,

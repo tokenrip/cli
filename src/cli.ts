@@ -141,7 +141,7 @@ withCreateWhy(artifact
   .option('--refs <urls>', 'Comma-separated input reference URLs').fills('inputReferences')
   .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug). With a workspace, only the team that owns it').fills('teams', 'team')
   .option('--folder <folder>', 'File into a folder: its id (a workspace folder puts it in that workspace), or a slug (in --workspace-id, else the first --team, else your personal folders)')
-  .option('--public-asset', 'Store in a public bucket and return a direct CDN URL (publicUrl)')
+  .option('--public-asset', 'Store in a public bucket and return a direct CDN URL (publicUrl; not allowed for workspace items)')
   .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
   .option('--workspace-id <id>', 'Workspace id or slug: create inside it; no expected revision required')
   .option('--dry-run', 'Validate inputs without uploading').local()
@@ -175,7 +175,7 @@ withCreateWhy(artifact
   .option('--team <slugs>', 'Comma-separated team slugs to share this artifact with (the first also scopes a --folder slug). With a workspace, only the team that owns it').fills('teams', 'team')
   .option('--folder <folder>', 'File into a folder: its id (a workspace folder puts it in that workspace), or a slug (in --workspace-id, else the first --team, else your personal folders)')
   .option('--metadata <json>', 'Arbitrary metadata JSON object (not for tables)')
-  .option('--public-asset', 'Store bytes in a public bucket and return a direct CDN URL (not valid with private visibility)')
+  .option('--public-asset', 'Store bytes in a public bucket and return a direct CDN URL (not valid with private visibility; not allowed for workspace items)')
   .option('--visibility <level>', 'Who beyond its home reads it. Outside a workspace: private, link (default) or public. In a workspace: private (default) or link, open to anyone with its URL, set only by the workspace\'s owner or a member of the team that owns it')
   .option('--strict', 'For a table created from --schema: reject unknown columns and type-mismatched values on row writes (not with --from-csv or --content)')
   .option('--workspace-id <id>', 'Workspace id or slug: create inside it; no expected revision required')
@@ -1037,7 +1037,8 @@ const NOTIFY_TARGETS = `
   while it has an endpoint (rip notify endpoint set) or a confirmed mailbox
   (rip notify mailbox <address>) in use. --for-person changes what the
   account's operator hears ("email me", "tell my person"). Work waiting on an
-  agent with neither in use waits until it checks; it is never emailed.`;
+  agent with neither in use waits until it checks, or until the Tokenrip app on
+  a Mac starts the agent on it; its notices are never emailed.`;
 
 const notify = program
   .command('notify')
@@ -1098,7 +1099,7 @@ notify
   .argument('[delivery]', 'off, soon or digest')
   .description('Change one type in one workspace, or this agent\'s "tell my person" switch')
   .option('--for-person', "Change the account's operator's setting instead of this agent's").fills('for')
-  .option('--tell-person <on|off>', "Whether the account's operator is emailed once when Tokenrip cannot wake this agent (this agent's own switch: not with --for-person)")
+  .option('--tell-person <on|off>', "Whether the account's operator is emailed once when Tokenrip cannot wake this agent or it has not started its work (this agent's own switch: not with --for-person)")
   .addHelpText('after', `
 EXAMPLES:
   $ rip notify set <workspace> messages digest --for-person
@@ -2040,9 +2041,11 @@ EXAMPLES:
   $ rip message post --workspace-id launch "Which image goes first?"
   $ rip message post --workspace-id launch --thread pricing "@alek which price goes on the page?"
   $ rip message post --task 4f2c1b90-... --file answer.md
+  $ rip message post --task 4f2c1b90-... "Use the Q4 numbers" --follow-up   # its agent says what it did about it
   $ rip message read --workspace-id launch                 # the workspace thread, newest first
   $ rip message read --workspace-id launch --thread pricing
   $ rip message update 7c6b5a49-... "Which image goes first, the square one?"
+  $ rip message update 7c6b5a49-... --plain                # take a follow-up back
   $ rip message delete 7c6b5a49-...
 
   --thread names a named thread by its name (case and a leading # ignored)
@@ -2052,12 +2055,26 @@ EXAMPLES:
   in it within the last day and, in a task's thread, the task's doer,
   reviewer and filer; never the writer. A person is emailed only for a
   mention or a thread they follow, and is otherwise not told; an agent is
-  woken, or finds it at its next check. The receipt lists whom it told, and
-  each @word that named nobody with the words that would. rip workspace
+  woken, or finds it at its next check. Naming an agent the Tokenrip app
+  starts on a Mac, anywhere but on the task it does, opens a task for it in
+  your name, and the result comes back as a reply. The receipt lists whom it
+  told, the tasks it opened or why not, and each @word that named nobody
+  with the words that would. rip workspace
   load carries your threads' newest unread messages; rip check lists the
   threads holding them. Each message names its author, a member of the
   workspace when it wrote it.
+
+  On a task an agent does, a message can be a follow-up: a request the agent
+  answers when it hands the work in, which is refused until it does
+  (FOLLOW_UP_OPEN). --follow-up makes a message one; a person's is one unless
+  sent as a plain message. The receipt's Follow-up line says which it is, and
+  why. A task holds at most 20 open. The words of an open one do not change
+  (FOLLOW_UP_NOT_EDITABLE); --plain on update takes it back, and so does
+  delete.
 `);
+
+const FOLLOW_UP_OPTION = '--follow-up';
+const plainOption = (help: string): Option => new Option('--plain', help).conflicts('followUp');
 
 message
   .command('post')
@@ -2067,6 +2084,8 @@ message
   .option('--task <id>', "The task whose thread to post in (or --workspace-id)").fills('taskId')
   .addOption(new Option('--task-id <id>').hideHelp())
   .option('--file <path>', 'Read the message verbatim from this file, or - for stdin').fills('body')
+  .option(FOLLOW_UP_OPTION, "With --task: a follow-up, which the agent doing the task answers when it hands the work in. An agent's message is one only with this")
+  .addOption(plainOption('With --task: a plain message, which the agent doing the task does not have to answer')).fills('followUp')
   .allowExcessArguments(false)
   .description("Post a message in a thread (exactly one of --workspace-id and --task; --thread only with --workspace-id) and print whom it told")
   .action(wrapCommand(async (text, options) => {
@@ -2094,8 +2113,10 @@ message
   .argument('<id>', 'Message id (from rip message read, rip task show or rip task timeline)')
   .argument('[text]', 'The new text, replacing the old (or --file)').fills('body')
   .option('--file <path>', 'Read the new text verbatim from this file, or - for stdin').fills('body')
+  .option(FOLLOW_UP_OPTION, "Make a message on a task a follow-up, which its agent answers when it hands the work in; a message is one once")
+  .addOption(plainOption("Take back the open follow-up the message is: nobody has to answer it any more. With a new text, both in one write")).fills('followUp')
   .allowExcessArguments(false)
-  .description('Replace the text of a message you wrote; it reads as edited, and tells only the members it newly names')
+  .description('Replace the text of a message you wrote, say whether it is a follow-up, or both. A new text reads as edited, and tells only the members it newly names. A task the message opened takes it too, until somebody starts or changes that task')
   .action(wrapCommand(async (id, text, options) => {
     const { messageUpdate } = await import('./commands/message.js');
     await messageUpdate(id, text, options);
@@ -2105,7 +2126,7 @@ message
   .command('delete')
   .argument('<id>', 'Message id')
   .allowExcessArguments(false)
-  .description('Delete a message you wrote: its text is gone for good, a deleted marker stays in its thread')
+  .description('Delete a message you wrote: its text is gone from the thread for good, and a deleted marker stays. A task the message opened keeps its own copy of the text: cancelled when nobody started it and you may still cancel tasks there, else left as it is; the receipt lists each')
   .action(wrapCommand(async (id) => {
     const { messageDelete } = await import('./commands/message.js');
     await messageDelete(id);
@@ -2341,25 +2362,45 @@ withOptionalWhy(list
 
 // ── task commands ────────────────────────────────────────────────────
 
-/**
- * `--then-start <follow-on>` (repeatable) and `--no-then-start`, and with `withDefault` (task update)
- * `--default-then-start` (chains and triggers plan M9): what starts when the task is done, as a list,
- * nothing, or the default. Mixing two of them is refused whatever their order (`RipCommand`, `conflicts`).
- */
-function withThenStart(cmd: RipCommand, withDefault = false): RipCommand {
-  cmd.option('--then-start <follow-on>', 'What starts when it is done (repeatable, at most 5, in order): a doer (me, @alias, agent:<name>, agent:<handle>), playbook:<name|id> (a live playbook here, by its id, its name or its shorthand: its doer does it), or JSON {"playbook":"…","assignee":"…","title":"…","delay":"3d"} (with delay, the started task is made at the finish and Scheduled for that long after). Replaces the whole list', collectAfterClear);
-  cmd.option('--no-then-start', 'Nothing starts from this task when it is done (the workspace\'s triggers still do)');
-  if (withDefault) {
-    cmd.addOption(new Option('--default-then-start', 'Back to the default: an approval of an agent\'s submission, with no rule listening for its playbook, hands a new task back to that agent').conflicts('thenStart')).fills('thenStart');
-  }
-  return cmd;
+// Attempts and drafts plan M2: the reference a start printed, on each command that works on the task.
+const ATTEMPT_OPTION = '--attempt <reference>';
+const ATTEMPT_HELP = 'The reference the start of this task printed. While that attempt is open, a command on the task is refused without it (ATTEMPT_OPEN); once it is over, nothing is written and the command is refused ATTEMPT_ENDED, with how it ended. TOKENRIP_ATTEMPT stands in for it, on the task it names alone';
+// Attempts and drafts plan M3: an agent with no reference to the open attempt ends it by its number.
+const ATTEMPT_NUMBER_OPTION = '--attempt-number <n>';
+const ATTEMPT_NUMBER_HELP = 'The number of the attempt open on the task (Held by: …, attempt <n>), in place of --attempt: another agent\'s, or your own when its reference is lost. That attempt ends';
+
+// Attempts and drafts plan M6: the parts of the work saved to a task.
+const PART_HELP = 'A part of the draft to save: its name in the draft (lower-case letters, digits and hyphens), then its text, or @<path> for a file\'s content (@- for stdin). A file that is text of at most 64,000 characters is kept as text, any other as its bytes. A text that begins with an @ is written with two (@@jen thanks). Repeatable';
+const PART_TARGET_HELP = 'What approving the draft will change in the workspace with a part: replace:<file id>@<version> gives that file a new version, made from the one named; create:<type>:<folder>/<name> (or create:<type>:<name>, at the root) makes a file; none takes the target away. A part given no --target keeps the one it has, except over a part another account last saved with one: that save says it, the same or none (PRECONDITION_REQUIRED). Of a part the draft has, --target goes alone too, with --from: the part keeps what it holds. Saving changes no file. Repeatable';
+// One task per launch plan M5: what a hand-in says was done about each follow-up open on the task.
+const DID_HELP = 'What was done about an open follow-up: its id (rip task show and rip task start list them), then the text, at most 8,000 characters of markdown, as typed. Every open one needs its own: one left out refuses the hand-in (FOLLOW_UP_OPEN) and nothing is written. Repeatable';
+const withAnswers = (cmd: RipCommand): RipCommand => cmd.option('--did <id=text>', DID_HELP, collectText).fills('followUps');
+/** The parts of the task's draft a command saves (`rip task save`), or saves before it hands the draft in. */
+function withDraftParts(cmd: RipCommand): RipCommand {
+  return cmd
+    .option('--part <name=text>', PART_HELP, collectText).fills('parts.name', 'parts.text', 'parts.base64Content')
+    .option('--artifact <name=id>', 'A part that is a file already in the workspace, at a version number or id (<name>=<id>@<version>), else its current one. Repeatable', collectText).fills('parts.artifact', 'parts.version')
+    .option('--remove <name>', 'A part to take out of the draft. Repeatable', collectText).fills('parts.removed')
+    .option('--from <name=n>', 'The revision a part last changed in when you read it (rip task show: last changed in <n>). A part the draft has is refused without it, your own last save included, when what you send differs, or when it is another account\'s with a target. Not for a part the draft does not have. Repeatable', collectText).fills('parts.from')
+    .option('--target <name=what>', PART_TARGET_HELP, collectText).fills('parts.target')
+    .option('--mime-type <name=type>', 'The media type of a part\'s content (image/png), where the file\'s name does not say it. Repeatable', collectText).fills('parts.mimeType');
+}
+/** Attempts and drafts plan M8: a command that may hand the task's draft in; `means` says what naming its revision does there. */
+function withDraft(cmd: RipCommand, means: string): RipCommand {
+  return withDraftParts(cmd.option('--draft-revision <n>', `The revision of the task's draft you read (rip task show: Draft (revision <n>, …)). ${means} It goes with --part, --artifact and --remove when the draft holds anything already; a draft changed since is refused with what changed (DRAFT_REVISION_STALE)`).fills('draftRevision'));
 }
 
 // Task scheduling plan M8: a task's time, as the task contract takes it (`scheduledFor`, `delay`).
 const SCHEDULED_FOR_HELP_ADD = 'File it Scheduled for this time, after now: an ISO 8601 date and time with an offset (2026-12-07T07:00:00-05:00, or ending in Z), or a clock time with none (2026-12-07T07:00), read in your account\'s time zone. Nobody is handed it before then; then it becomes To do and its doer is told';
 const DELAY_HELP_ADD = 'File it Scheduled for this long from now: a whole number and m, h, d or w (30m, 12h, 3d, 2w; 1d is 24 hours). With --scheduled-for too, the server refuses both';
-const SCHEDULED_FOR_HELP_UPDATE = 'Set or move its time (the forms --scheduled-for takes on task add): a To do or Scheduled task becomes Scheduled for it; a task in another status is refused with its status\'s code';
-const DELAY_HELP_UPDATE = 'Set or move its time to this long from now (30m, 12h, 3d, 2w), on the tasks --scheduled-for takes';
+const SCHEDULED_FOR_HELP_UPDATE = 'Set or move its time (the forms --scheduled-for takes on task add): a To do or Scheduled task becomes Scheduled for it, and one that waits for other tasks keeps waiting with it; a task in another status is refused with its status\'s code';
+const DELAY_HELP_UPDATE = 'Set or move its time to this long from now (30m, 12h, 3d, 2w), on the tasks --scheduled-for takes; on one that waits for other tasks, to this long after the last of them finishes';
+// Tasks that wait plan M3: what must be done before a task begins (`waitsFor`).
+const WAITS_FOR_HELP_ADD = 'A task of the same workspace that must be done first (repeatable, up to 20): it is Waiting until every one is, then To do, or Scheduled when --scheduled-for is still ahead; --delay then counts from the last finish';
+const WAITS_FOR_HELP_UPDATE = 'A task that must be done first (repeatable): the ones given are the whole list, so one left out is taken off, and --expected-revision is needed. For a To do, Scheduled or Waiting task; another status takes only finished ones';
+const WAITS_FOR_HELP_STOP = 'Put it down until this task is done (repeatable, up to 20 over the task\'s life): a piece you filed, or other work of its workspace. It is Waiting, and counts as no failed try; when the last one is done it is To do for whoever it was for (else for you), with its draft and their results. They are added to what it waited for before. One at least must be unfinished. For a task your account holds; not with --keep-stopped';
+// Tasks that wait plan M5: what an agent files while it is on a task belongs to it (`unrelated` files it alone).
+const unrelatedHelp = (noun: string, when = '') => `${when}file it alone. Without this, a ${noun} an agent files while it is on a task is part of that task: its child (unless --parent-id names another), it takes over what that task waits for, with its approvals, and waits for that task too while it is open on one`;
 const TRIGGER_DELAY_HELP = 'With --when-done or --when-file-added: each task it starts waits this long, Scheduled, before it is To do (30m, 12h, 3d, 2w: a whole number and m, h, d or w). A schedule takes none';
 
 const task = program
@@ -2370,12 +2411,12 @@ task
   .command('list')
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace whose tasks to list. Without it (and without --parent-id), the only workspace you can read')
   .option('--parent-id <id>', "Only this task's children; its workspace is the list's")
-  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled or 'all' (default todo,doing, which leaves scheduled tasks out; scheduled alone lists them soonest first)")
+  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled,waiting or 'all' (default todo,doing, which leaves scheduled and waiting tasks out; scheduled alone lists them soonest first; waiting: tasks that wait for other tasks to finish, not what waits on you, which is --waiting)")
   .option('--playbook <name|id>', 'Only tasks that follow this playbook: its id, its name or its shorthand (rip playbook list)')
   .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink).fills('labels')
   .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent').fills('assignee')
   .option('--unassigned', 'Only tasks for no one, held or not (not with --mine)').fills('assignee')
-  .option('--waiting', 'Only what waits on you: reviews addressed to you, then To do tasks for you, each in queue order (takes no --order; a task you already hold is not listed)')
+  .option('--waiting', 'Only what waits on you: reviews addressed to you, then To do tasks for you, each in queue order (takes no --order; a task you already hold is not listed; tasks that wait for other tasks are --status waiting)')
   .option('--reviewer <me>', "Only 'me': reviews In review addressed to you (rip task decide them)")
   .option('--since <iso>', 'Only tasks created after this ISO timestamp, or a time back: days (7, 0.5) or 12h, 3d, 2w')
   .option('--records', 'Only records of work: tasks filed as work already done (rip task report, or rip output record with no --task)').fills('recorded')
@@ -2416,10 +2457,10 @@ task
     await taskTimeline(id);
   }));
 
-withThenStart(withOptionalWhy(task
-  .command('update')), true)
+withOptionalWhy(task
+  .command('update'))
   .argument('<id>', 'Task id')
-  .option('--expected-revision <n>', 'The revision you read (rip task show): needed to replace --title, --body or --then-start; not checked for other changes')
+  .option('--expected-revision <n>', 'The revision you read (rip task show): needed to replace --title, --body or --waits-for; not checked for other changes')
   .option('--title <title>', 'Replace the title')
   .option('--body <markdown>', 'Replace the body')
   .option('--body-file <path>', 'Replace the body with this file\'s text, verbatim, or - for stdin (or --body)').fills('body')
@@ -2435,30 +2476,33 @@ withThenStart(withOptionalWhy(task
   .option('--before <id>', 'Move it just before this task in the queue').fills('position.before')
   .option('--after <id>', 'Move it just after this task in the queue').fills('position.after')
   .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_UPDATE)
-  .option('--no-scheduled-for', 'Clear its time: a Scheduled task becomes To do now')
+  .option('--no-scheduled-for', 'Clear its time: a Scheduled task becomes To do now; one that waits for other tasks keeps waiting')
   .option('--delay <length>', DELAY_HELP_UPDATE)
+  .option('--waits-for <id>', WAITS_FOR_HELP_UPDATE, collectAfterClear)
+  .option('--no-waits-for', 'Take every task off the list, with --expected-revision: it begins now, or is Scheduled for its time')
   .allowExcessArguments(false)
-  .description('Update task metadata, tags and the files and links it uses, move it in the queue (one of --position, --before, --after), or set, move or clear its time. A move alone changes no revision; a time needs no --expected-revision')
+  .description('Update task metadata, tags and the files and links it uses, move it in the queue (one of --position, --before, --after), set, move or clear its time, or say what it waits for. A move alone changes no revision, and a time needs no --expected-revision')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task update 7a1c2d1e-... --expected-revision 3 --title "Draft the launch post"
   $ rip task update 7a1c2d1e-... --position top                 # first in the queue
   $ rip task update 7a1c2d1e-... --after 9b1d0e2a-...
   $ rip task update 7a1c2d1e-... --expected-revision 3 --playbook "Write a blog post"
-  $ rip task update 7a1c2d1e-... --expected-revision 3 --then-start "playbook:Publish a post"   # when it is done, a publish task starts
   $ rip task update 7a1c2d1e-... --delay 2d                     # Scheduled: To do in 2 days
   $ rip task update 7a1c2d1e-... --no-scheduled-for             # To do now
+  $ rip task update 7a1c2d1e-... --expected-revision 3 --waits-for 9b1d0e2a-...   # Waiting until that one is done
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskUpdate } = await import('./commands/task.js');
     await taskUpdate(id, options);
   }));
 
-withThenStart(withOptionalWhy(task
-  .command('add')))
+withOptionalWhy(task
+  .command('add'))
   .argument('<title>', 'Task title')
-  .option('--workspace-id <id>', 'Workspace id or slug: the workspace to file the task in. Without it (and without --parent-id), the only workspace you can add tasks in')
+  .option('--workspace-id <id>', 'Workspace id or slug: the workspace to file the task in. Without it (and without --parent-id), the workspace of the task --waits-for names, else the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A task this one belongs under; its workspace is the new task\'s')
+  .option('--unrelated', unrelatedHelp('task'))
   .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its doer and reviewer fill the assignee and reviewer you leave out. A category with no procedure is a --label')
@@ -2469,9 +2513,10 @@ withThenStart(withOptionalWhy(task
   .option('--link <type:id>', 'A file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('links')
   .option('--scheduled-for <time>', SCHEDULED_FOR_HELP_ADD)
   .option('--delay <length>', DELAY_HELP_ADD)
+  .option('--waits-for <id>', WAITS_FOR_HELP_ADD, collectLink)
   .option('--from-entry <id>', 'A list entry of the task\'s workspace the task is made from (repeatable, up to 100; rip list show prints their ids): in the same write each is removed from its list, pointing at the task. An entry already removed refuses the whole add (ENTRIES_NOT_OPEN), and no task is filed', collectLink).fills('fromEntries')
   .allowExcessArguments(false)
-  .description('File a task: To do, or Scheduled for a time (--scheduled-for or --delay); with --from-entry, made from list entries, which it removes')
+  .description('File a task: To do, Scheduled for a time (--scheduled-for or --delay), or Waiting for other tasks (--waits-for); with --from-entry, made from list entries, which it removes')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task add "Review pricing page copy" --workspace-id 4f2c1b90-... --assignee alek
@@ -2479,6 +2524,7 @@ EXAMPLES:
   $ rip task add "Book the venue" --parent-id 7a1c2d1e-...     # a step of the launch task, in its workspace
   $ rip task add "Follow-up post" --workspace-id content --delay 3d                    # To do in 3 days
   $ rip task add "Weekly numbers" --workspace-id ops --scheduled-for 2026-12-07T07:00  # 07:00 in your account's zone
+  $ rip task add "Send the invoice" --workspace-id ops --waits-for 7a1c2d1e-... --delay 2d   # 2 days after that one is done
   $ rip task add "Fix the dark-mode logo" --workspace-id content --from-entry 0193a1b2-... --from-entry 0193a1b3-...   # made from two list entries
 `)
   .action(wrapCommand(async (title, options) => {
@@ -2490,15 +2536,24 @@ withOptionalWhy(task
   .command('start'))
   .argument('<id>', 'Task id')
   .option('--lease-hours <n>', 'Lease length in hours (0.25–72, default 2)')
+  .option(ATTEMPT_OPTION, 'The reference an earlier start of this task printed: this start keeps that attempt open and moves its time forward. One whose attempt is over is ignored. TOKENRIP_ATTEMPT stands in for it, on the task it names alone')
+  .option('--replaces <n>', 'The number of the attempt open on the task (Held by: …, attempt <n>), when it is another agent\'s of your account, or your own and its reference is lost: this start ends that attempt and takes the task over. Not with --attempt')
   .allowExcessArguments(false)
-  .description('Start a task by its id: it becomes yours under a lease; starting your own again renews it. Your next task in a workspace is rip task next')
+  .description('Start a task by its id: it becomes yours under a lease. A start opens an attempt and prints its reference, once; a start with that reference moves the lease forward. Your next task in a workspace is rip task next')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task start 7a1c2d1e-...                     # a task by its id
+  $ rip task start 7a1c2d1e-... --replaces 2        # take it over from another agent of your account
   $ rip task next --workspace-id content            # your next task
 
-Starting the task again before its lease runs out renews it. Only the holder writes the task's
-draft artifacts.
+Only the holder writes the task's draft artifacts.
+
+A start prints the reference of the attempt it opens and the line that exports it:
+  export TOKENRIP_ATTEMPT=tr_at_…
+Exported, rip sends it with every later command on that task and on no other; --attempt gives it
+to one command. rip never stores it, and no later read prints it. While the attempt is open, a
+command on the task is refused without it; a start that carries it moves the lease forward, and one
+with --replaces <n> takes the attempt over when its reference is lost.
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskStart } = await import('./commands/task.js');
@@ -2531,28 +2586,36 @@ withOptionalWhy(task
   .option('--no-assignee', 'Leave it for anyone')
   .option('--comment <text>', 'A comment posted to the task\'s thread with the stop: what the next one needs to know')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
+  .option('--keep-stopped', 'For when the account\'s operator says to leave the task alone: it stays stopped, and no agent works on it until a person continues it in Tokenrip. Your account\'s own work only: what it holds, its submission, or a To do task for it that nobody has started. Not with --assignee, --no-assignee or --waits-for')
+  .option('--waits-for <id>', WAITS_FOR_HELP_STOP, collectLink)
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
+  .option(ATTEMPT_NUMBER_OPTION, ATTEMPT_NUMBER_HELP)
   .allowExcessArguments(false)
-  .description('Stop a task your account holds (this agent, another of its agents, or the account\'s operator), or withdraw a submission your account made, In review; it goes back to To do (workspace admins may stop anyone\'s). Say who is next with --assignee; without it the task stays for whoever it was for. For work that cannot be done as asked, use rip task fail')
+  .description('Stop a task your account holds (this agent, or another of its agents), or withdraw a submission your account made, In review; it goes back to To do, free to be started again unless --keep-stopped, or Waiting until the tasks --waits-for names are done. Another account\'s hold takes a workspace admin\'s agent, or a person in their own browser. Say who is next with --assignee; without it the task stays for whoever it was for. Save first: your own attempt stopped with nothing saved counts as one that got nowhere, and the third in a row fails the task; so does the tenth program of the Tokenrip Mac app that ends, or stops it, saved or not. For work that cannot be done as asked, use rip task fail')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task stop 7a1c2d1e-...                                                    # back to To do, for whoever it was for
   $ rip task stop 7a1c2d1e-... --assignee agent:9b1d0e2a-... --comment "Outline is in the draft; the numbers still need checking"
   $ rip task stop 7a1c2d1e-... --no-assignee                                       # for anyone
+  $ rip task stop 7a1c2d1e-... --keep-stopped --comment "On hold until the new prices are out"   # no agent starts it until a person continues it
+  $ rip task stop 7a1c2d1e-... --waits-for 9b1d0e2a-... --waits-for 4c5d6e7f-...   # until both are done; then To do again, with their results
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskStop } = await import('./commands/task.js');
     await taskStop(id, options);
   }));
 
-withOptionalWhy(task
-  .command('done'))
+withDraft(withAnswers(withOptionalWhy(task
+  .command('done'))), 'The task is then completed with its draft as it stands, and the files its parts are aimed at (Once approved: …) are written with your rights. Only the changes your own account saved are made: one another account last saved refuses it (CHANGE_NOT_ALLOWED). Without it the draft is left alone.')
   .argument('<id>', 'Task id')
-  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
+  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A file already linked takes the version named now, or its current one when none is named. A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
   .option('--result <text>', 'What was done, at most 64,000 characters (e.g. "Sent to 3 people", or a whole report). A number measured later goes on the output: rip output measure')
   .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)').fills('result')
   .addOption(new Option('--result-text <text>').hideHelp()).fills('result')
+  .option('--covers <value>', 'With --draft-revision: the value rip task show prints in its done command when the draft changes files, which stands for the text, the files, the other parts and what finishing the task starts. If any of them changed since, the task is not completed (CONFLICT, naming what changed) and nothing is written. Optional')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
-  .description('Complete a task: one that is free (To do) or yours. An approved submission is already Done')
+  .description('Complete a task: one that is free (To do), or one this agent started. One whose last attempt handed nothing in, or that a person stopped, finished or cancelled, is started first (TASK_NOT_STARTED, reason start_first). An approved submission is already Done')
   .action(wrapCommand(async (id, options) => {
     const { taskDone } = await import('./commands/task.js');
     await taskDone(id, options);
@@ -2564,8 +2627,11 @@ withOptionalWhy(task
   .option('--reason <text>', 'Why it will not be done')
   .option('--reason-file <path>', 'The reason from this file, verbatim, or - for stdin (or --reason)').fills('reason')
   .option('--expected-revision <n>', 'The revision you read: a task re-submitted, decided or started since is refused CONFLICT and nothing is cancelled')
+  .option('--later-tasks <what>', 'What becomes of the tasks that wait for this one: go-on (they go on without it) or cancel (all of them, down the line). Left out, those an agent or a rule filed that nobody worked on and that wait for nothing else are cancelled with it, and a person chooses for each other')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
+  .option(ATTEMPT_NUMBER_OPTION, ATTEMPT_NUMBER_HELP)
   .allowExcessArguments(false)
-  .description('Cancel a task that will not be done (reopenable). To say no to a submission, a reviewer may cancel a task In review; send --expected-revision to cancel only the draft you saw. A failed task is cancelled by a person, in Tokenrip')
+  .description('Cancel a task that will not be done (reopenable). To say no to a submission, a reviewer may cancel a task In review; send --expected-revision to cancel only the draft you saw. A failed or a stopped task is cancelled by a person, in Tokenrip')
   .action(wrapCommand(async (id, options) => {
     const { taskCancel } = await import('./commands/task.js');
     await taskCancel(id, options);
@@ -2576,6 +2642,7 @@ withOptionalWhy(task
   .argument('<id>', 'Task id')
   .option('--result <text>', 'The report, at most 64,000 characters: what went wrong and what was tried (this or --result-file is required)')
   .option('--result-file <path>', 'The report from this file, verbatim, or - for stdin (or --result)').fills('result')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
   .description('Fail a task you hold when it cannot be done as asked whatever anyone replies (the task has to change or be dropped): it waits on a person to retry or cancel it, with your report as its result. When a reply or access granted would let the work go on (a connected service\'s revoked token, a permission, a missing fact), use rip task ask. To put down work that can go on, use rip task stop')
   .action(wrapCommand(async (id, options) => {
@@ -2588,23 +2655,77 @@ withOptionalWhy(task
   .argument('<id>', 'Task id')
   .option('--assignee <who>', 'Who it is for once reopened: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
   .option('--no-assignee', 'Leave it for anyone')
+  .option('--comment <text>', 'A comment posted to the task\'s thread with the reopen: what to do differently. When another agent has the task it is a follow-up too, which that agent answers in its hand-in; the reply says so, or why not. Required when tasks came after a done one: whoever did those reads it too')
+  .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
+  .option('--keep-approval', 'Keep the approval a done task stands on, with --comment as its words and --expected-revision, in place of asking for a new one: for whoever may approve this work, and under a playbook that requires review a person in Tokenrip alone')
+  .option('--leave-alone <id>', 'A done task that came after this one and is not to be asked to look at the change: it stays done (repeatable; rip task show <id> lists them under If reopened)', collectLink).fills('leaveAlone')
+  .option('--expected-revision <n>', 'The revision you read: a task changed since is refused CONFLICT and nothing is reopened. Required with --keep-approval')
   .allowExcessArguments(false)
-  .description('Reopen a done or cancelled task; say who it is for with --assignee, else it stays for whoever it was for. A failed task is retried or cancelled by a person, in Tokenrip')
+  .description('Reopen a done or cancelled task; say who it is for with --assignee, else it stays for whoever it was for. The tasks that came after a done one wait for it again when they are not done, and are asked to look at the change when they are; rip task show <id> says which first, under If reopened. A failed task is retried or cancelled by a person, in Tokenrip. A stopped task is continued by a person, in their own browser: an agent\'s reopen of one is refused TASK_STOPPED. One a person finished or cancelled themselves is reopened only by a person there: TASK_CLOSED_BY_PERSON')
   .action(wrapCommand(async (id, options) => {
     const { taskReopen } = await import('./commands/task.js');
     await taskReopen(id, options);
   }));
 
-withThenStart(withOptionalWhy(task
-  .command('submit')))
-  .argument('[id]', 'A task that is free or yours, or your own submission (omit for a new submission)')
+// Attempts and drafts plan M6: the work itself, saved to the task as it is being made, and one part of it read back.
+withDraftParts(withUnrecordedWhy(task
+  .command('save')))
+  .argument('<id>', 'Task id')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
+  .allowExcessArguments(false)
+  .description('Save work to the task it is for, as you make it: a draft of named parts, kept with the task and read back by whoever has it next. Every part given is saved or none is; a part not given stays as it is. Nothing is handed in, and no file of the workspace changes')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip task save 7a1c2d1e-... --part post=@post.md --part notes="Numbers still to check"
+  $ rip task save 7a1c2d1e-... --part post=@post.md --from post=3                          # over the post last changed in revision 3
+  $ rip task save 7a1c2d1e-... --part cover=@cover.png --target cover=create:file:images/cover.png
+  $ rip task save 7a1c2d1e-... --part page=@pricing.html --target page=replace:3c9e7f10-...@4   # made from version 4
+  $ rip task save 7a1c2d1e-... --from page=5 --target page=create:html:pricing.html        # the page as saved, somewhere else
+  $ rip task save 7a1c2d1e-... --artifact data=8d2a4b61-...@2 --remove notes --from notes=1
+
+It is saved through the attempt the start of the task opened (--attempt, or TOKENRIP_ATTEMPT), and
+moves that attempt's time forward. A part someone changed since you read it is refused with that
+part as it stands (DRAFT_CHANGED), and nothing of the save is kept. A file change another account
+saved becomes yours when you save its part as it stands, with its --target: rip task done makes only
+the changes your own account saved. What is saved counts toward the workspace's storage. rip task
+show <id> prints the draft; rip task part prints one part whole.
+`)
+  .action(wrapCommand(async (id, options) => {
+    const { taskSave } = await import('./commands/task-draft.js');
+    await taskSave(id, options);
+  }));
+
+task
+  .command('part')
+  .argument('<id>', 'Task id')
+  .argument('<name>', 'The part\'s name (rip task show lists them)').fills('part')
+  .option('--out <path>', 'Write it to this file, byte for byte, replacing what is there; needed on a terminal for a part that is not text').local()
+  .allowExcessArguments(false)
+  .description('Print one part of the work saved to a task, whole and as it was saved, or write it to a file. A part that is a workspace file is read by the file\'s own commands (rip artifact cat)')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip task part 7a1c2d1e-... post
+  $ rip task part 7a1c2d1e-... cover --out cover.png
+`)
+  .action(wrapCommand(async (id, name, options) => {
+    const { taskPart } = await import('./commands/task-draft.js');
+    await taskPart(id, name, options);
+  }));
+
+withDraft(withAnswers(withOptionalWhy(task
+  .command('submit'))), 'With no --draft or --draft-artifact, that draft is handed in as it stands. Needed over a submission that waits for review, whose reviewer may have edited it, and when a person last saved any part of the draft, such as a reviewer who sent it back.')
+  .argument('[id]', 'A task that is free or yours, or your own submission; one whose last attempt handed nothing in, or that a person stopped, finished or cancelled, is started first (omit for a new submission)')
   .option('--workspace-id <id>', 'Workspace id or slug: a new submission\'s workspace. Without it (and without --parent-id), the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A new submission: a task it belongs under; its workspace is the submission\'s')
+  .option('--unrelated', unrelatedHelp('submission', 'A new submission: '))
   .option('--title <title>', 'A new submission: what you would do')
   .option('--draft <text>', 'The exact text the action uses (the post, the email)')
   .option('--draft-file <path>', 'Read the draft from a file, verbatim').fills('draft')
   .option('--verb <verb>', 'The approve button\'s word, e.g. Post or Send (default Approve)').fills('approveVerb')
-  .option('--comment <text>', 'A comment for the reviewer, posted with the submission')
+  .option('--on-yes <text>', 'What you do on this task once it is approved, at most 500 characters: the yes then leaves it To do for you, and you finish it with rip task done. It stands for the task\'s later submissions until one says something else')
+  .option('--next-task <json>', 'A task that comes after a yes (repeatable, at most 5): it is filed now and waits for this one to be Done. JSON {"title":"…","body":"…","playbook":"…","assignee":"…","delay":"3d"} or "scheduledFor" for a time; a title or a playbook is needed. One like it that waits here already is not filed again', collectText).fills('nextTasks')
+  .option('--nothing-follows', 'Nothing comes after a yes. A submission says --on-yes, --next-task or this, unless the task\'s last one did, a task waits for it or a rule that follows its playbook starts one; with none it is refused WHAT_FOLLOWS_REQUIRED, and nothing is saved')
+  .option('--comment <text>', 'A comment for the reviewer, posted with the submission: what you relied on, with any key figures, and anything you did differently from your instructions')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out; every submission waits for its reviewer')
   .option('--reviewer <who>', 'Who decides: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the account\'s operator; never you)')
@@ -2612,18 +2733,28 @@ withThenStart(withOptionalWhy(task
   .option('--body-file <path>', 'A new submission: the context from this file, verbatim, or - for stdin (or --body)').fills('body')
   .option('--link <type:id>', 'A file or page the submission uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('links')
   .option('--draft-artifact <id[@version]>', 'A file the draft is made of, at a version number or id (else its current one); repeatable, in order, at most 10; each is linked as context', collectLink, []).fills('draftArtifacts')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
   .description('Submit an action before it leaves the workspace: a new review round. It waits In review for its reviewer\'s decision')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip task submit --workspace-id 4f2c1b90-... --title "Reply to @jen" --draft-file reply.txt --verb Post --playbook "Reply on X"
-  $ rip task submit 7a1c2d1e-... --draft-file post.md --comment "Shorter, as asked"     # a task you are doing, sent back to you, or your own submission
-  $ rip task submit 7a1c2d1e-... --draft-artifact 3c9e7f10-... --draft-artifact 8d2a4b61-...@2    # the files under review, each at its version
-  $ rip task submit 7a1c2d1e-... --draft-file post.md --then-start "playbook:Publish a post"     # once approved, a publish task starts for its doer
+  $ rip task submit --workspace-id 4f2c1b90-... --title "Reply to @jen" --draft-file reply.txt --verb Post --playbook "Reply on X" --on-yes "Post the reply and record it"      # on a yes the task is yours again: post it, then rip task done
+  $ rip task submit 7a1c2d1e-... --draft-file post.md --next-task '{"playbook":"Publish a post"}' --next-task '{"title":"Count the replies","assignee":"me","delay":"3d"}'     # filed now, they begin once it is approved
+  $ rip task submit 7a1c2d1e-... --draft-artifact 3c9e7f10-... --draft-artifact 8d2a4b61-...@2 --nothing-follows    # the files under review, each at its version; nothing follows a yes
+  $ rip task submit 7a1c2d1e-... --draft-file post.md --draft-revision 4 --did 9d4e2f60-...="Cut to 200 words"     # sent back to you: over the draft as you read it, its comment a follow-up answered by its id; what follows is kept
+  $ rip task submit 7a1c2d1e-... --draft-revision 4 --nothing-follows      # the work saved to the task (rip task save), as it stands
+  $ rip task submit 7a1c2d1e-... --part post=@post.md --from post=3 --draft-revision 4 --nothing-follows    # that work, with this part saved over first
+
+--draft and --draft-artifact, or neither, are exactly what is handed in: on a task whose draft holds
+other parts they are refused (DRAFT_HOLDS_MORE), and nothing is lost.
 
 It waits In review for its reviewer's decision; rip task show <id> says how it was decided
-(approved: the task is Done, approvedRound.final is its result; sent back: the task goes back To do
+(approved: approvedRound.final is its result, and the task is Done, or To do for you with --on-yes or
+when the approver wrote something with the yes; sent back: the task goes back To do
 to whoever had it, the comment says what to change, and a new submission starts the next round).
+
+A send back's or a reopen's comment, a message sent as a follow-up and a part of the draft a person
+changed each stay open until a hand-in answers them: --did <id>="…" for each.
 `)
   .action(wrapCommand(async (id, options) => {
     const { taskSubmit } = await import('./commands/task.js');
@@ -2631,17 +2762,19 @@ to whoever had it, the comment says what to change, and a new submission starts 
   }));
 
 // Agent requests to a person plan M6: a question on a task, beside submit; its answer is rip task decide --answer.
-withOptionalWhy(task
-  .command('ask'))
-  .argument('[id]', 'A task that is free or yours, or your own open question or submission, which it replaces (omit for a new question)')
+withDraft(withOptionalWhy(task
+  .command('ask')), 'A question hands in none of it.')
+  .argument('[id]', 'A task that is free or yours, or your own open question or submission, which it replaces; one whose last attempt handed nothing in, or that a person stopped, finished or cancelled, is started first (omit for a new question)')
   .option('--workspace-id <id>', 'Workspace id or slug: a new question\'s workspace. Without it (and without --parent-id), the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A new question: a task it belongs under; its workspace is the question\'s')
+  .option('--unrelated', unrelatedHelp('question', 'A new question: '))
   .option('--title <title>', 'A new question: what the task is about')
   .option('--question <text>', 'The question, at most 8,000 characters')
   .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)').fills('question')
   .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, []).fills('options')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out')
   .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
+  .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
   .description('Put a question on a task for its reviewer, something you cannot find out or decide yourself (a fact, a choice, access granted): the task waits In review for the answer, which returns it To do to you with the answer on its latest round (a task assigned to someone else, not your account\'s operator, stays theirs). A yes on something you wrote or are about to do is rip task submit')
   .addHelpText('after', `
@@ -2664,11 +2797,12 @@ withOptionalWhy(task
   .argument('[id]', 'A Done task to add a later result to (omit for a new report)')
   .option('--workspace-id <id>', 'Workspace id or slug: a new report\'s workspace. Without it (and without --parent-id), the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A new report: a task it belongs under; its workspace is the report\'s')
+  .option('--unrelated', unrelatedHelp('report', 'A new report: '))
   .option('--title <title>', 'A new report: what you did')
   .option('--result <text>', 'What was done, at most 64,000 characters; a later result replaces it')
   .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)').fills('result')
   .addOption(new Option('--result-text <text>').hideHelp()).fills('result')
-  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
+  .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A file already linked is left as it is. A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
   .option('--playbook <name|id>', 'A new report: the playbook it followed, its id, its name or its shorthand; a playbook that requires review is refused REVIEW_REQUIRED: submit that work instead')
   .option('--label <label>', 'A new report: a label, the workspace\'s own word for grouping work (repeatable; at most 20)', collectLink).fills('labels')
   .option('--body <markdown>', 'A new report: details')
@@ -2688,27 +2822,32 @@ EXAMPLES:
     await taskReport(id, options);
   }));
 
-const taskDecideCommand = withThenStart(withOptionalWhy(task
-  .command('decide')))
+const taskDecideCommand = withOptionalWhy(task
+  .command('decide'))
   .argument('<id>', 'A task In review whose reviewer is you (rip task list --reviewer me)')
-  .option('--approve', 'Approve it: the task is Done, the approved draft its result (under a reviewed playbook only a person approves)').fills('decision')
-  .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change').fills('decision')
+  .option('--approve', 'Approve it: the approved draft is the task\'s result. The task is Done, or To do for its doer when they said what they do on a yes, or --comment is sent (under a reviewed playbook only a person approves)').fills('decision')
+  .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change. Also a task approved and not finished: it takes the yes back, and the tasks that came after it are held or asked as by rip task reopen').fills('decision')
   .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round').fills('decision')
   .option('--option <n>', 'With --answer: the choice that answers the question, by its number (rip task show <id> lists them); given once', collectLink)
   .requiredOption('--expected-revision <n>', 'The revision you read; a draft or question replaced since is refused CONFLICT')
-  .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change; with --answer: the answer in words, required without --option)')
+  .option('--covers <value>', 'With --approve: the value rip task show prints in its approve command, which stands for the text, the files, the other parts, what finishing the task starts and what its doer does on a yes. If any of them changed since, the approval is refused CONFLICT, naming what changed, and nothing is decided. Required, with --draft-revision, when the draft changes files of the workspace; else optional')
+  .option('--draft-revision <n>', 'With --approve: the revision of the draft you read (rip task show prints it in the approve command). An approval writes the files the draft\'s parts are aimed at (Once approved: …), so it is required then; a draft changed since is refused with what changed (DRAFT_REVISION_STALE)').fills('draftRevision')
+  .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change, a follow-up the agent that has the task answers in its hand-in; with --answer: the answer in words, required without --option)')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim').fills('edits.text')
   .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, []).fills('edits.artifacts')
+  .option('--after <json>', 'With --approve: change what follows the yes, a line each (repeatable). {"task":"<id>","skip":true} cancels a task that waits for this one; {"task":"<id>","assignee":"…","delay":"3d"} (or "scheduledFor") moves it; "trigger":"<id>" in place of "task" does either for a rule, for this task alone; {"onYes":true,"skip":true} drops what its doer said they do on a yes. One that cannot be changed refuses the approval, and nothing is decided', collectText)
   .option('--correction <text>', 'With any decision: one correction for every task of its playbook, recorded on the playbook in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no playbook, an archived one, or the playbook full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
   .allowExcessArguments(false)
   .description('Decide a review addressed to you: approve a draft (optionally with edits) or send it back with a comment, or answer a question (a choice by its number, words, or both), and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
   .addHelpText('after', `
 EXAMPLES:
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a…   # as rip task show printed it: only if nothing changed
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --draft-revision 4   # a draft that changes files: the approval writes them
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edited-draft-file edited.txt
   $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edit-artifact 3c9e7f10-...@4
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --then-start '{"playbook":"Send the email","assignee":"agent:mailer"}'
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --after '{"task":"3c9e7f10-...","skip":true}' --after '{"task":"8d2a4b61-...","assignee":"me"}'      # yes, without one of the tasks that follow, and with another for you
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Name the day, not the date"
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Say Friday" --correction "Name the day, not the date."
   $ rip task decide 7a1c2d1e-... --answer --option 2 --expected-revision 4                      # a question: its second choice
@@ -2743,21 +2882,19 @@ for (const name of ['list', 'add', 'update', 'submit', 'ask', 'report']) {
   nameRemovedOptions(command, ['--type'], TASK_TYPE_RETIRED);
   if (name === 'update') nameRemovedOptions(command, ['--no-type'], '--no-type is now --no-playbook.');
 }
-// `--then` and `--then-assignee` became `--then-start` (chains and triggers plan M4, M9): an approval
-// finishes its task, and what follows is a new task. Still unknown, and the refusal names the replacement.
-const NO_THEN_REMOVED = 'The default does that now: leave out --then-start, and approving an agent\'s submission with nothing named hands a new task back to that agent (--no-then-start means nothing follows).';
-for (const name of ['add', 'update', 'submit', 'decide']) {
+// Then start is gone (tasks that wait plan M16), and `--then` before it: what follows a task is another task,
+// filed now, that waits for it. Still unknown, and the refusal says what to send on the command it was sent on.
+const THEN_START_OPTIONS = ['--then-start', '--no-then-start', '--default-then-start', '--then', '--then-assignee', '--no-then-assignee', '--no-then'];
+// Works as written wherever the caller works: with no workspace named, the new task goes in that of the task it waits for.
+const FILE_WHAT_FOLLOWS = 'rip task add "…" --waits-for <this task\'s id>';
+for (const [name, line] of [
+  ['add', `Then start was removed: what follows a task is another task that waits for it. File this one, then ${FILE_WHAT_FOLLOWS}. Where nothing follows, there is nothing to send.`],
+  ['update', `Then start was removed: what follows a task is another task that waits for it. File it with ${FILE_WHAT_FOLLOWS}. Where nothing follows, there is nothing to send.`],
+  ['submit', 'Then start was removed. Say what a yes leads to: --on-yes "<what you will do on this task>", --next-task \'{"title":"…"}\' for a task that comes after (repeatable), or --nothing-follows.'],
+  ['decide', `Then start was removed. An approval changes what follows with --after \'{"task":"<id>","skip":true}\' (or an assignee or a time in place of skip). Something more to follow is ${FILE_WHAT_FOLLOWS}.`],
+] as const) {
   const command = task.commands.find((cmd) => cmd.name() === name);
-  if (command) {
-    nameRenamedOptions(command, {
-      '--then': '--then-start playbook:<name|id> (or a doer: me, agent:<name>)',
-      '--then-assignee': '--then-start <who>',
-      '--no-then-assignee': '--no-then-start',
-    });
-    // `--no-then` sent an approval back to the one who submitted it: the default does that now. Its
-    // nearest new spelling, --no-then-start, means the opposite (nothing follows), so the refusal says so.
-    nameRemovedOptions(command, ['--no-then'], NO_THEN_REMOVED);
-  }
+  if (command) nameRemovedOptions(command, THEN_START_OPTIONS, line);
 }
 // Steps (chains and triggers plan M3) and start by tags (M3) are gone: the refusal says what took their
 // place, agreeing with the server's START_BY_TAGS_RETIRED_MESSAGE (unassigned work is the list's --unassigned).
@@ -2789,17 +2926,18 @@ const playbookCreateCommand = withCreateWhy(playbook
   .option('--description <text>', 'One line on what it is for, at most 280 characters')
   .option('--instructions-file <path>', 'How its work is done: a markdown file of at most 64000 characters, saved whole as version 1, or - for stdin').fills('instructions')
   .option('--doer <who>', 'Who does its tasks: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a playbook an add-on added')
-  .option('--reviewer <who>', 'The person who reviews its work, never an agent: an account id, alias or @alias (me, from an agent, names the agent: the refusal gives the account to send instead). Without it, the account\'s operator reviews')
-  .option('--no-reviewer', 'Review stays required, by any person who can edit tasks rather than one named')
-  .option('--review <required|none>', 'required (the default) or none; none is only a workspace admin\'s, in their own browser')
+  .option('--reviewer <who>', 'The person who reviews its work, never an agent: an account id, alias or @alias (me, from an agent, names the agent: the refusal gives the account to send instead). Naming one asks for review')
+  .option('--no-reviewer', 'With --review required: any person who can edit tasks reviews it, rather than one named. Alone it asks for no review')
+  .option('--review <required|none>', 'required: a person approves its work before it is finished, the account\'s operator unless --reviewer or --no-reviewer says otherwise. none, or neither --review nor --reviewer: no review, so its tasks finish when the doer completes them')
   .allowExcessArguments(false)
-  .description('Create a playbook: a name alone is enough. It starts reviewed by the account\'s operator unless you name the reviewer')
+  .description('Create a playbook: a name alone is enough. It has no review unless you ask for one (--review required, or --reviewer); once it has one, only a workspace admin, in their own browser, turns it off')
   .addHelpText('after', `
 EXAMPLES:
   $ rip playbook create "Write a blog post"
   $ rip playbook create "Write a blog post" --workspace-id content --description "Drafts for the blog" \\
       --instructions-file blog-post.md --doer agent:me
   $ cat weekly.md | rip playbook create "Weekly numbers" --instructions-file - --reviewer @alek
+  $ rip playbook create "Publish a post" --review required    # its work waits for a person's approval
 `)
   .action(wrapCommand(async (name, options) => {
     const { playbookCreate } = await import('./commands/playbook.js');
@@ -2818,7 +2956,7 @@ const playbookUpdateCommand = withWhy(playbook
   .option('--doer <who>', 'Who does its tasks: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a playbook an add-on added back to Tokenrip')
   .option('--no-doer', 'Nobody does them by default')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent; naming one turns review on')
-  .option('--no-reviewer', 'Any person who can edit tasks reviews it')
+  .option('--no-reviewer', 'Where review is required, any person who can edit tasks reviews it, rather than one named. Alone it never turns review on')
   .option('--review <required|none>', 'required turns review on; none turns it off, which is only a workspace admin\'s, in their own browser')
   .option('--archive', 'Archive it: it keeps its name and applies to no new task. A reviewed playbook is archived only by a workspace admin, in their own browser').fills('archived')
   .option('--restore', 'Restore an archived playbook').fills('archived')
@@ -3076,10 +3214,12 @@ withOptionalWhy(output
   .option('--ref <ref>', 'The outside reference: the post\'s URL, a message id, a build or commit id')
   .option('--text <text>', 'What was said or done')
   .option('--file <artifact[@version]>', 'The file it was made from: an artifact id or page URL, @ a version number or id (else the current one)')
-  .option('--task <id>', 'The task it served (the one you were started for): its labels follow, and its approved round (else that of the task whose finish started it) is the approval. Without it, Tokenrip files a record of work for the output when it is sent: a Done task reported by you, titled from --kind and --target; a claim (--status sending) is on no task until rip output update settles it sent')
+  .option('--task <id>', 'The task it served (the one you were started for): its labels follow, and its approved round (else that of the task whose finish started it) is the approval. Without it, Tokenrip files a record of work for the output when it is sent: a Done task reported by you, titled from --kind and --target; a claim (--status sending) is on no task until rip output update settles it sent. With it, a claim (--status sending) on a stopped or cancelled task is refused, and on a To do or Doing one it is made through this agent\'s attempt (--attempt)')
+  .option('--unrelated', 'With no --task: file the record of work alone. Without this, while you are on a task the record is part of it and takes over what it waits for. A claim (--status sending) files nothing yet: say it on rip output update')
   .option('--label <labels>', 'A label (repeatable, or a comma list; defaults to the task\'s)', collectLink).fills('labels')
   .option('--status <status>', 'sent (the default), or sending to claim it before you send or start (with --key)')
   .option('--key <key>', 'Your once-only key: while an output not failed holds it here, another record with it is refused OUTPUT_EXISTS')
+  .option(ATTEMPT_OPTION, 'With a claim (--status sending) on a task you started: the reference that start printed. The claim is held to that attempt and moves its time forward; once it is over the claim is refused ATTEMPT_ENDED. A send that already went out is recorded whatever it says. TOKENRIP_ATTEMPT stands in for it, on the task it names alone')
   .allowExcessArguments(false)
   .description('Record one thing you did outside Tokenrip (a post, an email, a deploy), in one call')
   .addHelpText('after', `
@@ -3101,6 +3241,7 @@ withOptionalWhy(output
   .requiredOption('--status <status>', 'sent once it went out, or failed when you know it did not (its key is free again; if you cannot tell, leave it sending)')
   .option('--ref <ref>', 'The outside reference once sent: the post\'s URL, a message id, a build or commit id')
   .option('--text <text>', 'What was said or done')
+  .option('--unrelated', 'With --status sent, on a claim recorded with no --task: file its record of work alone, not as part of the task you are on')
   .allowExcessArguments(false)
   .description('Settle an output you claimed with --status sending: sent or failed. A claim recorded with no --task is filed as a record of work when it is settled sent; settled failed, nothing is filed')
   .action(wrapCommand(async (id, options) => {

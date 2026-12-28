@@ -53,6 +53,16 @@ export function textFrom(inline: string | undefined, filePath: string | undefine
 }
 
 /**
+ * A file's bytes (`-`: stdin) for a command that gathers its problems: `use` gets them as they are. `flag` is what was
+ * typed before the path. Stdin is read last, as {@link textInto} reads it.
+ */
+export function bytesInto(found: Problems, filePath: string, flag: string, use: (bytes: Buffer) => void): void {
+  if (filePath !== '-') return use(fs.readFileSync(inputFile(filePath)));
+  takeStdin({ inline: flag, file: flag });
+  found.last(() => use(fs.readFileSync(0)));
+}
+
+/**
  * `textFrom` for a command that gathers its problems: `use` gets the text, when one is given, and may
  * refuse it. Stdin is read last, so `use` is done only once `found.throwIfAny()` returns.
  */

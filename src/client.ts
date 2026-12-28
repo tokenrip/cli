@@ -3,6 +3,7 @@ import { CliError, safeErrorDetails, type CliErrorDetails, type CliProblem, type
 import { createProxyAgentOwner } from './proxy-agents.js';
 import { CLI_VERSION } from './version.js';
 
+/** The backend's key rotation commits nothing past a limit well inside this (`ROTATION_BUDGET_MS`), so a key is never made after the CLI stopped waiting for it. */
 const DEFAULT_TIMEOUT = 30000;
 
 export interface ClientConfig {
@@ -85,6 +86,20 @@ export function resolveConversation(env: Record<string, string | undefined> = pr
   return [env.TOKENRIP_CONVERSATION, env.CLAUDE_CODE_SESSION_ID, env.CODEX_THREAD_ID]
     .map(candidate => candidate?.trim())
     .find(candidate => !!candidate && candidate.length <= CONVERSATION_MAX_CHARS && /^[\x20-\x7e]+$/.test(candidate));
+}
+
+/** A reference's head, `tr_at_<task id>_`: what follows is the server's to check, so one cut short is refused by name, not left out in silence. */
+const ATTEMPT_HEAD = /^tr_at_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_/;
+
+/**
+ * The attempt this process works on (attempts and drafts design § 5.4): `TOKENRIP_ATTEMPT`, the reference
+ * `rip task start` printed, and the one task it names. A value that names no task counts as unset. It is read from the
+ * environment alone and never stored: two sessions on one computer share the CLI's files, and it tells them apart.
+ */
+export function resolveAttempt(env: Record<string, string | undefined> = process.env): { taskId: string; reference: string } | undefined {
+  const reference = env.TOKENRIP_ATTEMPT?.trim() ?? '';
+  const taskId = ATTEMPT_HEAD.exec(reference)?.[1];
+  return taskId ? { taskId, reference } : undefined;
 }
 
 /** The longest single `Retry-After` the client waits out (plan D3). */
@@ -221,13 +236,36 @@ function refusalDetails(code: string, data: Record<string, unknown>): CliErrorDe
       'usedBytes', 'limitBytes', 'addedBytes', 'usedActions', 'limitActions', 'resetsAt', 'plan', 'path', 'available', 'availableTruncated', 'row', 'column', 'rule', 'resource', 'now',
       // A decision the open round does not take (agent requests to a person plan M6): what it asks, and the question's choices.
       'asks', 'options',
+      // What an approval covers that changed since it was read (exact decisions design § 5.3, CONFLICT reason review_changed).
+      'changed',
       // A reviewed playbook a write would leave (playbooks plan P4, INVALID_FIELD reason reviewed_playbook).
-      'playbook']
+      'playbook',
+      // A stopped task's stop and page (stop and silence plan M1).
+      'stopped', 'url',
+      // The part of a task's draft a refused save names, as it stands (attempts and drafts plan M6).
+      'part',
+      // The parts a refused hand-in of the draft names, where the draft is, and the targets that moved (plan M8).
+      'parts', 'draft', 'moreChanged', 'moved',
+      // The changes of a draft a finish may not write for its caller (plan M10).
+      'changes',
+      // The open follow-ups a hand-in left unanswered (one task per launch plan M3).
+      'followUps',
+      // What the Mac app says of a file it could not save, on a launch's hand-in (plan M10).
+      'problem',
+      // The unfinished tasks a task waits for, and how many more (tasks that wait plan M2).
+      'waitsFor', 'moreWaitsFor',
+      // What a reopen would hold and ask, `asks` above (plan M12).
+      'holds', 'moreHolds', 'moreAsks', 'notAsked', 'moreNotAsked',
+      // The way back a `WAIT_CIRCLE` names, and the tasks too many others wait for (plan M3).
+      'line', 'moreLine', 'inCircle', 'waitedFor', 'tooDeep',
+      // How an attempt ended (attempts and drafts plan M2).
+      'ended']
       .filter(field => data[field] !== undefined).map(field => [field, data[field]])),
     // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
     ...(code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
     // So does a CSV import's bound on cells, rows or one row's bytes (`INVALID_CSV`).
-    ...(code === 'INVALID_CSV' ? { limit: data.limit } : {}),
+    // And the most attempts a task holds, parts its draft holds and saves it takes (plan M6), tasks it waits for and are in an agent's line.
+    ...(code === 'INVALID_CSV' || code === 'TOO_MANY_ATTEMPTS' || code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP' ? { limit: data.limit } : {}),
   });
 }
 
@@ -272,6 +310,32 @@ function attachWhy(config: InternalAxiosRequestConfig, why: string): void {
   }
 }
 
+/** The moves of one task that take its attempt's reference, and the save of work to it (a PUT, attempts and drafts plan M6). */
+const ATTEMPT_MOVE = /^\/v0\/tasks\/([^/?]+)\/(?:start|stop|complete|fail|cancel|submit|ask)(?:\?|$)/;
+const DRAFT_SAVE = /^\/v0\/tasks\/([^/?]+)\/draft(?:\?|$)/;
+
+/** Whether `named` is the task: its id, or the start of it as the server reads one (8 or more characters, dashes or not, a zero-padded id its first 8). */
+function namesTask(named: unknown, taskId: string): boolean {
+  if (typeof named !== 'string') return false;
+  const hex = named.toLowerCase().replaceAll('-', '').replace(/^(.{8})0{24}$/, '$1');
+  return hex.length >= 8 && taskId.replaceAll('-', '').startsWith(hex);
+}
+
+/**
+ * Add the environment's reference to a call on the one task it names: a move that takes it, or an output recorded on
+ * that task. A call that names its own attempt keeps it, and one that names an attempt by its number (`replaces` on a
+ * start, `attemptNumber` on a stop or a cancel) carries none, since the two together are refused. Idempotent, so a resent request carries it once.
+ */
+function attachAttempt(config: InternalAxiosRequestConfig, { taskId, reference }: { taskId: string; reference: string }): void {
+  const method = (config.method ?? 'get').toLowerCase();
+  if (method !== 'post' && method !== 'put') return;
+  const data = config.data ?? {};
+  if (!isPlainObject(data) || data.attempt !== undefined || data.replaces !== undefined || data.attemptNumber !== undefined) return;
+  const url = config.url ?? '';
+  const named = method === 'put' ? DRAFT_SAVE.exec(url)?.[1] : url === '/v0/outputs' ? data.task : ATTEMPT_MOVE.exec(url)?.[1];
+  if (namesTask(named, taskId)) config.data = { ...data, attempt: reference };
+}
+
 export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
   const baseUrl = config.baseUrl || 'https://api.tokenrip.com';
   const headers: Record<string, string> = {};
@@ -299,6 +363,8 @@ export function createHttpClient(config: ClientConfig = {}): AxiosInstance {
   };
   const resends = new WeakMap<InternalAxiosRequestConfig, Resend>();
   client.interceptors.request.use(config => {
+    const attempt = resolveAttempt();
+    if (attempt) attachAttempt(config, attempt);
     if (requestWhy !== undefined) attachWhy(config, requestWhy);
     // Snapshot the request before this client wraps its transforms, adapter, agents and cancel
     // token, so a resend starts from the caller's request (its why included) with fresh bookkeeping.

@@ -4,6 +4,8 @@ export interface ValidationDetail {
   path?: Array<string | number>;
   message?: string;
 }
+/** One answer to what a yes leads to, as a submission's body carries it: what its doer does then, the tasks that come next, or nothing. */
+export type WhatFollowsAnswer = { onYes: string } | { nextTasks: Array<{ title: string; assignee: string }> } | { nothingFollows: true };
 export interface DomainErrorDetails {
   /** The input a refusal names, on any code (a field-shaped name only). */
   field?: string;
@@ -14,7 +16,8 @@ export interface DomainErrorDetails {
   currentTableRevision?: number;
   /**
    * `INVALID_SKILL`: which skill rule refused (closed set, mirrors the server).
-   * `CONFLICT`: `not_current` when a named draft version is not the file's current one.
+   * `CONFLICT`: `not_current` when a named draft version is not the file's current one; `review_changed` when
+   * what an approval covers changed since it was read.
    * `WAKE_MAIL_UNAVAILABLE`: why Tokenrip cannot send wake mail (`mail-frozen`, `no-mailer`, `cannot-send-as`, `no-wake-address`).
    */
   reason?: string;
@@ -22,11 +25,23 @@ export interface DomainErrorDetails {
   now?: string | { id: string; name: string };
   /**
    * `INVALID_FIELD` for a decision the open round does not take (agent requests to a person plan M6): what the
-   * round asks of its reviewer, `approval` (approve or send back a draft) or `answer` (a question).
+   * round asks of its reviewer, `approval` (approve or send back a draft) or `answer` (a question). On `REOPEN_NEEDS_WORDS`
+   * (tasks that wait plan M12), the done tasks the reopen would ask to look at the change, and how many more there are (`moreAsks`);
+   * `notAsked`, those a person closed, which an agent's reopen cannot ask. `you`: its doer can no longer do it, so it would go to the caller.
    */
-  asks?: TaskRoundKind;
+  asks?: TaskRoundKind | { id: string; title: string; you?: true }[];
+  moreAsks?: number;
+  notAsked?: { id: string; title: string }[];
+  moreNotAsked?: number;
   /** The same refusal naming `option`: the question's choices in order, each with its 1-based position ([] when it offers none). */
   options?: TaskRoundOptionDetails[];
+  /** `WHAT_FOLLOWS_REQUIRED`: the three answers to what a yes leads to, each as the submission would carry it. */
+  answers?: WhatFollowsAnswer[];
+  /**
+   * `CONFLICT` `review_changed`: what an approval, or a finish, covers that changed since its `covers` was read. `DRAFT_REVISION_STALE`:
+   * the parts of the task's draft changed since the revision the hand-in names, as they are now.
+   */
+  changed?: ReviewChange[] | TaskDraftPartDetails[];
   /** `CONFLICT` `not_current`: the draft file's id. */
   artifact?: string;
   /** `CONFLICT` `not_current`: that file's current version. A malformed one is dropped whole. */
@@ -45,12 +60,53 @@ export interface DomainErrorDetails {
   workspaceRevision?: number;
   /** `TASK_TAKEN`: who holds the task, as the server projects it (never a key id). */
   holder?: TaskHolderDetails;
+  /** `TASK_STOPPED`: the stop, and the task's page, where a person continues it. */
+  stopped?: TaskStoppedDetails;
+  url?: string;
+  /**
+   * `ATTEMPT_ENDED`: the attempt whose reference the call presented; null when it is none this account was given for the task.
+   * With the `reason` {@link LAUNCH_OVER}, the launch of the Mac app the key itself was made for.
+   */
+  ended?: EndedAttemptDetails | EndedLaunchDetails | null;
+  /** `DRAFT_CHANGED`, and `PRECONDITION_REQUIRED` on a part's target: the part of the task's draft the refused save named, as it stands (attempts and drafts plan M6). */
+  part?: TaskDraftPartDetails;
+  /**
+   * A refused hand-in's parts, by name (plan M8): on `DRAFT_HOLDS_MORE` those the draft holds and the submission does not
+   * send, on `DELETED` the one whose file is gone, on `INVALID_FIELD` `file_twice` the two that are one file.
+   */
+  parts?: string[];
+  /** `DRAFT_REVISION_STALE`: where the draft is now; null when nothing was ever saved to it. */
+  draft?: TaskDraftHeadDetails | null;
+  /** The same refusal: how many more parts changed than `changed` holds. */
+  moreChanged?: number;
+  /** `TARGET_MOVED`: each part whose target is no longer as it was when the work was made, with the target as it stands and who changed it last (plan M10; null where the server does not say). */
+  moved?: { name: string; target: TaskDraftTargetDetails; changedBy: TaskPrincipalDetails | null; changedAt: string | null }[];
+  /** `CHANGE_NOT_ALLOWED` (plan M10): each change of the draft the caller may not make, the right it needs (null: none is missing) and why: the refusal a direct write would give, or that another account, or another key of this one that could not make it itself, saved it. */
+  changes?: { name: string; target: TaskDraftTargetDetails; needs: string | null; reason: string }[];
+  /** `FILES_NOT_SAVED` with the `reason` `problem` (one task per launch plan M10): what the Tokenrip app on the Mac says of the file it could not save, and why. */
+  problem?: string;
+  /** `FOLLOW_UP_OPEN` (one task per launch plan M3): the task's open follow-ups the hand-in left unanswered. */
+  followUps?: UnansweredFollowUpDetails[];
+  /** `TASK_WAITS` (tasks that wait plan M2): the tasks this one waits for that are not finished, at most {@link TASK_WAITS_MAX}, and how many more there are. */
+  waitsFor?: UnfinishedTaskDetails[];
+  moreWaitsFor?: number;
+  /** `REOPEN_NEEDS_WORDS` (tasks that wait plan M12): the tasks not done that the reopen would hold, and how many more there are. */
+  holds?: { id: string; title: string }[];
+  moreHolds?: number;
+  /** `WAIT_CIRCLE` (tasks that wait plan M3): the way back to the task whose waits were sent, each waiting for the next, how many were left out before the last, and the ids sent that there is a way back from. */
+  line?: { id: string; title: string }[];
+  moreLine?: number;
+  inCircle?: string[];
+  /** `TOO_MANY_WAITS`: the ids sent that as many tasks wait for as may (`limit`), or, with reason `reopened`, the tasks more would wait for once a reopen landed; absent when the task itself would wait for too many. */
+  waitedFor?: string[];
+  /** `CHAIN_TOO_DEEP` with reason `reopened`: the tasks a reopen would put back past the longest line agents may make (`limit`). */
+  tooDeep?: string[];
   /** `REVIEW_NOT_YOURS` / `INVALID_REVIEWER`: whom the review is addressed to; null: any person who can edit tasks. */
   reviewer?: TaskPrincipalDetails | null;
   /** `TASK_NOT_IN_REVIEW`: where the task is now. */
   status?: string;
   /**
-   * `VERSION_IN_USE`: the id of the task whose review round keeps the version (with `round`).
+   * `VERSION_IN_USE`: the id of the task whose review round keeps the version (with `round`), or whose saved work does (`round` null).
    * A refused task move ({@link TASK_ANSWER_CODES}): the task's answer, who it waits on and what the
    * caller can do now.
    */
@@ -82,7 +138,7 @@ export interface DomainErrorDetails {
   owner?: { kind: 'personal' | 'team'; id: string; name: string | null };
   plan?: string;
   /**
-   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS`, `ROWS_TOO_LARGE` and a CSV import's bounds (`INVALID_CSV`); on `RATE_LIMITED`,
+   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS`, `ROWS_TOO_LARGE`, `TOO_MANY_ATTEMPTS`, `TOO_MANY_PARTS`, `TOO_MANY_SAVES`, `TOO_MANY_WAITS`, `CHAIN_TOO_DEEP` and a CSV import's bounds (`INVALID_CSV`); on `RATE_LIMITED`,
    * which limit refused.
    */
   limit?: number | CapacityLimit;
@@ -256,7 +312,15 @@ export type PrincipalCandidateDetails =
  */
 const PRINCIPAL_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['unknown', 'ambiguous', 'revoked', 'cannot_edit_tasks', 'tokenrip']);
 /** The server's `REVIEW_REFUSAL_REASONS` (apps/backend/src/db/models/task-vocabulary.ts): a playbook's review rule. */
-const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_playbook', 'person_only']);
+const REVIEW_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['reviewed_playbook', 'person_only', 'person_reviewer']);
+/** The server's `STOP_REFUSAL_REASONS` (the same file): why a stop is refused `TASK_NOT_STARTED`. */
+export const STOP_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['nothing_to_stop', 'own_todo']);
+/** The server's `START_FIRST` (the same file): why a call made through an attempt is refused `TASK_NOT_STARTED` with none open. */
+export const START_FIRST = 'start_first';
+/** `ATTEMPT_ENDED` for the key of a launch of the Mac app, once its launch is over (one task per launch plan M7). */
+export const LAUNCH_OVER = 'launch_over';
+/** The `reason` of a `TOO_MANY_WAITS` on a reopen: too many tasks would wait for one once the task, and what its cancel took along, are back. */
+export const REOPENED = 'reopened';
 /** The server's `TextRefusal` (apps/backend/src/api/service/playbook-reference.ts): why text cannot be a playbook's name, description or reference. */
 const PLAYBOOK_TEXT_REASONS: ReadonlySet<unknown> = new Set(['empty', 'too_long', 'line_break', 'unstorable', 'control_character', 'unreachable_name']);
 
@@ -276,22 +340,59 @@ export interface TaskPrincipalDetails {
 export const TASK_MOVES = ['start', 'stop', 'complete', 'fail', 'cancel', 'reopen', 'submit', 'ask', 'decide', 'report'] as const;
 export type TaskMove = (typeof TASK_MOVES)[number];
 /** The server's `TASK_WAITS_ON_WHO`, `TASK_WAITS_ON_TO` and `TASK_MOVE_REFUSALS` (the same file). */
-export const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone', 'schedule'] as const;
-export const TASK_WAITS_ON_TO = ['do', 'decide', 'answer', 'finish', 'retry', 'arrive'] as const;
+export const TASK_WAITS_ON_WHO = ['assignee', 'reviewer', 'holder', 'anyone', 'schedule', 'tasks'] as const;
+export const TASK_WAITS_ON_TO = ['do', 'decide', 'answer', 'finish', 'retry', 'arrive', 'continue', 'choose'] as const;
 export const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
   'WORKSPACE_FORBIDDEN', 'LINK_SESSION_FORBIDDEN', 'TASK_IN_REVIEW', 'TASK_TAKEN', 'TASK_NOT_STARTED', 'TASK_ALREADY_DONE',
-  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED',
+  'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED', 'TASK_WAITS',
+  'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON',
 ]);
+/** The server's `CHANGE_REFUSALS` (`task-draft-words.ts`): why a change of a draft is not the caller's to make (attempts and drafts plan M10). */
+const CHANGE_REFUSALS: ReadonlySet<unknown> = new Set(['GUEST_FORBIDDEN', 'KEY_ACCESS_LIMITED', 'WORKSPACE_FORBIDDEN', 'SAVED_BY_ANOTHER_ACCOUNT', 'SAVED_BY_ANOTHER_KEY']);
+
+/** A workspace right by its name: `writeContent`, `manageContext`. */
+const CAPABILITY_NAME = /^[A-Za-z]{1,40}$/;
+
+/** The server's `REVIEW_CHANGES` (the same file): what an approval covers that can change before it lands. */
+export const REVIEW_CHANGES = ['text', 'files', 'starts', 'on_yes'] as const;
+export type ReviewChange = (typeof REVIEW_CHANGES)[number];
 /** The codes whose refusal carries the task's answer as `task` (the server's `answerCodes`, apps/backend/src/execution/failure.ts). */
 const TASK_ANSWER_CODES: ReadonlySet<string> = new Set([
   'TASK_TAKEN', 'TASK_IN_REVIEW', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_STARTED', 'TASK_CLOSED', 'TASK_ALREADY_DONE',
-  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED',
+  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED', 'TASK_WAITS', 'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON', 'ATTEMPT_ENDED', 'ATTEMPT_OPEN', 'TOO_MANY_ATTEMPTS', 'LAUNCH_HOLDS_TASK',
 ]);
+/** The server's `TASK_ATTEMPT_ENDINGS` and `TASK_ATTEMPTS_MAX` (the same file): how an attempt ends, and the most a task holds. */
+export const TASK_ATTEMPT_ENDINGS = ['handed_in', 'gave_back', 'timed_out', 'replaced', 'stopped', 'task_closed', 'access_removed', 'launch_ended', 'split', 'held'] as const;
+export type TaskAttemptEnding = (typeof TASK_ATTEMPT_ENDINGS)[number];
+export const TASK_ATTEMPTS_MAX = 200;
+/** The server's `APP_LAUNCH_ENDINGS` (apps/backend/src/db/models/app-channel-contract.ts): how a launch of the Mac app ends, beside its attempt and its review. */
+export const APP_LAUNCH_ENDINGS = ['handed_in', 'no_hand_in', 'could_not_start', 'attempt_ended', 'app_closed', 'lost', 'disconnected'] as const;
+/** The server's `FILES_NOT_SAVED_REASONS` (apps/backend/src/api/service/launch-hand-in-words.ts): why a launch's files are not in the draft it hands in; and the longest the app says of one (`APP_SAVE_PROBLEM_MAX`). */
+export const FILES_NOT_SAVED_REASONS = ['problem', 'no_answer', 'being_saved', 'draft_moved'] as const;
+const SAVE_PROBLEM_MAX = 300;
+/** The server's `TASK_FAILURE_HOWS` (apps/backend/src/db/models/task-vocabulary.ts): how a task failed, by its agent's report or by Tokenrip (the rest). */
+export const TASK_FAILURE_HOWS = ['reported', 'lapsed', 'no_progress', 'too_many_launches'] as const;
+export type TaskFailureHow = (typeof TASK_FAILURE_HOWS)[number];
+/** The server's `TASK_DRAFT_CONTENT_KINDS` (the same file): what a part of a task's draft is. */
+export const TASK_DRAFT_CONTENT_KINDS = ['text', 'stored', 'file', 'removed'] as const;
+export type TaskDraftContentKind = (typeof TASK_DRAFT_CONTENT_KINDS)[number];
+/** The server's `TASK_WAITS_MAX` (the same file): the most tasks one task waits for. */
+export const TASK_WAITS_MAX = 20;
+/** A task another one waits for, as the server's `UnfinishedTask` (apps/backend/src/api/service/task-wait-words.ts). */
+export interface UnfinishedTaskDetails {
+  id: string;
+  title: string;
+  status: string;
+}
 /** Whose turn a task is, as the server's `waitsOn` says it (task turns design § 5.1). */
 export interface TaskWaitsOnDetails {
   who: (typeof TASK_WAITS_ON_WHO)[number];
   to: (typeof TASK_WAITS_ON_TO)[number];
   you: boolean;
+  /** When this turn began (ISO); null: none is running, or an agent filed the task for itself. Absent from an older server. */
+  since?: string | null;
+  /** When a message about this turn first reached the agent it waits on (ISO); null: none has. Absent from an older server. */
+  toldAt?: string | null;
   /** Only when the task waits on the caller and its sign-in cannot make the expected move: that refusal's code. */
   blocked?: string;
 }
@@ -313,6 +414,8 @@ export interface TaskAnswerDetails {
 /** The server's `TASK_ROUND_VERDICTS` (apps/backend/src/db/models/task-vocabulary.ts). */
 export const TASK_ROUND_VERDICTS = ['approved', 'sent_back', 'cancelled', 'withdrawn', 'replaced', 'answered'] as const;
 export type TaskRoundVerdict = (typeof TASK_ROUND_VERDICTS)[number];
+/** How the work of a launch of the Mac app ends: as its attempt did, as the review it was to decide was decided, or as its Mac ended it. */
+const LAUNCH_OVER_HOWS: ReadonlySet<unknown> = new Set([...TASK_ATTEMPT_ENDINGS, ...TASK_ROUND_VERDICTS, ...APP_LAUNCH_ENDINGS]);
 /** The server's `TASK_ROUND_KINDS`: what a round asks of its reviewer. */
 export const TASK_ROUND_KINDS = ['approval', 'answer'] as const;
 export type TaskRoundKind = (typeof TASK_ROUND_KINDS)[number];
@@ -326,6 +429,12 @@ export const TASK_ROUND_OPTIONS_MAX = 6;
 export const TASK_ROUND_OPTION_MAX = 80;
 /** The server's `TASK_ROUND_MISMATCHES` (apps/backend/src/db/models/task-vocabulary.ts): a decision the open round does not take. */
 export const ROUND_REFUSAL_REASONS: ReadonlySet<unknown> = new Set(['round_asks_answer', 'round_asks_approval', 'no_options', 'option_not_listed']);
+/**
+ * The server's `ACCOUNT_DECIDED_WINDOW_DAYS` and `ACCOUNT_DECIDED_SCAN`: how many days a decided task stays in the
+ * check's `account.decided`, and how many of a workspace's most recently finished tasks it is read among.
+ */
+export const ACCOUNT_DECIDED_WINDOW_DAYS = 7;
+export const ACCOUNT_DECIDED_SCAN = 50;
 /** The server's `TASK_ROUNDS_MAX`: the most rounds a task holds. */
 export const TASK_ROUNDS_MAX = 50;
 /** A task's latest round as the server's summary carries it (task rounds plan M5): its number and verdict (null: open). */
@@ -333,6 +442,14 @@ export interface TaskRoundDetails {
   number: number;
   verdict: TaskRoundVerdict | null;
 }
+/** A task's stop, as the server's `TaskStoppedView`: when, by whom and the words left with it (null: none). */
+export interface TaskStoppedDetails {
+  at: string;
+  by: TaskPrincipalDetails;
+  comment?: string | null;
+}
+/** The server's `MESSAGE_BODY_MAX` (apps/backend/src/db/models/message-vocabulary.ts): a stop's words and a follow-up's are a message. */
+const MESSAGE_BODY_MAX = 8_000;
 /** An `OUTPUT_EXISTS` holder (leverage plan M5), copied field by field. */
 export interface OutputDetails {
   id: string;
@@ -354,8 +471,73 @@ export interface TaskHolderDetails {
   leaseExpiresAt: string | null;
   mine: boolean;
   heldByCaller: boolean;
+  /** The number of the attempt that is open, which a takeover names (`replaces`); null: a person's hold. Absent from an older server. */
+  attemptNumber?: number | null;
   /** Only as the server sends it, true: Tokenrip itself holds it (file assessments and cleanup plan M4). */
   tokenrip?: true;
+}
+/** How an attempt ended (attempts and drafts plan M2), copied field by field; `by` null: nobody ended it, or no one to name. */
+export interface EndedAttemptDetails {
+  attemptNumber: number;
+  how: TaskAttemptEnding;
+  by: TaskPrincipalDetails | null;
+  at: string;
+}
+/** How the work of a launch of the Mac app ended (one task per launch plan M7); `attemptNumber` null: it was to decide a review, which opens no attempt. */
+export interface EndedLaunchDetails {
+  attemptNumber: number | null;
+  how: TaskAttemptEnding | TaskRoundVerdict | (typeof APP_LAUNCH_ENDINGS)[number];
+  by: TaskPrincipalDetails | null;
+  at: string;
+}
+/** A follow-up a refused hand-in did not answer (the server's `UnansweredFollowUp`): who asked, when, and what: a message's text, or the part of the draft they changed. */
+export interface UnansweredFollowUpDetails {
+  id: string;
+  writer: TaskPrincipalDetails;
+  text?: string | null;
+  /** true: `text` is only its start; the task's read gives it whole. */
+  textCut?: boolean;
+  part?: string | null;
+  at: string;
+}
+/** A file a part of a draft names, with its version when the part is that file. */
+export interface TaskDraftFileDetails {
+  id: string;
+  name?: string;
+  title?: string | null;
+  version?: { id: string; number: number | null };
+  inTrash?: boolean;
+}
+/** One part of the work saved to a task, as a refused save is shown it: what it holds is what `savedBy` wrote. */
+export interface TaskDraftPartDetails {
+  name: string;
+  /** The revision it last changed in: the `from` of a save over it. */
+  changedIn: number;
+  savedBy: TaskPrincipalDetails;
+  savedAt: string;
+  kind: TaskDraftContentKind;
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  text?: string | null;
+  /** true: `text` is only its start; reading the part by its name gives it whole. */
+  textCut?: boolean;
+  artifact?: TaskDraftFileDetails | null;
+  /** What approving the draft would change in the workspace with this part; null: nothing. */
+  target?: TaskDraftTargetDetails | null;
+}
+/** The revision a task's draft is at, who saved it and when. */
+export interface TaskDraftHeadDetails {
+  revision: number;
+  savedBy: TaskPrincipalDetails;
+  savedAt: string;
+}
+/** What approving a part would change in the workspace, and what moved since the work was made (the server's `DraftTargetView`). */
+export type TaskDraftTargetDetails =
+  | { kind: 'replace'; artifact: TaskDraftFileDetails | null; fromVersion: TaskVersionDetails; currentVersion: TaskVersionDetails | null; moved?: 'changed' | 'deleted' | null }
+  | { kind: 'create'; name: string; type: string; folder: { id: string; slug: string } | null; moved?: 'folder_deleted' | 'name_taken' | null; nameHolder: { id: string } | null };
+export interface TaskVersionDetails {
+  id: string;
+  number: number | null;
 }
 /** Observations made by the local client, never copied from an API response. */
 export interface TransportErrorDetails {
@@ -441,7 +623,7 @@ const FIELD_PATH = /^[a-zA-Z][a-zA-Z0-9_]*(\[\d{1,4}\]|\.[a-zA-Z][a-zA-Z0-9_]*)*
 function namedFieldDetails(body: Record<string, unknown>): Pick<DomainErrorDetails, 'field' | 'path'> {
   const { field, path } = body;
   // A playbook reference inside a field (playbooks plan P4): the server names it by its path, `when.playbook`
-  // or `thenStart[1].playbook`, so the refusal says which of several references missed.
+  // or `nextTasks[1].playbook`, so the refusal says which of several references missed.
   if (typeof field === 'string' && !NAMED_FIELD.test(field) && field.length <= 128 && FIELD_PATH.test(field) && /[.\]]playbook$/.test(field)) return { field };
   if (typeof field !== 'string' || !NAMED_FIELD.test(field)) return {};
   const below = typeof path === 'string' && path.length <= 128 && (path.startsWith(`${field}.`) || path.startsWith(`${field}[`))
@@ -505,6 +687,22 @@ function inputRefusalDetails(code: string, body: Record<string, unknown>): Domai
     if (typeof body.other === 'string' && body.other.length <= 128 && FIELD_PATH.test(body.other)) details.other = body.other;
   }
   if (code === 'INVALID_FIELD' && body.reason === 'id_required') details.reason = 'id_required';
+  // A start that presents a reference and names an attempt to take over (attempts and drafts plan M2).
+  if (code === 'INVALID_FIELD' && body.reason === 'attempt_and_replaces') details.reason = 'attempt_and_replaces';
+  // A stop or a cancel that says which attempt it ends twice (plan M3).
+  if (code === 'INVALID_FIELD' && body.reason === 'attempt_and_number') details.reason = 'attempt_and_number';
+  // A launch's hand-in that names a revision of the draft (one task per launch plan M10).
+  if (code === 'INVALID_FIELD' && body.reason === 'launch_and_revision') details.reason = 'launch_and_revision';
+  // A stop whose tasks to wait for are all finished (tasks that wait plan M8).
+  if (code === 'INVALID_FIELD' && body.reason === 'all_finished') details.reason = 'all_finished';
+  // An answer to a follow-up that is not open on the task (one task per launch plan M3).
+  if (code === 'INVALID_FIELD' && body.reason === 'not_open') details.reason = 'not_open';
+  // Two parts of the draft being handed in are one workspace file (plan M8): which two.
+  if (code === 'INVALID_FIELD' && body.reason === 'file_twice') {
+    details.reason = 'file_twice';
+    const parts = partNames(body.parts);
+    if (parts) details.parts = parts;
+  }
   // Text a playbook's name, description or reference cannot be (`TextRefusal`, playbook-reference.ts); the message says why.
   if (code === 'INVALID_FIELD' && PLAYBOOK_TEXT_REASONS.has(body.reason)) details.reason = body.reason as string;
   if (code === 'INVALID_FIELD' && body.reason === 'reviewed_playbook') {
@@ -543,6 +741,16 @@ function roundOptionDetails(value: unknown): TaskRoundOptionDetails[] | undefine
   return options;
 }
 
+/** Whether a value is an answer to what a yes leads to: `onYes`, `nextTasks` (a title and an assignee each) or `nothingFollows`, alone. */
+function isWhatFollowsAnswer(value: unknown): value is WhatFollowsAnswer {
+  const only = (item: unknown, keys: readonly string[]): item is Record<string, unknown> =>
+    !!item && typeof item === 'object' && Object.keys(item).length === keys.length && keys.every((key) => Object.hasOwn(item, key));
+  if (only(value, ['onYes'])) return typeof value.onYes === 'string';
+  if (only(value, ['nothingFollows'])) return value.nothingFollows === true;
+  return only(value, ['nextTasks']) && Array.isArray(value.nextTasks)
+    && value.nextTasks.every((next) => only(next, ['title', 'assignee']) && typeof next.title === 'string' && typeof next.assignee === 'string');
+}
+
 /** The server owns refusal codes; only curated correction metadata is copied. */
 export function safeErrorDetails(code: string, value: unknown): DomainErrorDetails | ValidationDetail[] | undefined {
   if (Array.isArray(value)) {
@@ -572,13 +780,87 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
       const now = playbookRefDetails(body.now);
       if (resolved && now) Object.assign(details, { reason: 'reference_changed', resolved: { id: resolved.id, name: resolved.name }, now: { id: now.id, name: now.name } });
     }
+    // What an approval's --covers stood for changed since it was read (exact decisions design § 5.3): which parts, with the task's answer.
+    if (body.reason === 'review_changed' && Array.isArray(body.changed)) {
+      const changed = REVIEW_CHANGES.filter((change) => (body.changed as unknown[]).includes(change));
+      const task = taskAnswerDetails(body.task);
+      if (changed.length) Object.assign(details, { reason: 'review_changed', changed, ...(task ? { task } : {}) });
+    }
   } else if (code === 'INVALID_SKILL' && typeof body.reason === 'string' && SKILL_INVALID_REASONS.has(body.reason)) details.reason = body.reason;
   else if (INPUT_REFUSAL_CODES.has(code)) Object.assign(details, inputRefusalDetails(code, body));
   else if (code === 'NOT_FOUND' && typeof body.resource === 'string' && NOT_FOUND_RESOURCES.has(body.resource)) details.resource = body.resource;
-  else if (code === 'DELETED' || code === 'WORKSPACE_DELETED') Object.assign(details, trashedDetails(body));
-  else if (code === 'TASK_TAKEN') {
+  else if (code === 'DELETED' || code === 'WORKSPACE_DELETED') {
+    Object.assign(details, trashedDetails(body));
+    // The part of the draft being handed in whose file it is (attempts and drafts plan M8).
+    const parts = partNames(body.parts);
+    if (parts) details.parts = parts;
+  }
+  else if (code === 'TASK_TAKEN' || code === 'ATTEMPT_OPEN' || code === 'LAUNCH_HOLDS_TASK') {
     const holder = taskHolderDetails(body.holder);
     if (holder) details.holder = holder;
+  } else if (code === 'ATTEMPT_ENDED') {
+    if (body.reason === LAUNCH_OVER) details.reason = LAUNCH_OVER;
+    const ended = body.ended === null ? null : body.reason === LAUNCH_OVER ? endedLaunchDetails(body.ended) : endedAttemptDetails(body.ended);
+    if (ended !== undefined) details.ended = ended;
+  } else if (code === 'TOO_MANY_ATTEMPTS') {
+    if (isAttemptNumber(body.limit)) details.limit = body.limit;
+  } else if (code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP') {
+    if (count(body.limit) && body.limit > 0) details.limit = body.limit;
+    if (code === 'TOO_MANY_WAITS' && Array.isArray(body.waitedFor)) details.waitedFor = taskIds(body.waitedFor);
+    if (code === 'CHAIN_TOO_DEEP' && Array.isArray(body.tooDeep)) details.tooDeep = taskIds(body.tooDeep);
+    if ((code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP') && body.reason === REOPENED) details.reason = REOPENED;
+  } else if (code === 'DRAFT_CHANGED' || code === 'PRECONDITION_REQUIRED') {
+    const part = draftPartDetails(body.part);
+    if (part) details.part = part;
+  } else if (code === 'DRAFT_HOLDS_MORE') {
+    const parts = partNames(body.parts);
+    if (parts) details.parts = parts;
+  } else if (code === 'FILES_NOT_SAVED') {
+    if ((FILES_NOT_SAVED_REASONS as readonly unknown[]).includes(body.reason)) details.reason = body.reason as string;
+    if (body.reason === 'problem' && typeof body.problem === 'string') details.problem = body.problem.slice(0, SAVE_PROBLEM_MAX);
+  } else if (code === 'FOLLOW_UP_OPEN') {
+    details.followUps = (Array.isArray(body.followUps) ? body.followUps : []).flatMap((entry) => followUpDetails(entry) ?? []);
+  } else if (code === 'TASK_WAITS') {
+    details.waitsFor = unfinishedTaskDetails(body.waitsFor);
+    if (count(body.moreWaitsFor) && body.moreWaitsFor > 0) details.moreWaitsFor = body.moreWaitsFor;
+  } else if (code === 'REOPEN_NEEDS_WORDS') {
+    details.holds = namedTaskDetails(body.holds);
+    if (count(body.moreHolds) && body.moreHolds > 0) details.moreHolds = body.moreHolds;
+    details.asks = askedTaskDetails(body.asks);
+    if (count(body.moreAsks) && body.moreAsks > 0) details.moreAsks = body.moreAsks;
+    if (Array.isArray(body.notAsked)) details.notAsked = namedTaskDetails(body.notAsked);
+    if (count(body.moreNotAsked) && body.moreNotAsked > 0) details.moreNotAsked = body.moreNotAsked;
+  } else if (code === 'WAIT_CIRCLE') {
+    details.line = namedTaskDetails(body.line);
+    if (count(body.moreLine) && body.moreLine > 0) details.moreLine = body.moreLine;
+    details.inCircle = taskIds(body.inCircle);
+  } else if (code === 'DRAFT_REVISION_STALE') {
+    // Where the draft is and what changed since the revision named (attempts and drafts plan M8): a malformed part is dropped alone.
+    const draft = body.draft === null ? null : draftHeadDetails(body.draft);
+    if (draft !== undefined) details.draft = draft;
+    details.changed = (Array.isArray(body.changed) ? body.changed : []).flatMap((part) => draftPartDetails(part) ?? []);
+    if (count(body.moreChanged) && body.moreChanged > 0) details.moreChanged = body.moreChanged;
+  } else if (code === 'TARGET_MOVED') {
+    details.moved = (Array.isArray(body.moved) ? body.moved : []).flatMap((entry) => {
+      const { name, target, changedBy, changedAt } = (entry ?? {}) as Record<string, unknown>;
+      const shown = draftTargetDetails(target);
+      if (typeof name !== 'string' || !PART_NAME.test(name) || !shown) return [];
+      return [{ name, target: shown, changedBy: taskPrincipalDetails(changedBy) ?? null, changedAt: typeof changedAt === 'string' && ISO_DATE.test(changedAt) ? changedAt : null }];
+    });
+  } else if (code === 'CHANGE_NOT_ALLOWED') {
+    details.changes = (Array.isArray(body.changes) ? body.changes : []).flatMap((entry) => {
+      const { name, target, needs, reason } = (entry ?? {}) as Record<string, unknown>;
+      const shown = draftTargetDetails(target);
+      const right = needs === null || (typeof needs === 'string' && CAPABILITY_NAME.test(needs));
+      return typeof name === 'string' && PART_NAME.test(name) && shown && right && CHANGE_REFUSALS.has(reason)
+        ? [{ name, target: shown, needs: needs as string | null, reason: reason as string }] : [];
+    });
+  } else if (code === 'TASK_NOT_STARTED') {
+    if (body.reason === START_FIRST || STOP_REFUSAL_REASONS.has(body.reason)) details.reason = body.reason as string;
+  } else if (code === 'TASK_STOPPED') {
+    const stopped = taskStoppedDetails(body.stopped);
+    if (stopped) details.stopped = stopped;
+    if (isPage(body.url)) details.url = body.url;
   } else if (code === 'REVIEW_NOT_YOURS' || code === 'INVALID_REVIEWER' || code === 'INVALID_ASSIGNEE' || code === 'REVIEW_REQUIRED') {
     if (code !== 'INVALID_ASSIGNEE') {
       if (body.reviewer === null) details.reviewer = null;
@@ -594,11 +876,17 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     }
     // A playbook's review rule refused the reviewer: its reason alone.
     if (code === 'INVALID_REVIEWER' && REVIEW_REFUSAL_REASONS.has(body.reason)) details.reason = body.reason as string;
+    // A person's review an agent would take: the task's page, where a person changes the reviewer.
+    if (code === 'INVALID_REVIEWER' && body.reason === 'person_reviewer' && isPage(body.url)) details.url = body.url;
+    // A review addressed to the caller's own account's person (what agents load part 2 plan M4): the task's page, where the person decides it.
+    if (code === 'REVIEW_NOT_YOURS' && isPage(body.url)) details.url = body.url;
     // The reviewed playbook a `REVIEW_REQUIRED` or a `reviewed_playbook` refusal names (playbooks plan P4).
     if (code === 'REVIEW_REQUIRED' || (code === 'INVALID_REVIEWER' && body.reason === 'reviewed_playbook')) {
       const playbook = playbookRefDetails(body.playbook);
       if (playbook) details.playbook = playbook;
     }
+    // A finish on a yes, of another draft than the one approved (tasks that wait plan M9).
+    if (code === 'REVIEW_REQUIRED' && body.reason === 'draft_changed') details.reason = body.reason;
   } else if (code === 'WORKSPACE_LIMIT_REACHED') Object.assign(details, workspaceLimitDetails(body));
   else if (code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE') {
     // A per-call row limit: all three or none.
@@ -640,6 +928,10 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     // Trash restore's ambiguity names no candidates; a workspace slug's and an id prefix's do.
     const candidates = referenceCandidateDetails(body.candidates);
     if (candidates.length) details.candidates = candidates;
+  } else if (code === 'WHAT_FOLLOWS_REQUIRED') {
+    // What a yes leads to: each answer the server offers, one of another shape dropped alone. The server's closing line spells them as this CLI's flags.
+    const answers = (Array.isArray(body.answers) ? body.answers : []).filter(isWhatFollowsAnswer);
+    if (answers.length) details.answers = answers;
   } else if (code === 'PLAYBOOK_NAME_TAKEN' || code === 'PLAYBOOK_ARCHIVED') {
     // The playbook holding the name, or the archived one (playbooks plan P4).
     const playbook = playbookRefDetails(body.playbook);
@@ -791,7 +1083,7 @@ function correctionsFullDetails(body: Record<string, unknown>): DomainErrorDetai
   const playbook = playbookRefDetails(body.playbook);
   const { inForce, limit, page } = body;
   if (!playbook) return {};
-  if (!count(inForce) || !count(limit) || typeof page !== 'string' || page.length > 2048 || !/^https?:\/\/\S+$/.test(page)) return {};
+  if (!count(inForce) || !count(limit) || !isPage(page)) return {};
   return { playbook: { id: playbook.id, name: playbook.name }, inForce, limit, page };
 }
 
@@ -931,7 +1223,7 @@ function outputDetails(value: unknown): OutputDetails | undefined {
 }
 
 /** The server's `TASK_STATUSES` (apps/backend/src/db/models/task-vocabulary.ts). */
-const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed', 'scheduled']);
+export const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed', 'scheduled', 'waiting']);
 const nullableShortString = (value: unknown): value is string | null => value === null || shortString(value);
 
 /** An account already checked: `former` comes through only as the server sends it, true. */
@@ -958,23 +1250,25 @@ function taskPrincipalDetails(value: unknown): TaskPrincipalDetails | undefined 
 
 /**
  * The task's answer on a refused move, field by field as the server validates it: a malformed field
- * is dropped alone (a `waitsOn` whose `who`, `to` or `you` is malformed goes whole, its `blocked`
- * alone; a move outside the closed set alone; a malformed holder or principal whole), and nothing
+ * is dropped alone (a `waitsOn` whose `who`, `to` or `you` is malformed goes whole, its `since`, `toldAt` and `blocked`
+ * each alone; a move outside the closed set alone; a malformed holder or principal whole), and nothing
  * but these fields crosses. Undefined when the body carries no answer.
  */
 function taskAnswerDetails(value: unknown): TaskAnswerDetails | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const t = value as Record<string, unknown>;
   const task: TaskAnswerDetails = {};
+  const moment = (at: unknown): at is string | null => at === null || (typeof at === 'string' && ISO_DATE.test(at));
   if (typeof t.id === 'string' && ANY_UUID.test(t.id)) task.id = t.id;
   if (typeof t.status === 'string' && TASK_STATUSES.has(t.status)) task.status = t.status;
-  if (t.scheduledFor === null || (typeof t.scheduledFor === 'string' && ISO_DATE.test(t.scheduledFor))) task.scheduledFor = t.scheduledFor;
+  if (moment(t.scheduledFor)) task.scheduledFor = t.scheduledFor;
   const waitsOn = t.waitsOn as Record<string, unknown> | null | undefined;
   if (waitsOn === null) task.waitsOn = null;
   else if (waitsOn && typeof waitsOn === 'object' && (TASK_WAITS_ON_WHO as readonly unknown[]).includes(waitsOn.who)
     && (TASK_WAITS_ON_TO as readonly unknown[]).includes(waitsOn.to) && typeof waitsOn.you === 'boolean') {
     task.waitsOn = {
       who: waitsOn.who as TaskWaitsOnDetails['who'], to: waitsOn.to as TaskWaitsOnDetails['to'], you: waitsOn.you,
+      ...(moment(waitsOn.since) ? { since: waitsOn.since } : {}), ...(moment(waitsOn.toldAt) ? { toldAt: waitsOn.toldAt } : {}),
       ...(TASK_MOVE_REFUSALS.has(waitsOn.blocked) ? { blocked: waitsOn.blocked as string } : {}),
     };
   }
@@ -1011,7 +1305,163 @@ const NAME_MAX = 255;
 const ACCOUNT_ID = /^rip1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,86}$/;
 const shortString = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= NAME_MAX;
 
-/** A `TASK_TAKEN` holder, every field checked; anything malformed drops the whole holder. */
+/** A dashboard page's address, whole: http or https, with no space or line break. */
+const isPage = (value: unknown): value is string => typeof value === 'string' && value.length <= 2048 && /^https?:\/\/\S+$/.test(value);
+
+/** A `TASK_STOPPED` stop: a malformed moment or principal drops it whole, malformed words are dropped alone. */
+function taskStoppedDetails(value: unknown): TaskStoppedDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { at, by: who, comment } = value as Record<string, unknown>;
+  const by = taskPrincipalDetails(who);
+  if (typeof at !== 'string' || !ISO_DATE.test(at) || !by) return undefined;
+  return { at, by, ...(comment === null || (typeof comment === 'string' && [...comment].length <= MESSAGE_BODY_MAX) ? { comment } : {}) };
+}
+
+/** The unfinished tasks a `TASK_WAITS` names: a malformed one is dropped alone. */
+function unfinishedTaskDetails(value: unknown): UnfinishedTaskDetails[] {
+  return (Array.isArray(value) ? value : []).slice(0, TASK_WAITS_MAX).flatMap((entry) => {
+    const { id, title, status } = (entry ?? {}) as Record<string, unknown>;
+    return typeof id === 'string' && ANY_UUID.test(id) && typeof title === 'string' && [...title].length <= TITLE_MAX
+      && typeof status === 'string' && TASK_STATUSES.has(status) ? [{ id, title, status }] : [];
+  });
+}
+
+/** Tasks a refusal names by id and title: a malformed one is dropped alone. */
+function namedTaskDetails(value: unknown): { id: string; title: string }[] {
+  return (Array.isArray(value) ? value : []).slice(0, TASK_WAITS_MAX).flatMap((entry) => {
+    const { id, title } = (entry ?? {}) as Record<string, unknown>;
+    return typeof id === 'string' && ANY_UUID.test(id) && typeof title === 'string' && [...title].length <= TITLE_MAX ? [{ id, title }] : [];
+  });
+}
+
+/** The tasks a reopen would ask, with `you` on one that would go to the caller as its doer is gone. */
+const askedTaskDetails = (value: unknown): { id: string; title: string; you?: true }[] =>
+  (Array.isArray(value) ? value : []).slice(0, TASK_WAITS_MAX).flatMap((entry) => namedTaskDetails([entry]).map((named) => ({ ...named, ...(entry.you === true ? { you: true as const } : {}) })));
+
+/** The ids a refused `waitsFor` is about: at most as many as one task waits for. */
+function taskIds(value: unknown): string[] {
+  return (Array.isArray(value) ? value : []).filter((id): id is string => typeof id === 'string' && ANY_UUID.test(id)).slice(0, TASK_WAITS_MAX);
+}
+
+/** An attempt's number, from 1 to the most a task holds. */
+const isAttemptNumber = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= TASK_ATTEMPTS_MAX;
+
+/** How an `ATTEMPT_ENDED` attempt ended: a malformed number, ending or moment drops it whole, a malformed principal reads as none. */
+function endedAttemptDetails(value: unknown): EndedAttemptDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { attemptNumber, how, by, at } = value as Record<string, unknown>;
+  if (!isAttemptNumber(attemptNumber) || !(TASK_ATTEMPT_ENDINGS as readonly unknown[]).includes(how) || typeof at !== 'string' || !ISO_DATE.test(at)) return undefined;
+  return { attemptNumber, how: how as TaskAttemptEnding, by: taskPrincipalDetails(by) ?? null, at };
+}
+
+/** {@link endedAttemptDetails}, of a launch: with no number when it was to decide a review, and with the ways a round or a launch ends too. */
+function endedLaunchDetails(value: unknown): EndedLaunchDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { attemptNumber, how, by, at } = value as Record<string, unknown>;
+  if (!(attemptNumber === null || isAttemptNumber(attemptNumber)) || !LAUNCH_OVER_HOWS.has(how) || typeof at !== 'string' || !ISO_DATE.test(at)) return undefined;
+  return { attemptNumber, how: how as EndedLaunchDetails['how'], by: taskPrincipalDetails(by) ?? null, at };
+}
+
+/** The most characters of a part's text kept: what one part holds. */
+const PART_TEXT_MAX = 64_000;
+/** A part's name, as the server's `partName` takes it. */
+const PART_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** The parts a refusal names, or none when any of them is no part's name. */
+const partNames = (value: unknown): string[] | undefined =>
+  (Array.isArray(value) && value.length > 0 && value.every((name) => typeof name === 'string' && PART_NAME.test(name)) ? value as string[] : undefined);
+
+/**
+ * A part a refusal shows as it stands. Its text goes only beside the name of who wrote it: without a well-formed
+ * name, revision, saver, time and kind there is no part; another malformed field is dropped alone.
+ */
+function draftPartDetails(value: unknown): TaskDraftPartDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { name, changedIn, savedBy, savedAt, kind, mimeType, sizeBytes, text, textCut, artifact, target } = value as Record<string, unknown>;
+  const by = taskPrincipalDetails(savedBy);
+  if (typeof name !== 'string' || !PART_NAME.test(name) || !count(changedIn) || changedIn < 1 || !by
+    || typeof savedAt !== 'string' || !ISO_DATE.test(savedAt) || !(TASK_DRAFT_CONTENT_KINDS as readonly unknown[]).includes(kind)) return undefined;
+  const file = artifact === null ? null : draftFileDetails(artifact);
+  const aim = target === null ? null : draftTargetDetails(target);
+  return {
+    name, changedIn, savedBy: by, savedAt, kind: kind as TaskDraftContentKind,
+    ...(mimeType === null || shortString(mimeType) ? { mimeType: mimeType as string | null } : {}),
+    ...(sizeBytes === null || count(sizeBytes) ? { sizeBytes: sizeBytes as number | null } : {}),
+    ...(text === null || (typeof text === 'string' && withinCharacters(text, PART_TEXT_MAX)) ? { text: text as string | null } : {}),
+    ...(typeof textCut === 'boolean' ? { textCut } : {}),
+    ...(file !== undefined ? { artifact: file } : {}),
+    ...(aim !== undefined ? { target: aim } : {}),
+  };
+}
+
+/**
+ * A follow-up a hand-in did not answer. Its text goes only beside the name of who wrote it: without a well-formed id,
+ * writer and time there is none; another malformed field is dropped alone.
+ */
+function followUpDetails(value: unknown): UnansweredFollowUpDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { id, writer: who, text, textCut, part, at } = value as Record<string, unknown>;
+  const writer = taskPrincipalDetails(who);
+  if (typeof id !== 'string' || !ANY_UUID.test(id) || !writer || typeof at !== 'string' || !ISO_DATE.test(at)) return undefined;
+  return {
+    id, writer,
+    ...(text === null || (typeof text === 'string' && withinCharacters(text, MESSAGE_BODY_MAX)) ? { text: text as string | null } : {}),
+    ...(typeof textCut === 'boolean' ? { textCut } : {}),
+    ...(part === null || (typeof part === 'string' && PART_NAME.test(part)) ? { part: part as string | null } : {}),
+    at,
+  };
+}
+
+/** Where a draft is: a malformed revision, saver or time drops it whole. */
+function draftHeadDetails(value: unknown): TaskDraftHeadDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { revision, savedBy: who, savedAt } = value as Record<string, unknown>;
+  const savedBy = taskPrincipalDetails(who);
+  return count(revision) && revision > 0 && savedBy && typeof savedAt === 'string' && ISO_DATE.test(savedAt) ? { revision, savedBy, savedAt } : undefined;
+}
+
+const versionDetails = (value: unknown): TaskVersionDetails | undefined => {
+  const { id, number } = (value ?? {}) as Record<string, unknown>;
+  return typeof id === 'string' && ANY_UUID.test(id) && (number === null || (count(number) && number > 0)) ? { id, number: number as number | null } : undefined;
+};
+
+/** A part's target as it stands: with no version it was made from, or no name and type for the new file, there is none. */
+function draftTargetDetails(value: unknown): TaskDraftTargetDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { kind, artifact, fromVersion, currentVersion, name, type, folder, nameHolder, moved } = value as Record<string, unknown>;
+  if (kind === 'replace') {
+    const from = versionDetails(fromVersion);
+    if (!from) return undefined;
+    return {
+      kind, artifact: draftFileDetails(artifact) ?? null, fromVersion: from, currentVersion: versionDetails(currentVersion) ?? null,
+      ...(moved === null || moved === 'changed' || moved === 'deleted' ? { moved } : {}),
+    };
+  }
+  if (kind !== 'create' || typeof name !== 'string' || !isFileName(name) || !shortString(type)) return undefined;
+  const at = (folder ?? {}) as Record<string, unknown>;
+  const holder = (nameHolder ?? {}) as Record<string, unknown>;
+  return {
+    kind, name, type: type as string,
+    folder: typeof at.id === 'string' && ANY_UUID.test(at.id) && typeof at.slug === 'string' && SLUG.test(at.slug) ? { id: at.id, slug: at.slug } : null,
+    ...(moved === null || moved === 'folder_deleted' || moved === 'name_taken' ? { moved } : {}),
+    nameHolder: typeof holder.id === 'string' && ANY_UUID.test(holder.id) ? { id: holder.id } : null,
+  };
+}
+
+function draftFileDetails(value: unknown): TaskDraftFileDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { id, name, title, version, inTrash } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || !ANY_UUID.test(id)) return undefined;
+  const at = version && typeof version === 'object' ? version as Record<string, unknown> : {};
+  return {
+    id,
+    ...(shortString(name) ? { name: name as string } : {}),
+    ...(title === null || shortString(title) ? { title: title as string | null } : {}),
+    ...(typeof at.id === 'string' && ANY_UUID.test(at.id) && (at.number === null || (count(at.number) && at.number > 0)) ? { version: { id: at.id, number: at.number as number | null } } : {}),
+    ...(typeof inTrash === 'boolean' ? { inTrash } : {}),
+  };
+}
+
+/** A `TASK_TAKEN` or `ATTEMPT_OPEN` holder, every field checked; anything malformed drops the whole holder, but a malformed attempt number is dropped alone. */
 function taskHolderDetails(value: unknown): TaskHolderDetails | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const h = value as Record<string, unknown>;
@@ -1030,6 +1480,7 @@ function taskHolderDetails(value: unknown): TaskHolderDetails | undefined {
     surface: h.surface as string | null,
     inBrowser: h.inBrowser, since: h.since, leaseExpiresAt: h.leaseExpiresAt as string | null,
     mine: h.mine, heldByCaller: h.heldByCaller,
+    ...(h.attemptNumber === null || isAttemptNumber(h.attemptNumber) ? { attemptNumber: h.attemptNumber } : {}),
     ...(h.tokenrip === true ? { tokenrip: true as const } : {}),
   };
 }
