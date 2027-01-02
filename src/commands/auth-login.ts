@@ -3,23 +3,28 @@ import { createHttpClient } from '../client.js';
 import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatSignInRequested, formatSignedIn } from '../formatters.js';
+import { heldSignIn, isCalled, isDefaultKeyName, keptBecause, keyAsker, READS_401, refusesKey, RUN_KEY_PREFIX, whoseKey } from '../sign-in-held.js';
 import {
-  assertSignInNameFree,
+  assertSignInNameUsable,
   commitSignIn,
   loadIdentities,
   resolveSignIn,
   signInKey,
+  signInSelector,
   signInsForAccount,
-  slugSignInName,
   type SignInCommit,
+  type StoredIdentity,
 } from '../identities.js';
 
 /** What happened to the key a repeat sign-in replaced on this machine (and its id when it is still live). */
 export type PreviousKey = { status: 'revoked' | 'already_invalid' | 'not_revoked'; id?: string };
 
-/** `POST /v0/auth/sign-in` 201: a key of the agent's own, or (outcome `run`) a run key for its lasting key. */
+/**
+ * `POST /v0/auth/sign-in` 201: a lasting key of `agent` (`joined` when that agent was there already; an older server says neither), or
+ * (outcome `run`) a run key for its lasting key.
+ */
 type SignedIn = { api_key: string; account_id: string; email: string } & (
-  | { outcome: 'registered' | 'existing_account' }
+  | { outcome: 'registered' | 'existing_account'; agent?: { id: string; name: string }; joined?: true; note?: string }
   | {
       outcome: 'run';
       agent: { key_id: string; name: string };
@@ -29,39 +34,53 @@ type SignedIn = { api_key: string; account_id: string; email: string } & (
     }
 );
 
-export const RUN_KEY_PREFIX = 'tr_run_';
-
 /**
  * `rip auth login` — sign in with the person's email. Without `code`, Tokenrip emails a six-digit
  * code; with it (emailed, or issued by a connected agent or the dashboard), the CLI gets a key of
  * its own on the person's account and stores it as a keypair-less sign-in. That sign-in becomes
  * the computer's default (what plain `rip` acts as) only when there was none, or when it replaces
  * the default: a login never moves a live default (design 2026-11-20 §5.3). The receipt says
- * which sign-in is the default (`is_default`, `default_sign_in`).
+ * which sign-in is the default (`is_default`, `default_sign_in`), and which agent the key is of.
+ *
+ * **Which agent** is the server's to say (persistent agents plan M10): the one the code was made for on
+ * its page; else the one of the key this sign-in is about to replace here, which goes with the code
+ * (`currentKey`, chosen by `heldSignIn`), so signing in again keeps the agent, its name and its tasks; else
+ * a new one. The old key is ended afterwards, by its own id.
+ *
+ * **A stored sign-in whose key may still work is replaced, and its key ended, only by a key of the same agent**
+ * (`keptBecause` has every case), by the agent's id as the server gives it for each key and never by a name here. A code
+ * may be for another agent than the one this computer is signed in as, and that one's key may be all it has. So where the
+ * stored key is another agent's, or whose it is could not be read, its sign-in stays as it was (`kept`, `kept_because`),
+ * and this one is saved beside it under its own agent's name. One whose key the server refuses is dead: this one takes its
+ * place, whatever agent it is, and nothing is ended.
  *
  * Several agents can keep sign-ins on one account here, each under its own name (design
  * 2026-11-13-shared-computer-sign-ins §5). The target is `--name`; else the account's only sign-in
- * here (replaced, as before names); else a new sign-in named after the key's server name, with a
- * `-2`, `-3`… suffix when that name is taken. A key is revoked (best-effort) only when the sign-in
- * it belonged to is replaced: same name and account, or this agent's own unnamed sign-in (below).
- * A name another account holds here is
- * `NAME_TAKEN`: the key just received is revoked and nothing is saved. When a named sign-in is
+ * here; else a new sign-in named after the agent, with a `-2`, `-3`… suffix when that name is taken.
+ * A key is revoked (best-effort) only when the sign-in it belonged to is replaced.
+ * When a named sign-in is
  * added beside an unnamed one of the account (stored before names), the unnamed one is first named
  * after its own key's server name; if that read fails it stays unnamed. With `--name n`, though,
  * an unnamed sign-in of the account whose key the server calls `n` (slugged, any case), unless `n`
- * is a server-default name (`DEFAULT_KEY_NAMES`), is this agent's own sign-in from before names:
- * it is replaced and its old key revoked, as for a sign-in named `n`. Server names become
+ * is a server-default name (`DEFAULT_KEY_NAMES`), stands for the sign-in named `n`: replaced where
+ * it is the same agent's, as that one is. Server names become
  * slugs (`Claude Code` → `claude-code`); a `--name` is kept as given but may hold no spaces.
+ *
+ * A `--name` no sign-in could have here is refused before anything is sent (`NAME_TAKEN`, the code still
+ * works). One found taken only once the server has answered, by a sign-in of another account or by
+ * another agent meanwhile, is saved under the next free name (`n-2`) and the receipt says so
+ * (`name_taken`): the server has made the agent by then, only its person can retire one, and a key
+ * ended here would leave it behind with none.
  *
  * Several agents may sign in at once, so every network read happens first and the store is then
  * read and written once (`commitSignIn`): a sign-in that appeared meanwhile is never replaced or
- * revoked, and a name another agent took meanwhile is refused or suffixed.
+ * revoked.
  *
  * A run code (from the key sign-in page, issued with the agent's lasting key) returns a run key
  * instead (`outcome: 'run'`): a short-lived key that acts as that lasting key, ends after
  * `idle_timeout_seconds` without use and by `ends_by` at the latest, and cannot manage keys. It is
  * stored like any key, but it revokes nothing: the key this machine held may be the lasting key it
- * stands for. Nor is a previously held run key ever retired; it ends on its own.
+ * stands for. Nor is a previously held run key ever retired, or sent with a sign-in; it ends on its own.
  */
 export async function authLogin(options: {
   email: string;
@@ -86,13 +105,21 @@ export async function authLogin(options: {
 
   // Without --name the server names the key after this harness (X-Tokenrip-Surface), as for any agent.
   const name = options.name;
-  if (name !== undefined) assertSignInNameFree({}, name); // its shape, before a key is made
+  const before = loadIdentities();
+  if (name !== undefined) assertSignInNameUsable(before, name);
+  // Every network read but the sign-in's own is of a key stored when the login began.
+  const ask = keyAsker(apiUrl);
+  const held = await heldSignIn(before, { email, name }, ask);
+  const whose = (apiKey: string) => whoseKey(createHttpClient({ baseUrl: apiUrl, apiKey }));
+  // Asked before it is sent: of an agent at ten keys the server ends it as it makes the new one.
+  const heldWhose = held && await whose(held.apiKey);
   // Advisory: the server cleans both and never refuses a sign-in over them (a run code ignores them).
   const { foundVia, sourceTag } = options;
   const { data } = await client.post('/v0/auth/sign-in', {
     email,
     code: options.code,
     ...(name === undefined ? {} : { name }),
+    ...(held === undefined ? {} : { currentKey: held.apiKey }),
     ...(foundVia === undefined ? {} : { foundVia }),
     ...(sourceTag === undefined ? {} : { sourceTag }),
   });
@@ -103,50 +130,53 @@ export async function authLogin(options: {
   const accountId = signedIn.account_id;
   const run = signedIn.outcome === 'run';
 
-  // Every network read first, from what was stored when the login began; then one write.
-  const before = loadIdentities();
-  if (name !== undefined) await refuseTaken(apiUrl, signedIn, () => assertSignInNameFree(before, name, accountId));
+  const madeAgent = signedIn.outcome === 'run' ? signedIn.agent.key_id : signedIn.agent?.id;
+
+  // The rest of the network reads, from what was stored when the login began; then one write.
   const mine = signInsForAccount(before, accountId);
-  // One sign-in of this account here and no --name: it is replaced, as before names (even unnamed).
-  const replacingOnly = name === undefined && mine.length === 1;
+  /** The server's name for an unnamed sign-in; undefined for a named one, and where its key cannot be read: that proves nothing. */
+  const calledOf = async ({ name: here, apiKey }: StoredIdentity) => (here === undefined && apiKey ? (await ask(apiKey))?.name : undefined);
+
+  // The sign-in whose place this one would take: the one named n; else an unnamed one (from before names; one at most) whose key
+  // the server calls n, unless every agent signed in without --name shares that name (design §8); with no --name, the only one.
   const lower = name?.toLowerCase();
-  let replaces = replacingOnly
-    ? mine[0]
-    : lower === undefined ? undefined : mine.find((entry) => entry.name?.toLowerCase() === lower);
-
-  // A named sign-in joining the account's others names each unnamed one, from its own key. With
-  // --name n, an unnamed one (from before names; one at most) whose key the server calls n is this
-  // same agent's earlier sign-in, replaced instead (design §8), unless n is a server-default name,
-  // which every agent signed in without --name shares. A key that cannot be read (revoked, or any
-  // other failure) proves nothing about whose it was: that sign-in stays "(no name)".
-  const nameSiblings: NonNullable<SignInCommit['nameSiblings']> = [];
-  if (!replacingOnly) {
-    for (const entry of mine) {
-      if (entry.name !== undefined || !entry.apiKey) continue;
-      const serverName = await keyServerName(apiUrl, entry.apiKey);
-      if (serverName === undefined) continue;
-      const sameAgent = lower !== undefined && !replaces && !isDefaultKeyName(serverName)
-        && (slugSignInName(serverName) === lower || serverName.toLowerCase() === lower);
-      if (sameAgent) replaces = entry;
-      else nameSiblings.push({ key: signInKey(entry), apiKey: entry.apiKey, serverName });
-    }
+  let takes = lower === undefined ? (mine.length === 1 ? mine[0] : undefined) : mine.find((entry) => entry.name?.toLowerCase() === lower);
+  for (const entry of lower === undefined || takes ? [] : mine) {
+    const called = await calledOf(entry);
+    if (called !== undefined && !isDefaultKeyName(called) && isCalled(called, name!)) takes = entry;
   }
-  const serverName = name !== undefined ? undefined
-    : run ? signedIn.agent.name : await keyServerName(apiUrl, signedIn.api_key);
+  // What the server says of its key: as read before the sign-in, else asked now. One with no key (signed out, its keypair kept) is no agent's.
+  let stored = takes && takes.apiKey === held?.apiKey ? heldWhose : undefined;
+  if (takes?.apiKey && (!stored || stored.state === 'not_read')) stored = await whose(takes.apiKey);
+  const stays = stored && keptBecause({ made: madeAgent, stored });
+  const replaces = stays ? undefined : takes;
 
-  const committed = await refuseTaken(apiUrl, signedIn, () => commitSignIn({
+  // A sign-in joining the account's others names each unnamed one from its own key, or leaves it "(no name)".
+  const nameSiblings: NonNullable<SignInCommit['nameSiblings']> = [];
+  for (const entry of mine) {
+    const serverName = entry === replaces ? undefined : await calledOf(entry);
+    if (serverName !== undefined) nameSiblings.push({ key: signInKey(entry), apiKey: entry.apiKey, serverName });
+  }
+  // A --name that stands for the sign-in that stays is taken, so this one goes by its agent's name.
+  const saveAs = stays ? undefined : name;
+  const serverName = saveAs !== undefined ? undefined : signedIn.agent?.name ?? (await ask(signedIn.api_key))?.name;
+
+  const committed = commitSignIn({
     accountId,
     apiKey: signedIn.api_key,
-    ...(name === undefined ? {} : { name }),
+    ...(saveAs === undefined ? {} : { name: saveAs }),
     ...(serverName === undefined ? {} : { serverName }),
     ...(replaces ? { replaces: { key: signInKey(replaces), apiKey: replaces.apiKey } } : {}),
     nameSiblings,
-  }));
+  });
+  // As it is called now that the unnamed ones have names; gone when another agent signed in over it meanwhile.
+  const kept = stays && signInsForAccount(loadIdentities(), accountId).find(({ apiKey }) => apiKey === takes!.apiKey);
 
-  // Only the key of the sign-in replaced, which was stored before this login began.
+  // Only the key of the sign-in replaced, which was stored before this login began. A refused one is dead: there is nothing to end.
   const oldKey = committed.replaced?.apiKey;
-  const retired = oldKey && oldKey !== signedIn.api_key && !oldKey.startsWith(RUN_KEY_PREFIX) ? oldKey : undefined;
-  const previousKey = !run && retired ? await retireKey(apiUrl, retired, signedIn.api_key) : undefined;
+  const retired = !run && oldKey && oldKey !== signedIn.api_key && !oldKey.startsWith(RUN_KEY_PREFIX) ? oldKey : undefined;
+  const previousKey: PreviousKey | undefined = !retired ? undefined
+    : stored?.state === 'refused' ? { status: 'already_invalid' } : await retireKey(apiUrl, retired);
   const overriddenBy = envOverride(committed.key);
   const targetName = committed.name;
   const siblings = committed.siblings;
@@ -159,12 +189,21 @@ export async function authLogin(options: {
       ...(signedIn.outcome === 'run'
         ? {
             name: signedIn.agent.name,
+            agent: { id: signedIn.agent.key_id, name: signedIn.agent.name },
             ends_by: signedIn.ends_by,
             idle_timeout_seconds: signedIn.idle_timeout_seconds,
             renew_url: signedIn.renew_url,
           }
-        : name === undefined ? {} : { name }),
+        : {
+            ...(name === undefined ? {} : { name }),
+            ...(signedIn.agent ? { agent: signedIn.agent } : {}),
+            // The server's sentence for a new agent, how to be one the person has. Of an agent joined it says that its keys still
+            // work, which this machine's is about not to.
+            ...(signedIn.joined ? { joined: true } : signedIn.note ? { note: signedIn.note } : {}),
+          }),
       ...(targetName === undefined ? {} : { signed_in_as: targetName }),
+      ...(committed.nameTaken || (stays && name !== undefined) ? { name_taken: name } : {}),
+      ...(kept ? { kept: signInSelector(kept), kept_because: stays } : {}),
       siblings,
       is_default: committed.isDefault,
       default_sign_in: committed.defaultLabel,
@@ -174,53 +213,6 @@ export async function authLogin(options: {
     },
     formatSignedIn,
   );
-}
-
-/**
- * Run `check`; on `NAME_TAKEN` revoke the key this sign-in just received (unused, saved nowhere;
- * a run key cannot revoke) and refuse, naming that key's id when it could not be revoked.
- */
-async function refuseTaken<T>(apiUrl: string, signedIn: SignedIn, check: () => T): Promise<T> {
-  try {
-    return check();
-  } catch (error) {
-    if (!(error instanceof CliError) || error.code !== 'NAME_TAKEN') throw error;
-    const own = signedIn.outcome === 'run' ? undefined : await retireKey(apiUrl, signedIn.api_key);
-    const revoked = own?.status === 'revoked' || own?.status === 'already_invalid';
-    const left = revoked
-      ? ', and the key this sign-in received was revoked'
-      : own?.id
-        ? `; the key this sign-in received could not be revoked: remove it with \`rip auth keys revoke ${own.id}\``
-        : '';
-    throw new CliError('NAME_TAKEN', `${error.message} Nothing was saved${left}. Sign in again with another name.`);
-  }
-}
-
-/**
- * Key names the server gives a key signed in without `--name`: the harness surface the CLI sends
- * (`claude-code`, `codex`, `cli`; `resolveSurface` in client.ts) or the server's fallback `agent`
- * (`parseKeyName`). Every agent that signed in without `--name` under that harness shares one, so
- * an unnamed sign-in whose key carries one is never taken for the agent now signing in with
- * `--name <that name>`: replacing it would revoke another live agent's key.
- */
-export const DEFAULT_KEY_NAMES: readonly string[] = ['cli', 'claude-code', 'codex', 'agent'];
-
-/** Whether `name` is a server-default key name: one of `DEFAULT_KEY_NAMES`, or this process's `TOKENRIP_SURFACE` slugged. */
-export function isDefaultKeyName(name: string): boolean {
-  const slug = slugSignInName(name);
-  const surface = process.env.TOKENRIP_SURFACE ? slugSignInName(process.env.TOKENRIP_SURFACE) : undefined;
-  return DEFAULT_KEY_NAMES.includes(slug) || slug === surface;
-}
-
-/** The server's name for a key (`key.name` from `GET /v0/accounts/me`, read with that key); undefined when the read fails. */
-export async function keyServerName(apiUrl: string, apiKey: string): Promise<string | undefined> {
-  try {
-    const { data } = await createHttpClient({ baseUrl: apiUrl, apiKey }).get('/v0/accounts/me');
-    const keyName = data?.data?.key?.name;
-    return typeof keyName === 'string' && keyName.trim() ? keyName.trim() : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -241,43 +233,17 @@ function envOverride(targetKey: string): 'TOKENRIP_API_KEY' | 'TOKENRIP_AGENT' |
   return undefined;
 }
 
-/**
- * A replacement minted while the key it replaces was still live took the next free number of that
- * key's name (`laptop 2`, the server's rule): once the old key is revoked, it takes the name back
- * (`laptop`, in the case it was given), so signing in again keeps an agent's name. Only a name of that
- * numbered form is changed. Best-effort: a failure leaves the numbered name.
- */
-async function keepName(apiUrl: string, apiKey: string, oldName: string): Promise<void> {
-  try {
-    const client = createHttpClient({ baseUrl: apiUrl, apiKey });
-    const { data } = await client.get('/v0/auth/keys');
-    const own = (data.data.keys as Array<{ id: string; name?: string; current: boolean }>).find((k) => k.current);
-    const numbered = own && typeof own.name === 'string' ? own.name.match(/^(.*) \d+$/) : null;
-    if (!own || !numbered || numbered[1]!.toLowerCase() !== oldName.toLowerCase()) return;
-    await client.patch(`/v0/auth/keys/${encodeURIComponent(own.id)}`, { name: numbered[1] });
-  } catch {
-    // The numbered name stays; the key works either way.
-  }
-}
-
-/**
- * Revoke the key this machine held before, using that key: find it (`current`) and delete it. With
- * `replacement`, the key a sign-in just received in its place then takes its name back
- * ({@link keepName}).
- */
-export async function retireKey(apiUrl: string, oldKey: string, replacement?: string): Promise<PreviousKey> {
+/** End a key with that key: find it in the list and delete it by its own id. By the agent's, another machine's would end. */
+export async function retireKey(apiUrl: string, oldKey: string): Promise<PreviousKey> {
   const client = createHttpClient({ baseUrl: apiUrl, apiKey: oldKey });
-  let id: string | undefined;
+  const whose = await whoseKey(client);
+  if (whose.state === 'refused') return { status: 'already_invalid' };
+  if (whose.state === 'not_read' || !whose.keyId) return { status: 'not_revoked' };
   try {
-    const { data } = await client.get('/v0/auth/keys');
-    const old = (data.data.keys as Array<{ id: string; name?: string; current: boolean }>).find((k) => k.current);
-    id = old?.id;
-    if (!id) return { status: 'not_revoked' };
-    await client.delete(`/v0/auth/keys/${id}`);
-    if (replacement && typeof old?.name === 'string') await keepName(apiUrl, replacement, old.name);
-    return { status: 'revoked' };
-  } catch (error) {
-    if (error instanceof CliError && error.code === 'UNAUTHORIZED') return { status: 'already_invalid' };
-    return { status: 'not_revoked', id };
+    const { status, data } = await client.delete(`/v0/auth/keys/${whose.keyId}`, READS_401);
+    if (status !== 401) return { status: 'revoked' };
+    return refusesKey(data) ? { status: 'already_invalid' } : { status: 'not_revoked', id: whose.keyId };
+  } catch {
+    return { status: 'not_revoked', id: whose.keyId };
   }
 }

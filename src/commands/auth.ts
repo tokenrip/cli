@@ -10,11 +10,12 @@ import {
   signInKey,
 } from '../identities.js';
 import { loadConfig, getApiUrl } from '../config.js';
-import { retireKey, RUN_KEY_PREFIX } from './auth-login.js';
+import { RUN_KEY_PREFIX } from '../sign-in-held.js';
+import { retireKey } from './auth-login.js';
 import { requireAuthClient } from '../auth-client.js';
 import { parseJsonObjectOption } from '../json.js';
 
-/** `rip auth rotate-key` refused because another write kept the agent's workspaces: what became of its key. */
+/** `rip auth rotate-key` refused because another write kept what it needed: what became of its key. */
 export const ROTATION_BUSY_HINT = 'No key was made, and the one this agent has still works. The same command can succeed after a short wait.';
 
 /** `rip auth rotate-key` — replace this agent's key. Every other key on the account keeps working. */
@@ -108,6 +109,10 @@ export async function authWhoami(): Promise<void> {
       is_public: data.data.is_public,
       registered_at: data.data.registered_at,
       key: data.data.key,
+      // Who the agent is, what this call came in with and whose agent it is; none from an older server.
+      agent: data.data.agent,
+      call: data.data.call,
+      person: data.data.person,
     }, formatWhoami);
   } catch (error) {
     if (error instanceof CliError) throw error;

@@ -401,8 +401,19 @@ export async function skillShare(ref: string, options: { team?: string; link?: b
   outputSuccess(data.data, formatSkillShared);
 }
 
-/** `rip skill delete <name|id>` — delete the skill and every version. */
+/** Whether a URL names one file or one version of a skill. Mirrors the server's `namesPartOfSkill`, which never sees the URL: the CLI sends the id. */
+function namesPartOfSkill(ref: string): boolean {
+  const text = ref.trim();
+  if (!/^https?:\/\//i.test(text) || !URL.canParse(text)) return false;
+  const { pathname, searchParams } = new URL(text);
+  return searchParams.has('version') || /^(?:\/v0)?\/skills\/[^/]+\/+[^/]/.test(pathname);
+}
+
+/** `rip skill delete <name|id>` — delete the skill and every version. A URL of one file or version is refused: it would take the whole skill. */
 export async function skillDelete(ref: string, options: { team?: string }): Promise<void> {
+  if (namesPartOfSkill(ref)) {
+    throw new CliError('INVALID_ARGS', 'This URL names one file or one version, and a delete takes the whole skill: name it by its id or its page URL (/skills/<id>).');
+  }
   const { client, id, name } = await locate(ref, options.team, true);
   await client.delete(`/v0/skills/${id}`);
   outputSuccess({ id, ...(name ? { name } : {}), deleted: true }, formatSkillDeleted);

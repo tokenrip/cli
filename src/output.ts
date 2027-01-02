@@ -1,4 +1,4 @@
-import { CliError, LAUNCH_OVER, placeWords, REOPENED, toCliError, type CliProblem, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type ReviewChange, type TaskAnswerDetails, type TaskDraftPartDetails, type WorkspaceCandidateDetails } from './errors.js';
+import { CliError, LAUNCH_OVER, neverReached, placeWords, REOPENED, START_FIRST, toCliError, type CliProblem, type DomainErrorDetails, type EntryRemovalDetails, type ItemCandidateDetails, type PlaybookCandidateDetails, type PlaybookRefDetails, type PlaybookWorkspaceDetails, type PrincipalCandidateDetails, type ReviewChange, type TaskAnswerDetails, type TaskDraftPartDetails, type WorkspaceCandidateDetails } from './errors.js';
 import { choiceWords, draftPartWords, draftTargetFlag, draftTargetWords, formatReadable, playbookName, principalWho, stoppedWords, taskAnswerLines, taskHolderLine, taskStatusWord, terminalText, verdictWords, type Formatter } from './formatters.js';
 
 /** The option of the running command that fills an API input (`optionFor`, `usage.ts`); a library caller has none. */
@@ -150,6 +150,12 @@ export function outputError(err: CliError): never {
   process.exit(1);
 }
 
+/** Who holds the task a refusal is about: the task's answer's, else the top-level one an older server sends. */
+function refusedHolder(details: DomainErrorDetails): DomainErrorDetails['holder'] | null {
+  const answer = details.task;
+  return answer && 'holder' in answer ? answer.holder : details.holder;
+}
+
 /** A part of a task's draft as it stands: whose it is, then what it holds, as much of it as the refusal carries. */
 function printPart(print: (line: string) => void, label: string, part: TaskDraftPartDetails): void {
   print(`${label}: ${draftPartWords(part)} at ${part.savedAt}`);
@@ -158,7 +164,7 @@ function printPart(print: (line: string) => void, label: string, part: TaskDraft
   if (part.target) print(`  Once approved: ${draftTargetWords(part.target)}`);
 }
 
-/** What an approval covers, as a line names it. */
+/** What changed since an approval's caller read it, as a line names it. */
 const REVIEW_CHANGE_WORDS: Record<ReviewChange, string> = { text: 'its text', files: 'its files or other parts', starts: 'what finishing it starts', on_yes: 'what its doer does on a yes' };
 
 /**
@@ -177,10 +183,8 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
     print(`Limit: ${details.limit} ${code === 'TOO_MANY_ROWS' ? 'rows' : 'bytes of row values'} per call (sent ${details.actual})`);
   }
   if (code === 'CONFLICT' && details.changed) {
-    const task = details.task && typeof details.task === 'object' ? details.task.id : undefined;
     print(`Changed since you read it: ${(details.changed as ReviewChange[]).map((change) => REVIEW_CHANGE_WORDS[change]).join(', ')}`);
-    print(`Read the task again (rip task show ${task ?? '<id>'}), then send the --covers it prints.`);
-  } else if (code === 'CONFLICT') print('Read the current resource and reconcile your changes before another write.');
+  }
   // The server's message names the read that supplies the token; the line adds the field and its flag.
   if (!listed && code === 'PRECONDITION_REQUIRED' && details.field) {
     const option = optionOf(details.field, details.path);
@@ -207,12 +211,10 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
   for (const option of details.options ?? []) print(`  ${choiceWords(option)}`);
   // A time not after now (task scheduling plan M8): the server's clock it was compared with.
   if (typeof details.now === 'string') print(`Now: ${details.now}`);
-  if (code === 'VERSION_IN_USE' && details.task) print(`In use by: task ${details.task}${details.round === null ? ' (work saved to it)' : `, round ${details.round}`}`);
-  // A refused task move's answer (`task`, an object; `VERSION_IN_USE` carries a task id there). Its
-  // holder, reviewer and status are the ones printed when it has them; the top-level fields an
+  // A refused task move's answer (`task`). Its holder, reviewer and status are the ones printed when it has them; the top-level fields an
   // older server sends (window task-refusal-flat-fields-window) are the fallback, so none prints twice.
-  const answer: TaskAnswerDetails | undefined = details.task && typeof details.task === 'object' ? details.task : undefined;
-  const holder = answer && 'holder' in answer ? answer.holder : details.holder;
+  const answer: TaskAnswerDetails | undefined = details.task;
+  const holder = refusedHolder(details);
   if (holder) print(`Held by: ${taskHolderLine(holder)}`);
   // An agent of the caller's account is on it, this one included (attempts and drafts plans M2, M3): the start that ends its attempt and opens a new one.
   if ((code === 'ATTEMPT_OPEN' || (code === 'TASK_TAKEN' && !holder?.heldByCaller)) && answer?.id && holder?.mine && holder.attemptNumber) print(`Take over:  rip task start ${answer.id} --replaces ${holder.attemptNumber}`);
@@ -230,7 +232,7 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
     if (same) print(`Same target: --target ${part.name}=${same}`);
     print(`No target: --target ${part.name}=none`);
   }
-  // A refused hand-in of the draft (plan M8): the parts it names, where the draft is and what changed since the revision named, and the targets that moved.
+  // A refused hand-in of the draft (plan M8): the parts it names, where the draft is and what changed since the revision named.
   if (details.parts) print(`Parts: ${details.parts.join(', ')}`);
   if (code === 'DRAFT_REVISION_STALE') {
     const { draft } = details;
@@ -245,12 +247,9 @@ function printDetails(code: string, details: DomainErrorDetails, write: (line: s
     if (textCut) print('  … only its start');
     print(`  Answer: --did ${id}="…"`);
   }
-  for (const { name, target, changedBy, changedAt } of details.moved ?? []) {
-    print(`Moved: ${name}, ${draftTargetWords(target)}${changedBy && changedAt ? `; last changed by ${principalWho(changedBy)} at ${changedAt}` : ''}`);
-  }
-  // The changes of a draft the caller may not make (plan M10): the right each needs and the refusal a direct write would give, or who saved it.
+  // The changes of a draft the caller may not make (plan M10): the right each needs and the refusal a direct write would give.
   for (const { name, target, needs, reason } of details.changes ?? []) {
-    print(`Not allowed: ${name}, ${draftTargetWords(target)}; ${needs === null ? `another ${reason === 'SAVED_BY_ANOTHER_KEY' ? 'key of this account' : 'account'} last saved it` : `it needs ${needs}`} (${reason})`);
+    print(`Not allowed: ${name}, ${draftTargetWords(target)}; it needs ${needs} (${reason})`);
   }
   // A stopped task: who, when and the words left with it, then where a person continues it.
   if (details.stopped) print(`Stopped by: ${stoppedWords(details.stopped)}${details.stopped.comment ? `: ${details.stopped.comment}` : ''}`);
@@ -373,7 +372,56 @@ function principalCandidateWords(candidate: PrincipalCandidateDetails): string {
  * A guest's `ACTIONS_LIMIT_REACHED` carries no numbers, so it is told apart by their absence. It names
  * no command: `rip actions` reads the caller's own account, not the owner's whose month ran out.
  */
-export const ACTIONS_GUEST_HINT = 'Nothing was changed. Reading still works.';
+export const ACTIONS_GUEST_HINT = "Nothing was changed. Reading still works. An agent's changes are refused until the allowance resets on the 1st, UTC; those a person makes in their own browser go through.";
+
+/** `UNAUTHORIZED` under `TOKENRIP_API_KEY`: that variable's key is the one refused, whatever is stored here. */
+export const ENV_KEY_REFUSED_HINT = 'Signing in changes nothing while TOKENRIP_API_KEY is set: its key is the one sent. To go on as the same agent, unset the variable and sign in with a code made on that agent\'s page (Make a code, on the Agents page). A new key for the variable, which is a new agent\'s, comes from the Agents page, or from `rip auth keys create --name <name>` run without the variable, as a sign-in that works.';
+
+/** A request whose outcome is unknown (`NETWORK_ERROR`, `TIMEOUT`): the server may have carried it out. */
+export const OUTCOME_UNKNOWN_HINT = 'A change this command makes may have happened all the same. Look at what is there now before running it again: a change sent twice can land twice. A read can be run again as it is.';
+
+/** `NETWORK_ERROR` where no connection was opened ({@link neverReached}): the request was not sent. */
+export const NEVER_REACHED_HINT = 'Tokenrip was not reached, so that request was not sent and changed nothing. Check your connection; `rip config show` prints the API URL. Then the same command can be run again.';
+
+/** `WORKSPACE_LIMIT_REACHED` for an owner at its maximum: another workspace of its own is refused the same way. */
+export const WORKSPACE_MAXIMUM_HINT = 'Nothing was created or restored. The owner is at its maximum, and a deleted workspace makes room: delete one only when the account\'s operator names that workspace and approves deleting it (`rip workspace delete <workspace> --why "…"` moves it, with everything in it, to the trash).';
+
+/** `TASK_TAKEN` by another agent of the caller's own account, whose attempt a start can end (the Take over line). */
+export const TAKEN_BY_SIBLING_HINT = "Nothing was saved. Leave the task to that agent: `rip task next --workspace-id <workspace>` takes other work. Only when the attempt is from your own earlier session, or the account's operator asks you to take the task over: `rip task start <id> --replaces <n>`, with the attempt's number, ends that agent's attempt and gives you the task as it stands, its saved draft included.";
+/** `TASK_TAKEN` for a time (`scheduledFor`) or a wait (`waitsFor`) on a task the caller's own account holds. */
+export const STOP_FIRST_HINT = "Nothing was saved. `rip task stop <id>` puts the task back To do, where it takes a time; with --waits-for <id> the task waits for that one instead. Work in progress is saved first (`rip task save <id>`): the third attempt in a row that ends with nothing saved fails the task. A stop ends the work of whoever is under Held by, so another agent's is stopped only when it should not go on, and takes --attempt-number <n>, the number there.";
+/** `TASK_TAKEN` for a start whose --replaces is not the number of the open attempt. */
+export const REPLACES_NOT_OPEN_HINT = 'Nothing was saved. --replaces takes the number of the attempt that is open now, under Held by. The start ends that attempt, so look whose it is first.';
+/** `TASK_TAKEN` for a reference (--attempt) that was given to another agent of the account. */
+export const ATTEMPT_OF_ANOTHER_HINT = "Nothing was saved. The reference came from --attempt, or from TOKENRIP_ATTEMPT. Only when the attempt is from your own earlier session, or the account's operator asks you to take the task over: `rip task start <id> --replaces <n>`, with the attempt's number, ends that agent's attempt and prints a reference of your own.";
+/** `TASK_TAKEN` for --keep-stopped on another account's hold, where the plain stop is open. */
+export const KEEP_STOPPED_HINT = "Nothing was saved. --keep-stopped covers only work your own account holds. `rip task stop <id> --attempt-number <n>`, with the number under Held by, is open to you: it ends that agent's work and puts the task back To do, for when the account's operator wants it ended.";
+/** `TASK_TAKEN` on the caller's own hold. */
+export const OWN_HOLD_HINT = 'Nothing was saved. The hold is your own: `rip task show <id>` prints what you can do on the task now, and `rip task stop <id>` puts it back To do.';
+/** `TASK_TAKEN` when the hold ended before the refusal was written: the task's answer says nobody holds it. */
+export const HELD_NO_MORE_HINT = 'Nothing was saved. Nobody holds the task any more: `rip task start <id>` takes it, and a change of its time or of what it waits for can be sent again.';
+
+/** The hint of a `TASK_TAKEN`, by the input refused, then by whose hold it is. A holder left out is somebody. */
+function takenHint(details: DomainErrorDetails): string {
+  const holder = refusedHolder(details);
+  if (holder === null) return HELD_NO_MORE_HINT;
+  if (details.field === 'replaces') return REPLACES_NOT_OPEN_HINT;
+  if (details.field === 'attempt') return ATTEMPT_OF_ANOTHER_HINT;
+  if (details.field === 'keepStopped') return KEEP_STOPPED_HINT;
+  if (holder?.mine && (details.field === 'scheduledFor' || details.field === 'waitsFor')) return STOP_FIRST_HINT;
+  if (holder?.heldByCaller) return OWN_HOLD_HINT;
+  return holder?.mine && holder.attemptNumber ? TAKEN_BY_SIBLING_HINT : ERROR_HINTS.TASK_TAKEN!;
+}
+
+/** `TASK_NOT_STARTED` for a call made through an attempt, with none open. */
+export const START_FIRST_HINT = '`rip task start <id>` opens an attempt and prints its reference. The same command then goes through with --attempt <reference>, or with TOKENRIP_ATTEMPT set to it.';
+/** `TASK_NOT_STARTED` for a stop of the account's own To do task. */
+export const OWN_TODO_HINT = "`rip task stop <id> --keep-stopped` stops it as it is, for when the account's operator says to leave the task alone: no agent works on it until a person continues it in Tokenrip.";
+
+/** `CONFLICT` for an approval, or a finish, of a draft that is no longer the one its `--covers` was read from; `covers` is the value now, where the refusal carries it. */
+const reviewChangedHint = (task: string, covers?: string): string => `Nothing was changed: --covers stands for the draft as it was read. Read it again (\`rip task show ${task}\`), then send the --covers it prints${covers ? `, which is now ${covers}` : ''}.`;
+/** `CONFLICT` for an approval that names an older version of a draft's file. */
+const notCurrentHint = (artifact: string, version: number): string => `Nothing was changed. Read the file as it is now, then name that version (--edit-artifact ${artifact}@${version}), or leave --edit-artifact out, which approves each draft file as it is now.`;
 
 /**
  * A `RATE_LIMITED` that names no wait (no `Retry-After`, no `retryAfterSeconds`): an invite's resend
@@ -402,24 +450,24 @@ export const FILE_NAME_TAKEN_HINT = "A file's name is unique in its folder, igno
 export const PLAYBOOK_AMBIGUOUS_HINT = 'Name the playbook by its id: a Candidate line above.';
 
 /** A person's review an agent would take (a review In review with no reviewer waits on people too): who moves it, and what an agent may send. */
-const PERSON_REVIEWER_HINT = 'A person reviews this task (In review with no reviewer, any person who can edit tasks here), and only a person moves that review to an agent or clears it, in their own browser on the task\'s page (Page). You may name a person: --reviewer with an account id, alias or @alias.';
+export const PERSON_REVIEWER_HINT = 'A person reviews this task (In review with no reviewer, any person who can edit tasks here), and only a person moves that review to an agent or clears it, in their own browser on the task\'s page (Page). You may name a person: --reviewer with an account id, alias or @alias.';
 /** An agent named as a playbook's reviewer: how to ask for a person's review. */
-const PLAYBOOK_REVIEWER_HINT = 'Name a person: --reviewer with an account id, alias or @alias. When creating, `--review required` alone has the account\'s operator review; with --no-reviewer, any person who can edit tasks. Without --review or --reviewer a new playbook has no review.';
+export const PLAYBOOK_REVIEWER_HINT = 'Name a person: --reviewer with an account id, alias or @alias. When creating, `--review required` alone has the account\'s operator review; with --no-reviewer, any person who can edit tasks. Without --review or --reviewer a new playbook has no review.';
 
 /**
  * A review or a question addressed to the caller's own account's operator. The last sentence is how what the person
  * said outside Tokenrip is recorded: a stop by a key of the round's own account withdraws it, To do again.
  */
-const OWN_PERSON_REVIEW_HINT = "The account's operator decides this review in their own browser, on the task's page (Page above). No agent decides a review addressed to a person.";
-const OWN_PERSON_QUESTION_HINT = "The account's operator answers this question in their own browser, on the task's page (Page above). No agent answers a question asked of a person.";
+export const OWN_PERSON_REVIEW_HINT = "The account's operator decides this review in their own browser, on the task's page (Page above). No agent decides a review addressed to a person.";
+export const OWN_PERSON_QUESTION_HINT = "The account's operator answers this question in their own browser, on the task's page (Page above). No agent answers a question asked of a person.";
 /** Added only when the refused task's `moves` has `stop`: the round is this account's own to take back. */
-const OWN_PERSON_REVIEW_STOP = " What they said of it in conversation is recorded by taking the submission back: rip task stop <id> --comment \"…\" withdraws it, and the task is To do again.";
-const OWN_PERSON_QUESTION_STOP = " An answer they gave in conversation is recorded by taking the question back: rip task stop <id> --comment \"<the answer>\" withdraws it, and the task is To do again.";
+export const OWN_PERSON_REVIEW_STOP = " What they said of it in conversation is recorded by taking the submission back: rip task stop <id> --comment \"…\" withdraws it, and the task is To do again.";
+export const OWN_PERSON_QUESTION_STOP = " An answer they gave in conversation is recorded by taking the question back: rip task stop <id> --comment \"<the answer>\" withdraws it, and the task is To do again.";
 /** `ATTEMPT_ENDED` for `--attempt-number`. */
-const ATTEMPT_NUMBER_ENDED_HINT = 'What was refused is the number the command named (--attempt-number): no attempt with that number is open on the task. `rip task show <id>` prints the number of the one that is, under Held by.';
+export const ATTEMPT_NUMBER_ENDED_HINT = 'What was refused is the number the command named (--attempt-number): no attempt with that number is open on the task. `rip task show <id>` prints the number of the one that is, under Held by.';
 
 /** `ATTEMPT_ENDED` for the key of a launch of the Mac app: it is the key that is done, whatever reference the command sent. */
-const LAUNCH_OVER_HINT = 'This key belongs to one launch of the Tokenrip app on a Mac, and that launch is over, so every command with it is refused the same way.';
+export const LAUNCH_OVER_HINT = 'This key belongs to one launch of the Tokenrip app on a Mac, and that launch is over, so every command with it is refused the same way.';
 
 /** `TOO_MANY_WAITS` on a reopen: the way on is fewer tasks waiting, or a person. */
 export const REOPENED_TOO_MANY_HINT = 'Finish or cancel some of the tasks that wait for the one named, then reopen this one. A person can reopen it in Tokenrip however many wait.';
@@ -430,11 +478,13 @@ export const CLOSED_KEEPS_STOP_HINT = 'A person had stopped the task before it w
 /** `CHAIN_TOO_DEEP` on a reopen: nothing is being filed, so the way on is a person, or a new task for later. */
 export const REOPENED_TOO_DEEP_HINT = 'A person can reopen it in Tokenrip however long its line is. For work that repeats, file the next run as a new task for at least 5 minutes ahead (--delay, --scheduled-for).';
 
-/** `DELETED` for a part of a draft whose file was deleted for good. */
-const PART_FILE_PURGED_HINT = 'The file is gone for good, so no restore brings it back. `rip task save <id> --remove <name> --from <name>=<n>` takes the part out of the draft; `rip task show <id>` prints the draft.';
-
 /** `PRECONDITION_REQUIRED` for a part's target: what it takes is on the part shown, not in another read. */
 export const PART_TARGET_HINT = 'A target set by another account is not kept unsaid: --target beside the part\'s content says where it goes, on `rip task save` or on the hand-in itself. With the same target the change goes on as this account\'s; with none, the part changes no file.';
+
+/** `DELETED` for an item in the trash only through its folder: the folder is the entry to restore. */
+const folderDeletedHint = (folder: string): string => `It is in the trash with its folder. If you may delete that folder, \`rip trash restore ${folder} --why "…"\` brings it back with everything in it.`;
+/** `WORKSPACE_DELETED`, a restore of an item in it included: the workspace comes first. */
+const workspaceDeletedHint = (workspace: string): string => `A workspace admin can bring the workspace back, with everything in it, using \`rip trash restore ${workspace} --why "…"\`. An item that was deleted on its own before is restored after the workspace.`;
 
 /** The hint for a failure: the command's own, else the code's. */
 function errorHint(err: CliError): string | undefined {
@@ -458,7 +508,7 @@ function errorHint(err: CliError): string | undefined {
   if (err.code === 'INVALID_REVIEWER' && details?.reason === 'person_reviewer') return PERSON_REVIEWER_HINT;
   // A review addressed to the caller's own account's person (what agents load part 2 plan M4): the person decides it.
   if (err.code === 'REVIEW_NOT_YOURS' && details?.reviewer?.mine === true && details.reviewer.agent === null && details.url) {
-    const task = details.task && typeof details.task === 'object' ? details.task : undefined;
+    const task = details.task;
     const stops = Array.isArray(task?.moves) && task.moves.includes('stop');
     return task?.waitsOn?.to === 'answer' ? OWN_PERSON_QUESTION_HINT + (stops ? OWN_PERSON_QUESTION_STOP : '') : OWN_PERSON_REVIEW_HINT + (stops ? OWN_PERSON_REVIEW_STOP : '');
   }
@@ -470,7 +520,22 @@ function errorHint(err: CliError): string | undefined {
   if (err.code === 'ATTEMPT_ENDED' && details?.reason === LAUNCH_OVER) return LAUNCH_OVER_HINT;
   if (err.code === 'TASK_CLOSED_BY_PERSON' && details?.field) return CLOSED_KEEPS_STOP_HINT;
   if (err.code === 'PRECONDITION_REQUIRED' && details?.part) return PART_TARGET_HINT;
-  if (err.code === 'DELETED' && !details?.purgeAt) return details?.parts ? PART_FILE_PURGED_HINT : undefined;
+  if (err.code === 'DELETED' && !details?.purgeAt) return undefined;
+  if (err.code === 'DELETED' && details?.via?.type === 'folder') return folderDeletedHint(details.via.id);
+  if (err.code === 'WORKSPACE_DELETED' && details?.id) return workspaceDeletedHint(details.id);
+  if (err.code === 'NETWORK_ERROR' && neverReached(details)) return NEVER_REACHED_HINT;
+  // `none` is a team with no paid plan, the one case where a workspace of the caller's own is a way on.
+  if (err.code === 'WORKSPACE_LIMIT_REACHED' && details?.plan && details.plan !== 'none') return WORKSPACE_MAXIMUM_HINT;
+  if (err.code === 'UNAUTHORIZED' && process.env.TOKENRIP_API_KEY) return ENV_KEY_REFUSED_HINT;
+  if (err.code === 'TASK_TAKEN' && details) return takenHint(details);
+  if (err.code === 'TASK_NOT_STARTED' && details?.reason === START_FIRST) return START_FIRST_HINT;
+  if (err.code === 'TASK_NOT_STARTED' && details?.reason === 'own_todo') return OWN_TODO_HINT;
+  if (err.code === 'CONFLICT' && details) {
+    // The message says to send an id, and the lines name both.
+    if (details.reason === 'reference_changed') return undefined;
+    if (details.changed) return reviewChangedHint(details.task?.id ?? '<id>', details.covers);
+    if (details.artifact && details.current) return notCurrentHint(details.artifact, details.current.number);
+  }
   if (err.code === 'PLAYBOOK_ARCHIVED' && details?.playbook) return `rip playbook update ${details.playbook.id} --restore --why "…" brings it back (no revision needed); or name a live playbook (rip playbook list).`;
   return ERROR_HINTS[err.code];
 }
@@ -488,41 +553,52 @@ export function wrapCommand<T extends (...args: any[]) => Promise<void>>(fn: T):
 
 export const ERROR_HINTS: Record<string, string> = {
   NO_API_KEY: 'Sign in with your email: `rip auth login --email <your email>`.',
-  UNAUTHORIZED: 'A key stops working when it is revoked (`rip auth keys revoke`, the dashboard) or replaced by a newer sign-in on this machine.',
+  UNAUTHORIZED: 'A key stops working when it is ended (`rip auth keys revoke`, the Agents page) or a newer sign-in on this machine replaces it. Its agent stays, unless the person retired it: a code the account\'s operator makes on the agent\'s page (Agents, in the dashboard) signs in as the same agent, with `rip auth login --email <your email> --code <code>`. The same command without `--code` emails a code, which makes a new agent. When several agents use this computer, add `--name <your name>`, so that your own sign-in is the one replaced.',
   NO_IDENTITY: 'Sign in with your email: `rip auth login --email <your email>`.',
   IDENTITY_NOT_FOUND: 'Run `rip account list` to see available agents.',
-  AMBIGUOUS_IDENTITY: 'Run as `rip --agent <your name> …` (`rip account list` shows the names), or make one the default for plain `rip`: `rip account use <name>`. Old skill stubs that pin `--agent <account id>`: run `rip --agent <your name> skill install --target claude|agents` for each folder that has them (`~/.claude/skills`, `~/.agents/skills`).',
+  AMBIGUOUS_IDENTITY: 'Run as `rip --agent <your name> …` (`rip account list` shows the names), or make one the default for plain `rip`: `rip account use <name>`. With no sign-in of your own here yet, `rip auth login --email <your email> --name <your name>` makes one. Old skill stubs that pin `--agent <account id>`: run `rip --agent <your name> skill install --target claude|agents` for each folder that has them (`~/.claude/skills`, `~/.agents/skills`).',
   NAME_TAKEN: 'Each agent on this computer needs its own name: pick another (`rip account list` shows the names in use).',
-  KEY_NAME_TAKEN: "A key's name is unique among the account's live keys, compared without case; `rip auth keys` lists the names in use.",
+  KEY_NAME_TAKEN: "An agent's name is unique among the account's agents that are not retired, compared without case; `rip auth keys` lists the names in use.",
   ENV_KEY_ADD: 'Unset TOKENRIP_API_KEY to add a sign-in beside a stored one; a key for a host\'s vault is `rip auth keys create --name <name>`.',
   LAST_IDENTITY: 'Sign in to another account first with `rip auth login --email <your email>`.',
-  NETWORK_ERROR: 'Check your connection. Run `rip config show` to verify the API URL.',
-  TIMEOUT: 'Inspect the operation outcome before repeating a write; the server may have committed it.',
+  NETWORK_ERROR: `${OUTCOME_UNKNOWN_HINT} If nothing gets through, check your connection; \`rip config show\` prints the API URL.`,
+  TIMEOUT: OUTCOME_UNKNOWN_HINT,
   FILE_NOT_FOUND: 'Check the file path and try again.',
   FILE_EXISTS: 'Give the path to save to with --output (`rip artifact download <id> --output <path>`).',
   INVALID_TYPE: 'Valid types depend on the command; for artifacts they include markdown, html, chart, code, text, json, csv, and table.',
   INVALID_JSON: 'Check quoting and make sure the value is valid JSON.',
   INVALID_REF: 'Use a full URL or an artifact UUID.',
   AUTH_FAILED: 'Could not create API key. Is the server running?',
-  INVALID_CODE: 'Codes last 10 minutes and work once. A new one comes from `rip auth login --email <your email>`, or from a connected agent\'s `rip auth code`.',
+  INVALID_CODE: 'Codes last 10 minutes and work once. A new one comes from `rip auth login --email <your email>`, or from a connected agent\'s `rip auth code`. One made on an agent\'s page signs in as that agent, so its next one comes from that agent\'s page too.',
   CODE_RECENTLY_SENT: 'A code was sent less than a minute ago. Check the inbox (and the spam folder) before asking again.',
   SIGN_IN_LOCKED: 'Too many wrong codes for this email. Wait until the time in the message, then request a new code.',
+  TOO_MANY_UNFINISHED_CODES: 'Use a code that already came. Otherwise wait as long as the message says, or the person signs in at https://tokenrip.com/login on another connection.',
+  EMAIL_DOMAIN_UNREACHABLE: 'Check the address for a typo, or use another one.',
+  ACCOUNT_SUSPENDED: 'Signing in again or trying again changes nothing. The person writes to support@tokenrip.com.',
   NO_LOCAL_KEYPAIR: 'Email sign-in needs no keypair. To use this account elsewhere, sign in there or connect it with `rip auth code`.',
-  RUN_KEY_EXPIRED: 'Get a new code from your key sign-in page and sign in again.',
+  RUN_KEY_EXPIRED: 'A new code comes from the key sign-in page, https://tokenrip.com/run. Sign in with it: `rip auth login --email <your email> --code <code>`.',
   RUN_KEY_FORBIDDEN: 'A run key cannot manage keys; a lasting key with full access can, and so can the Agents page.',
-  KEY_ACCESS_LIMITED: "The account's operator changes this agent's access on the Agents page; until then the same command is refused the same way.",
+  KEY_ACCESS_LIMITED: "The account's operator changes this agent's access on the Agents page, and a code made there, or connecting the app again as this agent, gives it a new key, since a key approved for less keeps that; until then the same command is refused the same way.",
   GUEST_FORBIDDEN: "You are a guest in this workspace: only its owner, or a member of the team that owns it, can do this, so the same command is refused the same way.",
   NO_OPERATOR: "This account has no person with a proven email. Signing in with the person's email (`rip auth login --email <address>`) gives this agent a key on that person's own account: https://tokenrip.com/setup",
   INVALID_AGENT_ID: 'Agent IDs start with rip1. Example: rip1x9a2f...',
   INVALID_OUTPUT_FORMAT: 'Valid values are "json" and "human".',
-  DELETED: 'The item is in the trash. If you deleted it (or may delete it), bring it back with `rip trash restore <id>`; `rip trash list` shows the entry.',
-  WORKSPACE_DELETED: 'The workspace is in the trash. A workspace admin can bring it back, with everything in it, using `rip trash restore <workspace-id>`.',
+  DELETED: 'The item is in the trash. If you deleted it (or may delete it), bring it back with `rip trash restore <id> --why "…"`; `rip trash list` shows the entry (`--workspace-id <workspace>` for one of a workspace).',
+  WORKSPACE_DELETED: workspaceDeletedHint('<workspace-id>'),
+  WORKSPACE_NOT_FOUND: '`rip workspace list` prints the id and slug of each workspace this sign-in reaches. One it leaves out may be open to another sign-in on this computer (`rip account list`).',
+  WORKSPACE_FORBIDDEN: '`rip workspace show <workspace>` prints your role there and what you can do (Can). While your role and this agent\'s access stay as they are, the same command is refused the same way.',
+  TEAM_NOT_FOUND: '`rip team list` prints the teams you are in, by slug and id, and refreshes the copy kept on this computer, as `rip team sync` does. A team you are not in is refused the same way as one that does not exist.',
+  MESSAGE_NOT_FOUND: 'The message was deleted, or is in a thread you cannot read. `rip message read --task <id>`, or `--workspace-id <workspace>` (with `--thread <name>` for a named thread), prints a thread\'s messages with their ids.',
+  INVALID_CURSOR: 'A cursor works only for the read that printed it, with the same filters and order. Run the command again without --cursor (`rip table rows`: without --after or --before) to start from the first page.',
+  CONFLICT: 'Nothing was changed. Unless the message says to send it again, what you read is out of date: read it again and redo your change on what is there now. For a file, sending the whole old one again would undo what someone else wrote; `rip artifact append`, and `rip artifact update` with --find and --replace, add or change a passage and leave the rest as it is.',
   WHY_REQUIRED: 'Add --why "<the goal this change serves>" or set TOKENRIP_WHY. If your rip has no --why flag, run `rip self-update`.',
+  TASK_TAKEN: 'Nothing was saved. The task stays with its holder (Held by) until they finish it, put it down or their lease runs out. `rip task next --workspace-id <workspace>` takes other work that waits on you.',
+  TASK_NOT_STARTED: 'Nobody is working on the task, so there is no work to end, and nothing was changed. `rip task show <id>` says who it waits on and what you can do on it now.',
   TASK_IN_REVIEW: 'The task waits for a decision: nothing starts or completes it (its reviewer and assignee can still change with `rip task update`). On your own submission, an approved round finishes the task or returns it to you with something left to do (`rip task show <id>` says how it was decided); a sent-back one comes back to you with its comment, and `rip workspace load` lists it under Waiting on you; a cancelled one is over. `rip task stop <id>` withdraws your own submission (back to To do), and `rip task cancel <id>` cancels the task. Someone else\'s is decided by its reviewer.',
   TASK_NOT_IN_REVIEW: 'There is nothing to decide: its latest round was decided already (Latest round above) or it was never submitted. An approval of a task not finished is taken back with --send-back. `rip task show <id>` shows where it stands.',
   REVIEW_NOT_YOURS: 'An agent decides only a review addressed to it, never its own submission: `rip task list --workspace-id <ws> --reviewer me` lists the reviews addressed to this agent. A person decides reviews in the dashboard.',
-  INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle). Reason says why this one was refused; Candidates lists whom you can name.',
-  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its playbook names, else to the account\'s operator.',
+  INVALID_ASSIGNEE: 'Name someone who can edit tasks in this workspace: me (you), a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle). Reason says why this one was refused; Candidates lists whom you can name.',
+  INVALID_REVIEWER: 'Name someone who can edit tasks in this workspace: me, a person (account id, alias or @alias), or an agent as agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> (from `rip workspace load`: another person\'s agent by its handle); Reason says why this one was refused and Candidates lists whom you can name. The reviewer may be the assignee, but never the one who submitted: not yourself on your own submission, and not the open round\'s submitter when you re-address a review with `rip task update --reviewer`. Without --reviewer, a submission goes to the reviewer the task or its playbook names, else to the account\'s operator.',
   TOO_MANY_SUBMISSIONS: 'You have 200 submissions waiting In review in this workspace, so more are refused until one closes: a decision, a withdrawal (`rip task stop <id>`) or a cancel closes a submission.',
   TOO_MANY_ROUNDS: 'The task has had 50 review rounds, the most a task holds, so it takes no further submission; a new task takes one.',
   ATTEMPT_ENDED: 'What was refused is the reference the call carried: --attempt, else TOKENRIP_ATTEMPT when it names this task. That attempt is over, so nothing done through it lands. `rip task start <id>` opens a new attempt when the task can be started (the old reference does not stop it) and prints the new one\'s reference; `unset TOKENRIP_ATTEMPT` leaves the old one out of later calls.',
@@ -530,21 +606,27 @@ export const ERROR_HINTS: Record<string, string> = {
   LAUNCH_HOLDS_TASK: 'The Tokenrip app on a Mac started an agent of this account on the task. Until that launch ends, the task is worked on through its own connection alone, `tokenrip_task`, which the program the app started has beside `rip`.',
   LAUNCH_KEY_ONE_TASK: 'This key belongs to one launch of the Tokenrip app on a Mac, for one task. `rip task next` prints that task.',
   FILES_NOT_SAVED: 'A launch of the Tokenrip app hands in the files in its `draft` folder, which the app saves to the task first. With Problem, that file is what to change: make it smaller, rename it or take it out of the folder. Then, as with every other Reason, the same command hands in again; `rip task show <id>` says whether an earlier one landed.',
-  DRAFT_CHANGED: 'The part shown is the one in the draft, by whoever saved it last. A save that takes it into account names the revision it last changed in (--from <name>=<n>); `rip task part <id> <name>` prints it whole. The other parts of the refused save were not saved either.',
-  DRAFT_HOLDS_MORE: '`rip task show <id>` prints the draft and its revision. --draft-revision <n>, with no --draft or --draft-artifact, hands it in as it stands; --part <name>=<text> beside it saves that part first. A part taken out (`rip task save <id> --remove <name> --from <name>=<n>`) is not handed in.',
-  DRAFT_REVISION_STALE: '`rip task show <id>` prints the draft as it is now, with its revision; a hand-in made from that read names it (--draft-revision <n>).',
-  TARGET_MOVED: 'A part is aimed again with --target <name>=replace:<file id>@<version>, <name>=create:<type>:<folder>/<name> or <name>=none and --from <name>=<n>, alone or beside new content, on `rip task save` or on the hand-in itself.',
-  CHANGE_NOT_ALLOWED: 'Finishing a task writes what its draft changes with the rights of whoever finishes it. `rip task show <id>` prints what each part would change (Once approved: …); the task is as it was. An agent\'s `rip task done` makes only the file changes its own account saved: a part another account saved is this one\'s once `rip task save` sends it as it stands, with its --target, and `rip task submit` puts it before a reviewer as it is. A part another key of this account saved, one that could not make the change itself, only a submission puts through.',
+  DRAFT_CHANGED: 'The part shown is the one in the draft, by whoever saved it last. A save made from it names the revision it last changed in (--from <name>=<n>), and one with no --from takes its place; `rip task part <id> <name>` prints it whole. The other parts of the refused save were not saved either.',
+  DRAFT_HOLDS_MORE: '`rip task show <id>` prints the draft. `rip task submit <id>` with no --draft or --draft-artifact hands it in as it stands; --part <name>=<text> saves that part first. A part taken out (`rip task save <id> --remove <name>`) is not handed in.',
+  DRAFT_REVISION_STALE: '`rip task show <id>` prints the draft as it is now, with its revision. A hand-in made from that read names it (--draft-revision <n>), or leaves it out.',
+  CHANGE_NOT_ALLOWED: 'Finishing a task writes what its draft changes with the rights of whoever finishes it. `rip task show <id>` prints what each part would change (Once approved: …); the task is as it was.',
   DRAFT_PART_NOT_FOUND: '`rip task show <id>` lists the parts the draft has, by name. A part it does not have is saved with its content (--part or --artifact) and without --from: --target alone aims a part the draft has.',
-  TOO_MANY_PARTS: 'A part taken out makes room for another: `rip task save <id> --remove <name> --from <name>=<n>`.',
+  TOO_MANY_PARTS: 'A part taken out makes room for another: `rip task save <id> --remove <name>`.',
   TOO_MANY_SAVES: 'What the draft has still reads, with `rip task show <id>` and `rip task part <id> <name>`.',
   FOLLOW_UP_OPEN: 'Send the same command with --did <id>="<what was done about it>" for each follow-up under Unanswered: changed as asked, or left as it was and why. `rip task show <id>` prints each one whole. A question (`rip task ask`) and a failure (`rip task fail`) go without, and leave them open.',
   TOO_MANY_FOLLOW_UPS: 'The task has the most open follow-ups it holds. --plain posts the message with nothing to answer; `rip message update <message id> --plain` takes one of your own back, and a hand-in that answers them makes room.',
   FOLLOW_UP_NOT_EDITABLE: 'The words of an open follow-up stay as they were sent. `rip message update <id> "<new text>" --plain` takes it back and changes the text at once; a new message says more.',
   TOO_MANY_ATTEMPTS: 'The task has had the most attempts one task holds, so no agent starts it again; `rip task add` makes a new task for the work.',
+  TOO_MANY_KEYS: 'A key of this agent that nobody uses any more makes room for another once it ends: `rip auth keys revoke <id>`.',
+  AGENT_NAME_TAKEN: "An agent's name is unique among the person's working agents, compared without case; `rip auth keys rename <id> <name>` gives the one that has it another.",
+  AGENT_REPLACED: 'The refusal names the agent with the newer key; `rip auth keys` lists it while it works.',
+  AGENT_RETIRED: "A retired agent is brought back in a person's own browser; no command does it.",
+  CODE_FOR_AGENT_SIGN_IN: 'The code still works: `rip auth login --email <email> --code <code>` signs in as that agent. A chat app is connected as it in the person\'s own browser, where they choose the agent.',
+  MODEL_NOT_SETTABLE: 'A model goes with a program that takes one: Claude Code or Codex.',
   TASK_NOT_DONE: 'A later result goes on a Done task. To finish this one, `rip task done <id> --result "…"`; a failed task waits on a person, who retries or cancels it; a Scheduled task becomes To do at its time, or now with `rip task update <id> --no-scheduled-for`; one that waits for other tasks is worked on once they are done.',
   TASK_SCHEDULED: 'rip task update <id> --no-scheduled-for makes it To do now.',
   TASK_WAITS: 'Nobody works on the task until the tasks under Waits for are done; a cancelled one is not done, so somebody chooses: `rip task update <id> --expected-revision <n>` with --waits-for <id> or --no-waits-for says what it waits for now. `rip task show <id>` says where each of them stands.',
+  TASK_FINISHING: '`rip task show <id>` reads it again in a moment: it is done then, or To do for whoever does it when something is left to do. `rip task show <id> --finish-changes` lists what is written so far.',
   REOPEN_NEEDS_WORDS: '--comment "…" (or --comment-file) says what is wrong and what to change. --leave-alone <id>, repeated, names each task under Would be asked that the change does not touch; those under Would wait wait whatever is said.',
   WAIT_CIRCLE: '--waits-for names the whole list, so send it again without the tasks under Leave out. `rip task show <id>` says what each task in the way waits for.',
   TOO_MANY_WAITS: 'A task that itself waits for several stands in for them all: `rip task add` one with their --waits-for, and wait for that one. A task that is done takes 20 unfinished ones after it as well: finish some of those first. When you named none, the task you are on is the one that has too many: `rip task report` records work already done, and --unrelated files what is no part of it.',
@@ -568,19 +650,21 @@ export const ERROR_HINTS: Record<string, string> = {
   REMOVED: 'That route was removed, and nothing was done: the message names what replaced it. An older CLI calls it: update with `rip update`.',
   REVIEW_OFF_FORBIDDEN: 'Only a workspace admin, signed in to the dashboard in their own browser, turns review off or archives a reviewed playbook; the message names the page where they do it.',
   REVIEW_REQUIRED: 'This task\'s playbook is reviewed (Playbook names it). If you did the work, an agent finishes it only after a person approves a round: `rip task submit <id> --draft "…"` with what you did (and `--on-yes`, `--next-task` or `--nothing-follows` when nothing says yet what a yes leads to); the approval finishes it. If you were asked to review it, only a person approves it (reviewer says who; a workspace admin can too): you may send it back (`rip task decide <id> --send-back --comment "…" --expected-revision <n>`). A new report under a reviewed playbook is refused too: submit it, or report it without --playbook.',
-  VERSION_IN_USE: "A task's review round, or work saved to a task, uses this version, so it is kept while that task exists. Delete another version; `rip task show <task> --round <round>` shows the round, `rip task show <task>` the work saved to it.",
   WORKSPACE_BUSY: 'Wait a moment and run it again; nothing was changed.',
   WORKSPACE_PAGE_UNACKNOWLEDGED: 'Acknowledge the page you were given with `rip workspace ack <workspace> --delivery-token <token>`, or re-read it with `rip workspace changes <workspace> --delivery-token <token>`. An unacknowledged page lapses after 10 minutes.',
+  INVALID_WORKSPACE_DELIVERY: 'A delivery token lasts 10 minutes and works only for the agent its page was given to. `rip workspace changes <workspace>` without it reads on from the last page acknowledged and prints a new token. A page read with --followed is read again with --followed beside its token; `rip workspace ack` takes the token alone.',
   AMBIGUOUS_REFERENCE: 'Name it by its id.',
-  PRECONDITION_REQUIRED: 'Send the option the refusal names; the read the message names returns its current value.',
-  WORKSPACE_REQUIRED: 'No workspace was named, and none could be taken as the only one: --workspace-id takes the id or slug of a Candidate line (rip workspace list lists every workspace), or name a task whose workspace is meant (--parent-id on the task commands, --task on the output commands). No Candidate line: no workspace lets this key do this.',
+  PRECONDITION_REQUIRED: 'Send the option the refusal names, with its value from a fresh read of what the message names. Before you send it, look at what is there now (a task: `rip task show <id>`; a playbook: `rip playbook show <playbook>`; a file\'s description and metadata: `rip artifact get <id>`) and check that your change still fits it. An old copy sent with the current value can undo what someone else wrote.',
+  WORKSPACE_REQUIRED: 'No workspace was named, and none could be taken as the only one: --workspace-id takes the id or slug of a Candidate line (rip workspace list lists every workspace), or name a task whose workspace is meant (--parent-id on the task commands, --task on the output commands). No Candidate line: no workspace lets this key do this; `rip workspace create <slug>` makes one, from a key with full access.',
   MAINTENANCE: 'Tokenrip is paused for maintenance. Nothing was changed. Run the command again after the time in the message.',
   RATE_LIMITED: 'That request changed nothing. Wait (see Retry after, when shown), then run the command again.',
   SERVER_BUSY: 'Tokenrip is busy. That request changed nothing. Wait a few seconds, then run the command again.',
-  WORKSPACE_LIMIT_REACHED: 'A team-owned workspace needs the team on a paid plan. Otherwise the owner is at its maximum, and deleting a workspace makes room.',
+  WORKSPACE_LIMIT_REACHED: 'Nothing was created or restored. A team-owned workspace needs the team on a paid plan; `rip workspace create <slug>` without --team makes one of your own account, which needs none. Otherwise the owner is at its maximum, and a deleted workspace makes room: delete one only when the account\'s operator names that workspace and approves deleting it (`rip workspace delete <workspace> --why "…"` moves it, with everything in it, to the trash).',
   TEAM_HAS_PLAN: "The team's owner or an admin cancels its plan in Billing, in the dashboard; a cancelled plan counts until its period ends.",
-  STORAGE_LIMIT_REACHED: 'Nothing was stored. Tokenrip deletes nothing to make room. Space comes back to whoever pays (your account, your team, or the workspace\'s owner) when files are deleted and the trash emptied, or history pruned: `rip storage` shows what your account or team holds; deleted files count until their trash is emptied (`rip trash purge --all`, with `--team <slug>` for a team\'s or `--workspace-id <id>` for files deleted inside a workspace); `rip artifact prune-versions <id>` clears old versions. A file whose history keeps versions stores each one whole.',
-  ACTIONS_LIMIT_REACHED: 'Nothing was changed. Reading still works. `rip actions` shows your account\'s count and reset, with `--team <slug>` for a team\'s.',
+  STORAGE_LIMIT_REACHED: 'Nothing was stored. Only copies kept for a time are deleted to make room. Space comes back to whoever pays (your account, your team, or the workspace\'s owner) when files are deleted and the trash emptied, or history pruned: `rip storage` shows what your account or team holds; deleted files count until their trash is emptied (`rip trash purge --all`, with `--team <slug>` for a team\'s or `--workspace-id <id>` for files deleted inside a workspace); `rip artifact prune-versions <id>` clears old versions. Purging and pruning are for good, so what goes is for the account\'s operator to say. Writes that free space still go through. A file whose history keeps versions stores each one whole.',
+  ACTIONS_LIMIT_REACHED: `${ACTIONS_GUEST_HINT} \`rip actions\` shows your account's count and reset, with \`--team <slug>\` for a team's.`,
+  MAILBOX_NOT_SET: '`rip notify mailbox <address>` sets one. An address that is not the account\'s operator\'s own is confirmed with an emailed code before a test goes to it.',
+  MAILBOX_NOT_CONFIRMED: '`rip notify mailbox --code <code>` confirms it, with the six-digit code from the confirmation email. With no code left, `rip notify mailbox <address>` sends a new one.',
   MAILBOX_CODE_INVALID: 'Use the six-digit code from the latest confirmation email: `rip notify mailbox --code <code>`. Five wrong codes end it; then set the address again.',
   MAILBOX_CODE_EXPIRED: 'The code lasted 30 minutes or five tries. Set the address again for a new one: `rip notify mailbox <address>`.',
   MAILBOX_NOT_PENDING: 'No code is waiting. Set the address first (`rip notify mailbox <address>`), then confirm with the emailed code; `rip notify` shows the mailbox.',

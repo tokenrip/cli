@@ -20,14 +20,14 @@ The CLI also calls external APIs through stored connections and shares work with
 # Claude Code / Codex / Cursor / generic — full skill installation (recommended)
 npx skills add tokenrip/cli
 
-# OpenClaw skill
-clawhub install tokenrip-cli
+# OpenClaw
+npx skills add tokenrip/cli -a openclaw
 
 # CLI only — no skill
 npm install -g @tokenrip/cli
 ```
 
-See [`SKILL.md`](./SKILL.md) for the agent skill manifest and [`AGENTS.md`](./AGENTS.md) for agent-specific usage.
+[`SKILL.md`](./SKILL.md) is the skill: the rules for an agent that works with `rip`, and links to a file for each job.
 
 ## Install
 
@@ -71,24 +71,20 @@ Pass `--json` or set `TOKENRIP_OUTPUT=json` for machine-readable JSON output.
 
 ## Several agents, one account
 
-Every agent you connect (this CLI, a chat app through a connector, a hosted agent) joins your one Tokenrip account with its own key. A new key can use every workspace you can, unless it is created limited, and you can limit an existing key on the Agents page. Connecting one never disconnects another.
+Every agent you connect (this CLI, a chat app through a connector, a hosted agent) joins your one Tokenrip account with its own key. A new key can use every workspace you can, unless it is created limited, and you can limit an agent on the Agents page. Connecting one never disconnects another.
 
 - **Next agent, no email:** run `rip auth code` and paste the line it prints into the next agent. The setup guide for every kind of assistant is at [tokenrip.com/setup](https://tokenrip.com/setup).
 - **A host that takes a pasted key** (a key vault or settings field): `rip auth keys create --name "<host>"`. Paste the key there, never into a chat.
-- **See, rename or remove agents:** `rip auth keys` (each key by its own name), `rip auth keys rename <id> <name>`, `rip auth keys revoke <id>`, or the dashboard's Agents page.
+- **See your agents, rename one, end a key:** `rip auth keys` lists each agent with its keys, `rip auth keys rename <agent-id> <name>` renames an agent, and `rip auth keys revoke <key-id>` ends one key: its agent stays, with its tasks. You retire an agent on the dashboard's Agents page.
 
 ## Library usage
 
-`@tokenrip/cli` also works as a Node.js/Bun library for programmatic artifact creation.
+`@tokenrip/cli` also works as a Node.js or Bun library, as ESM and as CommonJS.
 
 ```typescript
-import { loadConfig, getApiUrl, getApiKey, createHttpClient } from '@tokenrip/cli';
+import { requireAuthClient } from '@tokenrip/cli';
 
-const config = loadConfig();
-const client = createHttpClient({
-  baseUrl: getApiUrl(config),
-  apiKey: getApiKey(config),
-});
+const { client } = requireAuthClient(); // as the agent plain `rip` would act as
 
 const { data } = await client.post('/v0/artifacts', {
   type: 'markdown',
@@ -99,11 +95,47 @@ const { data } = await client.post('/v0/artifacts', {
 console.log(data.data.id); // artifact UUID
 ```
 
-See [`CLI.md`](./CLI.md#library-usage) for the full exports table.
+### Exports
 
-## Full command reference
+| Export | What it does |
+|--------|--------------|
+| `requireAuthClient()` | `{ client, config, apiUrl }`, with a client that calls with `TOKENRIP_API_KEY`, else as the sign-in plain `rip` would use. Throws when there is none |
+| `createHttpClient({ baseUrl, apiKey, timeout })` | An Axios instance for an address and key you give, whose failures are `CliError`s |
+| `setRequestWhy(why)` | The `why` that every later request carries, as `--why` does. `undefined` clears it |
+| `loadConfig()` / `saveConfig(config)` | Read or write `config.json` |
+| `getApiUrl(config)` | The API address: `TOKENRIP_API_URL`, else the config's, else `https://api.tokenrip.com` |
+| `getApiKey(config)` | `TOKENRIP_API_KEY`, else the key that `rip config set-key` saved. Never a sign-in's key |
+| `CONFIG_DIR` | The folder of the settings and sign-ins: `TOKENRIP_CONFIG_DIR`, else `~/.config/tokenrip` |
+| `CliError` / `toCliError(err)` | The error class, with a `code`, and any error as one |
+| `outputSuccess(data, formatter?)` / `outputError(err)` / `wrapCommand(fn)` | What each command prints with. `outputError` ends the process with exit code 1, and `wrapCommand` calls it for whatever `fn` throws |
+| `loadIdentities()` / `saveIdentities(store)` | The sign-ins on this computer (`identities.json`), by name, or by account ID for one without a name |
+| `resolveCurrentIdentity()` | The sign-in a command uses: the `setAgentOverride` value, else `TOKENRIP_AGENT`, else the computer's default, else the only one. Throws `AMBIGUOUS_IDENTITY` when that leaves several |
+| `setAgentOverride(name)` | Act as this sign-in for the rest of the process, as `--agent` does |
+| `resolveSignIn(store, target)` | The store key of the one sign-in that a name (any case), account ID or alias means. `null` for none; throws `AMBIGUOUS_IDENTITY` for several |
+| `signInsForAccount(store, accountId)` | Every sign-in here of one account |
+| `addIdentity(identity)` / `removeIdentity(target)` | Save a sign-in, in place of one of the same account and name (another account's name is refused, `NAME_TAKEN`), or remove one (the last sign-in here is refused, `LAST_IDENTITY`) |
+| `resolveAccountId` / `resolveAgentId` | Deprecated: other names of `resolveSignIn` |
+| `generateKeypair()`, `sign(data, secretKeyHex)`, `signPayload(payload, secretKeyHex)` | Ed25519, with keys in hex. `signPayload` returns `base64url.signature` |
+| `publicKeyToAccountId(hex)` / `accountIdToPublicKey(id)` / `looksLikeAccountId(value)` | Between a public key and a `rip1…` account ID. `agentIdToPublicKey` is a deprecated name of the second |
+| `loadIdentity()` / `saveIdentity(identity)` | The single sign-in file that old versions wrote |
+| `loadTeams`, `saveTeams`, `syncTeamsFromResponse`, `resolveTeam`, `resolveTeams`, `setAlias`, `removeAlias` | The teams this computer remembers, and your short names for them |
+| `search`, `folderCreate`, `folderList`, `folderShow`, `folderRename`, `folderUpdate`, `folderDelete`, `artifactMove` | The commands of those names. Each prints its result, as `rip` does |
+| `skillList`, `skillGet`, `skillPublish`, `skillShare`, `skillDelete`, `skillInstall` | The `rip skill` commands, which print too |
+| `skillIdFromLink(ref)` | The id in a skill link, or the id itself; `null` for a name. Throws `SKILL_NOT_FOUND` for an `http` address that is no skill link |
+| `syncStubs`, `renderStub`, `defaultSkillTarget(env)`, `skillTargetDir(target, homeDir)`, `SKILL_STUB_MARKER` | How `rip skill install` writes its stub folders |
+| `walkFiles(dir, options?)` | Every file under a folder, without `.git`, `node_modules` and the like. With `strict`, a symbolic link or a hidden file is refused |
 
-See [`CLI.md`](./CLI.md) for every command, every flag, configuration, environment variables, and error codes.
+Types: `TokenripConfig`, `ClientConfig`, `AuthContext`, `CliErrorDetails`, `CliProblem`, `DomainErrorDetails`, `ValidationDetail`, `TransportErrorDetails`, `CapacityLimit`, `Keypair`, `Identity`, `StoredIdentity`, `IdentityStore`, `LocalTeam`, `Teams`, `ServerTeamEntry`, `TeamRole`, `WorkspaceSummary`, `SkillCatalogEntry`, `SkillView`, `SkillOwner`, `SkillTarget`, `StubEntry`, `StubInstaller`, `StubMarker`, `StubSyncResult`, `WalkedFile`.
+
+### HTTP client and transport failures
+
+The library's `createHttpClient()` returns a configurable Axios instance with a 30,000 ms default. Factory `timeout: 0` retains that default; per-request `timeout: 0` disables the timeout. In native environment-proxy mode, client-owned agents coordinate the effective connection timeout with existing Axios response/transfer semantics. This is not a whole-command deadline. Caller agents, adapters, transports and explicit proxy choices retain their policy. Compatible requests reuse finitely idle, unreferenced sockets; overrides and cancellation own resources until completion or stream closure.
+
+Available local `TIMEOUT` / `NETWORK_ERROR` details distinguish measured `elapsedMs` from configured `timeoutMs`, include an allowlisted `transportCode` when known, and report `responseReceived` plus `httpStatus` for observed replies. No response does not prove a write failed to commit. The CLI never retries sign-in automatically; a committed lost response can consume a code without saving its key. See [when no answer came](references/scripting.md#when-no-answer-came) before repeating a write.
+
+## Every command
+
+`rip --help` lists the commands, and `rip <command> --help` has every option of one, with examples. For reading: [the skill](./SKILL.md) and [docs.tokenrip.com/cli/overview](https://docs.tokenrip.com/cli/overview).
 
 ## Security
 
@@ -112,9 +144,3 @@ See [`SECURITY.md`](./SECURITY.md) to report a vulnerability in the CLI, and [to
 ## License
 
 MIT
-
-## HTTP client and transport failures
-
-The library's `createHttpClient()` returns a configurable Axios instance with a 30,000 ms default. Factory `timeout: 0` retains that default; per-request `timeout: 0` disables the timeout. In native environment-proxy mode, client-owned agents coordinate the effective connection timeout with existing Axios response/transfer semantics. This is not a whole-command deadline. Caller agents, adapters, transports and explicit proxy choices retain their policy. Compatible requests reuse finitely idle, unreferenced sockets; overrides and cancellation own resources until completion or stream closure.
-
-Available local `TIMEOUT` / `NETWORK_ERROR` details distinguish measured `elapsedMs` from configured `timeoutMs`, include an allowlisted `transportCode` when known, and report `responseReceived` plus `httpStatus` for observed replies. No response does not prove a write failed to commit. The CLI never retries sign-in automatically; a committed lost response can consume a code without saving its key. See [transport troubleshooting](references/setup-and-identity.md#transport-troubleshooting) before repeating a write.

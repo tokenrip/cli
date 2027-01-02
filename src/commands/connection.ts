@@ -6,7 +6,7 @@ import { parseNonNegativeInteger, problems } from '../input.js';
 import { inputFile } from '../text-input.js';
 import { resolveTeam } from '../teams.js';
 import {
-  formatConnection, formatConnectionList, formatConnectionOperation, formatConnectionOperationList,
+  formatConnection, formatConnectionList, formatConnectionLog, formatConnectionOperation, formatConnectionOperationList,
 } from '../formatters.js';
 
 export interface ConnectionSecretOptions {
@@ -27,6 +27,18 @@ export interface ConnectionCreateOptions extends ConnectionSecretOptions {
   allowedPaths?: string;
   header?: string[];
   query?: string[];
+  rateLimitPerMin?: string;
+  dailyQuota?: string;
+}
+
+/** What `rip connection update` changes. The `--no-*` forms arrive as `false`: they clear the rules, the headers or the query. */
+export interface ConnectionUpdateOptions {
+  team?: string;
+  name?: string;
+  baseUrl?: string;
+  allowedPaths?: string | false;
+  header?: string[] | false;
+  query?: string[] | false;
   rateLimitPerMin?: string;
   dailyQuota?: string;
 }
@@ -136,6 +148,48 @@ export async function connectionGet(connection: string, options: { team?: string
   const { client } = requireAuthClient();
   const { data } = await client.get(connectionPath(connection), { params: teamField(options.team) });
   outputSuccess(data.data, formatConnection);
+}
+
+/** The `--allowed-paths` list. Blank is refused: an unset variable must not open every path. */
+function rulesFrom(csv: string): string[] {
+  const rules = csv.split(',').map((s) => s.trim()).filter(Boolean);
+  if (rules.length === 0) throw new CliError('INVALID_ARGS', '--allowed-paths names no rule. To allow every path, use --no-allowed-paths.');
+  return rules;
+}
+
+/** Change a connection's settings. Its key and auth type are not among them. */
+export async function connectionUpdate(connection: string, options: ConnectionUpdateOptions): Promise<void> {
+  const found = problems();
+  const body: Record<string, unknown> = {};
+  if (options.name !== undefined) body.name = options.name;
+  if (options.baseUrl !== undefined) body.baseUrl = options.baseUrl;
+  if (options.allowedPaths === false) body.allowedPaths = null;
+  else if (options.allowedPaths !== undefined) body.allowedPaths = found.run(() => rulesFrom(options.allowedPaths as string));
+  for (const [field, given, flag] of [['defaultHeaders', options.header, '--header'], ['defaultQuery', options.query, '--query']] as const) {
+    const pairs = given === false ? null : found.run(() => parseKvList(given, flag));
+    if (pairs !== undefined) body[field] = pairs;
+  }
+  if (options.rateLimitPerMin !== undefined) body.rateLimitPerMin = found.run(() => parseNonNegativeInteger(options.rateLimitPerMin!, '--rate-limit-per-min'));
+  if (options.dailyQuota !== undefined) body.dailyQuota = found.run(() => parseNonNegativeInteger(options.dailyQuota!, '--daily-quota'));
+  found.throwIfAny();
+  if (Object.keys(body).length === 0) {
+    throw new CliError(
+      'MISSING_OPTION',
+      'Provide at least one option to update (--name, --base-url, --allowed-paths, --header, --query, --rate-limit-per-min, --daily-quota, or a --no-* form).',
+    );
+  }
+  const { client } = requireAuthClient();
+  const { data } = await client.patch(connectionPath(connection), { ...teamField(options.team), ...body });
+  outputSuccess(data.data, formatConnection);
+}
+
+/** The connection's recent calls, every caller's, newest first. */
+export async function connectionLog(connection: string, options: { team?: string; limit?: string }): Promise<void> {
+  const params: Record<string, unknown> = teamField(options.team);
+  if (options.limit !== undefined) params.limit = parseNonNegativeInteger(options.limit, '--limit');
+  const { client } = requireAuthClient();
+  const { data } = await client.get(`${connectionPath(connection)}/calls`, { params });
+  outputSuccess(data.data, formatConnectionLog);
 }
 
 export async function connectionDisable(connection: string, options: { team?: string }): Promise<void> {

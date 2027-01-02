@@ -131,18 +131,35 @@ function nameClashes(store: IdentityStore, name: string, sameAccount?: string): 
 /**
  * Refuse a name a sign-in cannot take here: `INVALID_ARGS` when it is shaped like an account id
  * (names and account ids share the store's keys and `--agent`), `NAME_TAKEN` when another sign-in
- * holds it (see `nameClashes`). `rip auth login` passes the account it signed in to, so a sign-in
- * of that account and name is replaced; `rip auth add` passes none, so any stored name is taken.
+ * holds it (see `nameClashes`). With `sameAccount`, a sign-in of that account and name is no other;
+ * `rip auth add` passes none, so any stored name is taken.
  */
 export function assertSignInNameFree(store: IdentityStore, name: string, sameAccount?: string): void {
+  assertSignInNameShape(name);
+  if (nameClashes(store, name, sameAccount)) {
+    throw new CliError('NAME_TAKEN', `Another sign-in on this computer is already called "${name}".`);
+  }
+}
+
+/**
+ * Refuse, before a sign-in is sent, a name none could take here whatever its account turns out to be: a wrong shape
+ * (`INVALID_ARGS`), or an account id or an alias of a stored sign-in that has another name (`NAME_TAKEN`). A sign-in of
+ * that very name may be the one this replaces, which only the answer tells.
+ */
+export function assertSignInNameUsable(store: IdentityStore, name: string): void {
+  assertSignInNameShape(name);
+  const others = Object.fromEntries(Object.entries(store).filter(([, entry]) => entry.name?.toLowerCase() !== name.toLowerCase()));
+  if (nameClashes(others, name)) {
+    throw new CliError('NAME_TAKEN', `"${name}" already stands for another sign-in on this computer. The code was not used: sign in with it again under another name.`);
+  }
+}
+
+function assertSignInNameShape(name: string): void {
   if (looksLikeAccountId(name)) {
     throw new CliError('INVALID_ARGS', `"${name}" is shaped like an account id. Name the sign-in after the agent instead, such as \`--name grok-napoleon\`.`);
   }
   if (/\s/.test(name) || name.length === 0) {
     throw new CliError('INVALID_ARGS', `A sign-in name has no spaces, so \`rip --agent <name>\` works unquoted: use \`${slugSignInName(name)}\`, for example.`);
-  }
-  if (nameClashes(store, name, sameAccount)) {
-    throw new CliError('NAME_TAKEN', `Another sign-in on this computer is already called "${name}".`);
   }
 }
 
@@ -193,6 +210,8 @@ export interface SignInCommitted {
   /** The new sign-in's store key. */
   key: string;
   name?: string;
+  /** The `--name` asked for was another sign-in's by now, so this one has the next free name. */
+  nameTaken: boolean;
   /** The sign-in replaced, whose old key the caller may revoke. */
   replaced?: StoredIdentity;
   /** How the account's other sign-ins here are shown. */
@@ -230,8 +249,9 @@ export function nameUnnamedSiblings(
 /**
  * Save a sign-in from one fresh read of the file and one write, with nothing awaited in between,
  * so a sign-in another agent wrote meanwhile is never overwritten, dropped or replaced:
- * - `--name` is checked again (`NAME_TAKEN`); a sign-in of that name that was not the one stored
- *   before the login began (it appeared meanwhile, or its key changed) is `NAME_TAKEN` too.
+ * - A `--name` that is another sign-in's gives this one the next free name (`n-2`), never a refusal: its agent is made. A
+ *   sign-in of that name that was not the one stored before the login began (it appeared meanwhile, or its key changed) is
+ *   another's too.
  * - A sign-in is replaced only while it is still the one in `replaces` (same account and key).
  *   Otherwise a login without `--name` adds a new name rather than replace another agent's.
  * - Each unnamed sibling still as it was is named (unique here) and the current pointer moves with
@@ -249,20 +269,18 @@ export function commitSignIn(commit: SignInCommit): SignInCommitted {
     ? store[commit.replaces.key]
     : undefined;
   const given: string[] = [];
-  if (commit.name !== undefined) {
-    assertSignInNameFree(store, commit.name, commit.accountId);
-    const lower = commit.name.toLowerCase();
+  let wanted = commit.name;
+  if (wanted !== undefined) {
+    const lower = wanted.toLowerCase();
     const holder = Object.values(store).find((entry) => entry.name?.toLowerCase() === lower);
-    if (holder && holder !== replaced) {
-      throw new CliError('NAME_TAKEN', `Another sign-in on this computer is already called "${commit.name}".`);
-    }
-    given.push(commit.name);
+    if ((holder && holder !== replaced) || nameClashes(store, wanted, commit.accountId)) wanted = uniqueSignInName(store, wanted);
+    given.push(wanted);
   }
 
   nameUnnamedSiblings(store, config, commit.accountId, commit.nameSiblings ?? [], given);
   const before = defaultSignInKey(store, config);
 
-  const name = commit.name
+  const name = wanted
     ?? (replaced ? replaced.name : uniqueSignInName(store, slugSignInName(commit.serverName ?? ''), given));
   const target: StoredIdentity = {
     ...replaced,
@@ -286,6 +304,7 @@ export function commitSignIn(commit: SignInCommit): SignInCommitted {
   return {
     key,
     ...(name === undefined ? {} : { name }),
+    nameTaken: wanted !== commit.name,
     ...(replaced ? { replaced } : {}),
     siblings,
     isDefault,

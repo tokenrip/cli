@@ -4,7 +4,7 @@ import { CliError, type DomainErrorDetails } from '../errors.js';
 import { parseDecimal, parseRevision, playbookFlag, problems, readEach, type Problems } from '../input.js';
 import { parseDraftArtifacts, parseLinkFlags } from '../link-flags.js';
 import { textFrom, textInto } from '../text-input.js';
-import { formatDecision, formatTask, formatTaskList, formatTaskStart, formatTaskStarted, formatTaskStep, formatTaskTimeline } from '../formatters.js';
+import { formatDecision, formatFinishChanges, formatTask, formatTaskList, formatTaskStart, formatTaskStarted, formatTaskStep, formatTaskTimeline } from '../formatters.js';
 import { handInOf, type HandInOptions } from './task-parts.js';
 import { jsonEach } from './task-what-follows.js';
 
@@ -37,7 +37,7 @@ export interface TaskListOptions {
 export interface TaskAddOptions {
   /** The workspace; without it (and without `parentId`), the server's: the only one the caller adds tasks in. */
   workspaceId?: string;
-  /** `me`, a person (account id or alias), or an agent: `agent:me`, `agent:<name>` (your own), `agent:<key id>` or `agent:<handle>`. */
+  /** `me`, a person (account id or alias), or an agent: `agent:me`, `agent:<name>` (your own), `agent:<agent id>` or `agent:<handle>`. */
   assignee?: string;
   /** Who decides its submission, named as the assignee is; it may be the assignee, never the submitter. */
   reviewer?: string;
@@ -157,17 +157,21 @@ export async function taskList(options: TaskListOptions): Promise<void> {
 
 /**
  * `rip task show <id> [--round <n>]`: the task with its latest round and the approved round's final
- * text; `--round` (a whole number of at least 1) adds that round whole.
+ * text; `--round` (a whole number of at least 1) adds that round whole. `--finish-changes` reads a page of every change of its last
+ * finish instead (lenient writes plan part 1 M12), or of `--finish`, from the position `--after` on.
  */
-export async function taskShow(id: string, options: { round?: string } = {}): Promise<void> {
-  let query = '';
-  if (options.round !== undefined) {
-    if (!/^[1-9][0-9]*$/.test(options.round)) throw invalid(`--round must be a whole number of at least 1: a round the task has.`);
-    query = `?${new URLSearchParams({ round: options.round })}`;
-  }
+export async function taskShow(id: string, options: { round?: string; finishChanges?: boolean; after?: string; finish?: string } = {}): Promise<void> {
+  const { round, finishChanges, after, finish } = options;
+  const found = problems();
+  if (round !== undefined && !/^[1-9][0-9]*$/.test(round)) found.add(invalid(`--round must be a whole number of at least 1: a round the task has.`));
+  if (round !== undefined && finishChanges) found.add(invalid('--finish-changes answers the changes of a finish alone: send it without --round.'));
+  if (after !== undefined && !/^[0-9]+$/.test(after)) found.add(invalid('--after must be a whole number: the position the page before ended at.'));
+  for (const [flag, value] of [['--after', after], ['--finish', finish]]) if (value !== undefined && !finishChanges) found.add(invalid(`${flag} says which changes of a finish to read: send --finish-changes with it.`));
+  found.throwIfAny();
+  const query = new URLSearchParams(Object.entries({ round, ...(finishChanges ? { finishChanges: 'true', after, finish } : {}) }).filter((entry): entry is [string, string] => entry[1] !== undefined)).toString();
   const { client } = requireAuthClient();
-  const { data } = await client.get(`${taskPath(id)}${query}`);
-  outputSuccess(data.data, formatTask);
+  const { data } = await client.get(`${taskPath(id)}${query ? `?${query}` : ''}`);
+  outputSuccess(data.data, finishChanges ? formatFinishChanges : formatTask);
 }
 
 /** The most pages `rip task timeline` follows; a timeline that long is cut off with an error, never silently. */
@@ -700,11 +704,11 @@ export interface TaskDecideOptions {
   answer?: boolean;
   /** With `--answer`: the choice that answers the question, by its number (1-based), as `rip task show` lists them. */
   option?: string | string[];
-  /** The revision you read: a draft replaced since is refused `CONFLICT`. */
-  expectedRevision: string;
-  /** Approve only: the task's `latestRound.covers` as read: the approval is refused `CONFLICT` when what it stands for changed since. */
+  /** The revision you read, checked when sent: a task that changed since is refused `CONFLICT`. */
+  expectedRevision?: string;
+  /** Approve only: the task's `latestRound.covers` as read, checked when sent: the approval is refused `CONFLICT` when the draft itself changed since. */
   covers?: string;
-  /** Approve only: the revision of the draft as read; required, with `covers`, when the draft changes files, which the approval writes. */
+  /** Approve only: the revision of the draft as read, checked when sent. */
   draftRevision?: string;
   /** Posted with the decision; a send back needs one (what to change); an answer's words. */
   comment?: string;
@@ -712,6 +716,8 @@ export interface TaskDecideOptions {
   commentFile?: string;
   /** Approve only: a file whose text is approved instead of the draft (sent as `edits.text`). */
   editedDraftFile?: string;
+  /** `--edited-draft`, the old spelling: that text itself. */
+  editedDraft?: string;
   /** Approve only: `<id>@<version>`, repeatable: a draft artifact at its current version (sent as `edits.artifacts`). Omit it to approve each draft file as it is now. */
   editArtifact?: string[];
   /** Approve only: `--after`, repeatable: what the yes changes of what follows it (tasks that wait plan M10). */
@@ -773,18 +779,18 @@ export async function taskDecide(id: string, options: TaskDecideOptions): Promis
   }
   if (decision !== 'approve' && options.covers !== undefined) refuse('--covers goes with --approve: it says what you saw a yes would cover.');
   if (decision !== 'approve' && options.draftRevision !== undefined) refuse('--draft-revision goes with --approve: it says which draft the yes is given to.');
-  if (decision !== 'approve' && options.editedDraftFile !== undefined) refuse('An edited draft goes with --approve: it is the text then approved.');
+  if (decision !== 'approve' && (options.editedDraftFile ?? options.editedDraft) !== undefined) refuse('An edited draft goes with --approve: it is the text then approved.');
   if (decision !== 'approve' && options.editArtifact?.length) refuse('--edit-artifact goes with --approve: it names the version of a draft artifact then approved.');
   if (decision === 'send_back' && !worded) refuse('A send back needs --comment (or --comment-file): what to change before the next round.');
   if (decision !== 'approve' && options.after?.length) refuse('--after goes with --approve: what the yes changes of what follows it.');
   const after = found.run(() => jsonEach('--after', options.after));
-  const expectedRevision = found.run(() => parseRevision(options.expectedRevision));
+  const expectedRevision = options.expectedRevision === undefined ? undefined : found.run(() => parseRevision(options.expectedRevision!));
   const draftRevision = options.draftRevision === undefined ? undefined : found.run(() => parseRevision(options.draftRevision!, "the draft's revision, rip task show <id>", '--draft-revision'));
   const editedArtifacts = found.run(() => parseEditArtifacts(options.editArtifact)) ?? [];
-  const body: Record<string, unknown> = { expectedRevision, decision };
+  const body: Record<string, unknown> = { ...(expectedRevision !== undefined ? { expectedRevision } : {}), decision };
   const edits: Record<string, unknown> = { ...(editedArtifacts.length ? { artifacts: editedArtifacts } : {}) };
   textInto(found, options.comment, options.commentFile, { inline: '--comment', file: '--comment-file' }, (text) => { body.comment = text; });
-  textInto(found, undefined, options.editedDraftFile, { inline: '--edited-draft-file', file: '--edited-draft-file' }, (text) => { edits.text = text; });
+  textInto(found, options.editedDraft, options.editedDraftFile, { inline: '--edited-draft', file: '--edited-draft-file' }, (text) => { edits.text = text; });
   found.throwIfAny();
   if (option !== undefined) body.option = Number(option);
   if (options.covers !== undefined) body.covers = options.covers;

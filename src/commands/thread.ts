@@ -10,7 +10,7 @@ import { formatThread, formatThreadFollow, formatThreadList, formatTrashed } fro
  * workspace (id or slug); update and delete name the thread by its id, and follow names it by its name
  * or its id (none: the workspace thread). Create and update take an optional why, recorded when sent;
  * delete moves the thread and its messages to the workspace's trash and needs one, refused before any
- * request without `--why` or `TOKENRIP_WHY`. A follow is this key's own and records no why. Messages
+ * request without `--why` or `TOKENRIP_WHY`. A follow is this agent's own and records no why. Messages
  * are `rip message post|read --workspace-id <ws> --thread <name-or-id>` (`commands/message.ts`).
  */
 
@@ -65,7 +65,7 @@ export async function threadDelete(thread: string, options: { why?: string }): P
 }
 
 /**
- * `rip thread follow|unfollow <workspace> [thread]`: this key's own follow of the workspace thread
+ * `rip thread follow|unfollow <workspace> [thread]`: this agent's own follow of the workspace thread
  * (no thread) or a named thread by its name or id; `follow` false stops it.
  */
 export async function threadFollow(workspace: string, thread: string | undefined, follow: boolean): Promise<void> {

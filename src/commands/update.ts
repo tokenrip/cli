@@ -4,7 +4,7 @@ import { requireAuthClient } from '../auth-client.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
 import { CliError, toCliError } from '../errors.js';
 import { parseExpectedVersionId, problems } from '../input.js';
-import { outputSuccess } from '../output.js';
+import { ERROR_HINTS, outputSuccess } from '../output.js';
 import { formatDryRun, formatVersionCreated } from '../formatters.js';
 import { inputFile } from '../text-input.js';
 
@@ -33,7 +33,10 @@ export function pairEdits(find: readonly string[] = [], replace: readonly string
 }
 
 /** `NAME_TAKEN` on update's follow-up rename: the version stands, so the retry is a patch, never another update. */
-export const UPDATE_NAME_TAKEN_HINT = "A file's name is unique in its folder, ignoring capitals. The new version stands: retry the rename with `rip artifact patch` and another name, not with update.";
+export const UPDATE_NAME_TAKEN_HINT = "A file's name is unique in its folder, ignoring capitals. The content is in place: retry the rename with `rip artifact patch` and another name, not with update.";
+
+/** Any other refusal of the follow-up patch: a code's own hint speaks of a command that changed nothing, and may say to run it again. */
+export const UPDATE_FOLLOW_UP_HINT = 'The new version stands. What is left is the `rip artifact patch` above: send it alone, once what refused it has passed or been put right. Another update would publish the content again.';
 
 /** `value` as one shell word: in single quotes, each `'` closed, escaped and reopened. */
 function shellWord(value: string): string {
@@ -41,10 +44,11 @@ function shellWord(value: string): string {
 }
 
 /**
- * The follow-up patch's failure, after the new version was published: its own error (code, details,
- * hint), saying the version stands and only the metadata failed, with the `rip artifact patch` that
- * retries it, so an agent does not rerun the update and publish the same content twice. `--json`
- * carries the published version as `partial` (`artifactId`, `version`, `versionId`).
+ * The follow-up patch's failure, after the new version was published, or was not needed (`unchanged`:
+ * the content was there already): its own error (code, details, hint), saying the content stands and
+ * only the metadata failed, with the `rip artifact patch` that retries it, so an agent does not rerun
+ * the update and publish the same content twice. `--json` carries the version that holds the content
+ * as `partial` (`artifactId`, `version`, `versionId`, and `unchanged` where the update made none).
  */
 function followUpError(err: unknown, id: string, version: Record<string, unknown>, options: UpdateOptions): CliError {
   const error = toCliError(err);
@@ -55,17 +59,21 @@ function followUpError(err: unknown, id: string, version: Record<string, unknown
   ];
   const what = asked.map((a) => a.what);
   const words = what.length === 1 ? `the ${what[0]} was` : `the ${what.slice(0, -1).join(', ')} and ${what[what.length - 1]} were`;
-  const published = typeof version.version === 'number' ? `Version ${version.version}` : 'The new version';
+  const unchanged = version.unchanged === true;
+  const held = typeof version.version === 'number' ? `Version ${version.version}` : unchanged ? 'The current version' : 'The new version';
+  const stands = unchanged ? `${held} already held this content` : `${held} was published`;
   // The heading of several problems speaks of the patch alone, after a version was published.
-  const refused = error.errors ? error.message.replace(/^Nothing was changed\./, `${published} was published; nothing else was changed.`) : error.message;
-  error.message = `${refused}\n${published} was published; only ${words} refused, so do not run update again. `
+  const refused = error.errors ? error.message.replace(/^Nothing was changed\./, `${stands}; nothing else was changed.`) : error.message;
+  error.message = `${refused}\n${stands}; only ${words} refused, so do not run update again. `
     + `Retry ${asked.length === 1 ? 'it' : 'them'} with \`rip artifact patch ${id} ${asked.map((a) => a.flag).join(' ')}\`.`;
   // The file hint's "choose another name with --name" would send an agent back to update; the patch retry stands.
   error.hints = { NAME_TAKEN: UPDATE_NAME_TAKEN_HINT };
+  if (error.code !== 'NAME_TAKEN' && ERROR_HINTS[error.code]) error.hint = UPDATE_FOLLOW_UP_HINT;
   error.partial = {
     artifactId: id,
     ...(typeof version.version === 'number' ? { version: version.version } : {}),
     ...(typeof version.id === 'string' ? { versionId: version.id } : {}),
+    ...(unchanged ? { unchanged } : {}),
   };
   return error;
 }

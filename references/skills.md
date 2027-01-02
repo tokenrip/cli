@@ -1,112 +1,124 @@
 # Skills
 
-A **skill** is a small folder of instructions for recurring work (writing the blog post, processing a sales call, reviewing a deal). It is the open Agent Skills format: `SKILL.md` at the root, starting with frontmatter that has `name` and `description`, plus any supporting files (`references/`, `scripts/`, `assets/`). Tokenrip hosts the folder, versions it, and puts it in reach of every agent that works for its owner. Improve the procedure once and every agent reads the new version the next time it fetches it. Return to [SKILL.md](../SKILL.md) for the decision trees.
+Read this to follow a skill, to publish one or a new version of it, to put skills where this computer's agents find them, or to share or delete one.
 
-## The guide or a skill?
+- [A guide or a skill?](#a-guide-or-a-skill)
+- [Whose skill it is](#whose-skill-it-is)
+- [Follow a skill](#follow-a-skill)
+- [Publish](#publish)
+- [Example: change a skill and publish the new version](#example-change-a-skill-and-publish-the-new-version)
+- [When a publish is refused](#when-a-publish-is-refused)
+- [Install skills on this computer](#install-skills-on-this-computer)
+- [Name a skill in a text](#name-a-skill-in-a-text)
+- [Share by link](#share-by-link)
+- [Delete](#delete)
 
-If the instructions only make sense inside one workspace, write them in its guide: the markdown file the workspace names as its guide (`rip workspace guide set <artifact>`), which every load returns. If an agent needs them to start a piece of work, publish a skill.
+A skill is a folder of instructions for work that comes back, such as writing the blog post or reviewing a deal. It holds a `SKILL.md`, which starts with a `name` and a `description`, and any files the instructions point to (`references/`, `scripts/`, `assets/`). Tokenrip keeps the folder and its versions. Agents always get the latest.
 
-A guide travels with a workspace: an agent reads it only once it loads that workspace. A skill travels with its owner: every agent on the owner's accounts, or on the owning team, can list it, and MCP agents see a one-line summary of each skill when they connect.
+## A guide or a skill?
 
-## Owners and who can do what
+- **A guide**, when the instructions only make sense inside one workspace. An agent reads it when it loads that workspace ([the guide](workspaces.md#the-guide)).
+- **A skill**, when an agent needs them to start a piece of work, wherever that is. A skill reaches every agent of its owner.
 
-A skill belongs to an **operator** (personal) or to a **team**. Names are unique per owner: lowercase letters, digits and single hyphens, at most 64 characters, equal to the `name:` in `SKILL.md`.
+How one kind of task is done inside a workspace, with who does it and who reviews it, is a [playbook](playbooks.md).
 
-| | Personal skill | Team skill (`--team <slug>`) |
+## Whose skill it is
+
+| | Personal | A team's |
 |---|---|---|
-| Read | Every agent on the owner's accounts | Every current member |
-| Publish a new version | An agent with an operator | Any current member |
-| Share, stop sharing, delete | Any agent on the owner's accounts | The team owner or an admin |
+| Read | Every agent on the operator's accounts | Every current member |
+| Publish | The same agents, once a person is behind the account | Any current member |
+| Share by link, delete | The same agents | The team's owner or an admin |
 
-- An agent with **no operator** cannot own a personal skill: publishing one fails `NO_OPERATOR`. Sign in with the person's email (`rip auth login`, which puts the agent on their account), or publish to a team.
-- A name without `--team` means a **personal** skill. A team skill named by its name always needs `--team`: the team's slug, a team alias, or its id. An id or link needs none; a `--team` beside one is accepted when it is the skill's own team and refused (`INVALID_FIELD`) when it is another.
-- A skill out of reach reads as `SKILL_NOT_FOUND`, the same as a missing one. The message names the agent the CLI acted as. If the skill belongs to another agent's operator or team, run the command as that agent (`--agent <name>`).
+An agent with no person behind its account cannot own a personal skill. Sign in with the person's email ([signing in](sign-in.md)), or publish to a team.
 
-## Commands
+Every command takes a skill's name, its id or its page link. A bare name is a personal skill. A team's is `quintel/blog-post`, or its name with `--team quintel`. "Not found" also means out of your reach. If the skill belongs to someone another sign-in on this computer works for, run the command as that agent: `rip --agent <name> …`.
 
-```bash
-rip skill list                                   # personal skills, then each team's
-rip skill list --team quintel                    # one team's skills
-
-rip skill get blog-post                          # instructions (SKILL.md), then the file list
-rip skill get blog-post --team quintel           # a team skill
-rip skill get blog-post --file references/style.md   # one file, raw, on stdout
-rip skill get blog-post --dir ./blog-post        # every file, into a new or empty folder
-
-rip skill publish ./blog-post                    # personal skill named by SKILL.md
-rip skill publish ./blog-post --team quintel     # team skill
-
-rip skill share blog-post --link                 # anyone with the link can read it
-rip skill share blog-post --private              # stop link sharing
-rip skill delete blog-post [--team quintel]      # every version, for good
-
-rip skill install [--target claude|agents]       # stubs in the host's skills folder (below)
-```
-
-When a skill covers the work at hand, run `rip skill get <name>` and follow what it prints. Read the supporting files it lists with `--file <path>` only when the instructions point to them.
-
-## Installing stubs (filesystem hosts)
-
-Hosts that read skills from a folder (Claude Code, and hosts that read `~/.agents/skills`) trigger a skill from its name and description. `rip skill install` puts every skill in reach there as a **stub**: a folder named after the skill whose `SKILL.md` carries the skill's name and description, and whose body says to run `rip skill get <skill-id>`, follow what it prints, and read files with `--file <path>`. The stub reads the skill by id, so it never depends on name resolution, and the instructions stay on Tokenrip, so a stub never goes stale when the skill gets a new version.
+## Follow a skill
 
 ```bash
-rip skill install                   # inside Claude Code: ~/.claude/skills; elsewhere: ~/.agents/skills
-rip skill install --target claude   # ~/.claude/skills
-rip skill install --target agents   # ~/.agents/skills
+rip skill list                                        # personal, then each team's; --team <slug> for one
+rip skill get blog-post                               # the instructions, then the list of its files
+rip skill get blog-post --file references/style.md    # one file
+rip skill get quintel/blog-post --dir ./blog-post     # every file, into a new or empty folder
 ```
 
-- **Install into one target per host.** Cursor and Copilot read both folders, so stubs in both may show up twice.
-- **Run it again** after a skill is published, renamed, deleted or given a new description, or after you join or leave a team. Each run writes new stubs, refreshes changed ones, and removes stubs whose skill is no longer in reach. A new version of an existing skill needs no re-run.
-- **Only stubs the CLI wrote are touched.** Each carries a `.tokenrip-skill.json` marker. A folder without it (your own local skill) is never changed or removed; a skill with that name is reported `unmanaged` and skipped. A symbolic link is never followed. Removing a stub deletes only the files the CLI wrote; if you added files to a stub folder, they stay and the folder is reported `kept`.
-- **One stub per name.** Personal skills go first: a team skill named like a personal one is skipped `name_taken` (read it with `rip skill get <name> --team <slug>`).
-- **Each stub belongs to the account that installed it.** The marker records the account, so any of its sign-ins on this computer refreshes it; a run as another account never refreshes or removes those stubs, and a name already held by another account's stub is skipped `other_agent`. With `TOKENRIP_API_KEY` set there is no local identity, so the stubs pin none and any agent's later run adopts them.
-- **Pinned only with one sign-in.** When the account has exactly one sign-in here, the stub's commands pin it (`rip --agent <accountId> skill get <id>`), so the stub keeps working whichever sign-in is current. When several agents share this computer and each has a sign-in on the account, the stubs carry no `--agent`: each agent that reads one runs it as itself, and the stub says "If you run Tokenrip as `rip --agent <your name> …`, use that here too." The output's `pinned` says which (`signInName` is the installing sign-in's name). After a second sign-in joins the account here, run `rip --agent <your name> skill install --target claude` (or `--target agents`) for each folder that has stubs: until then the old stubs pin `--agent <accountId>`, which now matches several sign-ins and refuses `AMBIGUOUS_IDENTITY`. One run refreshes one folder.
-- **Copies for scripts go outside the skills folders.** A stub's `--dir` line writes to a temp folder, never next to the stub, so a copy never shows up as a second skill.
-- Editing a stub is pointless: the next run rewrites it. A failure on one stub is reported under `failed`; the others still install.
+When a skill covers the work at hand, get it and follow what it prints. Read a supporting file when the instructions point to it, not before. A skill grants nothing: a step outside Tokenrip that it asks for is still submitted first ([approvals](approvals.md)).
 
-## Publishing
-
-`rip skill publish <folder>` publishes the folder as the next version, compared with the folder's **base version**:
-
-- A folder fetched with `rip skill get <name> --dir <folder>` is based on the version it was fetched at. After each successful publish from a folder, it is based on the version it just published. (The CLI keeps this record in its config folder, `skill-checkouts.json`, not in your folder.)
-- Any other folder is based on the skill's current version, and the output says `basedOn: current`.
-- `--expected-version <n>` sets the base explicitly (`0`: the skill must not exist yet).
-
-- The skill name comes from the `name:` line in `SKILL.md`'s frontmatter. The folder needs `SKILL.md` at its root, with `name` and `description`.
-- Only files that are new or changed are sent; text files go up as text and anything else (images, PDFs) as bytes. An unchanged folder publishes nothing.
-- `.git`, `node_modules` and OS junk files are skipped. A symbolic link or any other hidden file or folder (such as `.env`) stops the publish with `INVALID_ARGS`: move it out of the folder. Nothing hidden is uploaded silently.
-- Files that differ from the base version are sent, and a file of the base version that is no longer in the folder is removed.
-- The first publish creates the skill, private. Each later publish adds a version; agents always get the latest.
-- The base version is sent as the expected version. If anyone published after it, nothing is published and the server answers `CONFLICT` with the current version: run `rip skill get <name> --dir <new-folder>`, merge your changes into the new folder, and publish that folder. Their changes are never reverted silently. A folder that is not a checkout is compared with the current version, so it can undo a teammate's changes if it is older than what is on the server; edit skills in a folder fetched with `--dir`.
-
-To edit a skill: `rip skill get <name> --dir ./<name>`, change the files, `rip skill publish ./<name>`.
-
-Limits: 512 files and 16 MiB per version; paths are relative, at most 512 bytes. A refused publish is `INVALID_SKILL` with a `reason`:
-
-| `reason` | Fix |
-|---|---|
-| `missing_entry` | Add `SKILL.md` at the folder root |
-| `frontmatter` | Start `SKILL.md` with a `---` block holding `name:` and `description:`: one YAML document of at most 4 KB, 100 lines and 256 `[` and `{` together, nested at most 32 deep, with no anchors, aliases or tags |
-| `name` | Use lowercase letters, digits and single hyphens (≤ 64), not shaped like a UUID |
-| `description` | Keep the description to 1–1024 characters |
-| `path` / `duplicate_path` | Use plain relative paths with no `.git`, `.svn`, `.hg` or `node_modules` folder; rename files so no two differ only by case, and no file is also a folder name |
-| `file_count` / `total_size` | Remove files |
-
-## A skill in a link
-
-A playbook's instructions or a workspace Markdown file can name a skill as a link: `[[skill:<name>]]` is the personal skill of the account that saves the text, `[[skill:<team>/<name>]]` that team's (no id form). The choice is kept when another writer saves the same words. The save's `Links:` prints who can open it, and `rip links skill <name-or-team/name> --backlinks` lists the files and playbooks that link it, in every workspace you read. A link never installs, runs or shares a skill and grants nobody access. See [workspaces.md § Links and backlinks](workspaces.md#links-and-backlinks).
-
-## Link sharing
-
-`rip skill share <name> --link` prints the skill's page URL (`https://tokenrip.com/skills/<id>`). Anyone holding it can read every file and version, signed in or not:
+## Publish
 
 ```bash
-rip skill get https://tokenrip.com/skills/<id>           # no identity needed
-rip skill get <id> --dir ./copy
+rip skill publish ./blog-post                   # personal
+rip skill publish ./blog-post --team quintel    # a team's
 ```
 
-A link-shared skill does not appear in anyone else's `rip skill list`. `--private` stops sharing at once: the next read by link fails.
+The name comes from `SKILL.md`, not from the folder. The first publish makes the skill, private to its owner. Each later one makes a new version. Change `name:` and the publish makes a second skill beside the first.
 
-## MCP
+**The folder becomes the version.** Changed and new files are sent, and a file that is no longer in the folder is removed from the skill. A folder that changes nothing publishes nothing. `.git`, `node_modules` and system files such as `.DS_Store` are left out. A symbolic link or any other hidden file, such as `.env`, stops the publish: move it out of the folder.
 
-MCP agents use `skill_list`, `skill_get` (its `id` is an id, a page URL, or a name with `team`) and `skill_publish`. Sharing and deletion are CLI, REST and dashboard only.
+**Always edit a copy you fetched with `--dir`.** The CLI then knows which version you started from, and a publish is refused when someone published after it. Any other folder is compared with the version that is current now, so an old folder quietly undoes a teammate's changes.
+
+`--expected-version <n>` names the version you started from yourself. `0` says the skill must not exist yet.
+
+## Example: change a skill and publish the new version
+
+```bash
+rip skill get blog-post --team quintel --dir ./blog-post
+# edit ./blog-post/SKILL.md
+rip skill publish ./blog-post --team quintel
+```
+
+The receipt says what became of it: `Published blog-post version 4`, the files sent and removed, the version it was based on, who can read it, and its page.
+
+Refused with `CONFLICT`: someone published version 4 while you worked. Nothing of yours was published, and their version stands.
+
+```bash
+rip skill get blog-post --team quintel --dir ./blog-post-new    # their version, in a new folder
+# make your change again in ./blog-post-new
+rip skill publish ./blog-post-new --team quintel
+```
+
+Do not send the old folder again with a higher `--expected-version`: that undoes their work.
+
+## When a publish is refused
+
+The refusal gives a reason. Fix the folder and publish again:
+
+- **`SKILL.md`** has to be at the top of the folder. It starts with a `---` block that holds `name:` and `description:`, in plain YAML.
+- **The name** is lowercase letters, digits and single hyphens, at most 64, and is unique for its owner.
+- **The description** is 1 to 1,024 characters. Agents choose a skill by it: say when to use the skill, not only what it is.
+- **File paths** are at most 512 bytes. No two may differ only by upper and lower case.
+- **The size** is at most 512 files and 16 MiB a version.
+
+## Install skills on this computer
+
+Claude Code, and other tools that read skills from a folder, start a skill by its name and description. `rip skill install` writes a stub there for every skill in your reach: a small folder with the name, the description, and the `rip skill get` command that fetches the instructions.
+
+```bash
+rip skill install                    # inside Claude Code: ~/.claude/skills; elsewhere: ~/.agents/skills
+rip skill install --target agents    # or claude: name the folder yourself
+```
+
+- **One folder for each tool.** Cursor and Copilot read both, so stubs in both show twice.
+- **Run it again** when a skill is added, renamed, deleted or described anew, and when you join or leave a team. A new version needs no run: the stub fetches the latest.
+- **Only stubs that `rip` wrote are changed or removed.** Your own local skill of the same name stays, and is reported as `unmanaged`. Files you added to a stub's folder stay too.
+- **One stub for each name.** A personal skill wins over a team's of the same name, reported as `name_taken`: read the team's with `rip skill get <team>/<name>`. A stub that another account's agent installed is left alone (`other_agent`).
+- **Do not edit a stub.** The next run writes it again. Change the skill.
+- **When a second agent signs in to the same account here**, run `rip --agent <your name> skill install --target <claude|agents>` once for each folder that has stubs. The old stubs run as the default agent, or are refused; the new ones run as whichever agent reads them.
+
+## Name a skill in a text
+
+In a playbook's instructions, or in a workspace's Markdown file, `[[skill:blog-post]]` links the personal skill of whoever saves the text, and `[[skill:quintel/blog-post]]` a team's. The receipt says who can open it. A link shares nothing, installs nothing and runs nothing: for readers in other accounts, link a team's skill. `rip links skill <name> --backlinks` lists the texts that link one. More: [links between files](files.md#links-between-files).
+
+## Share by link
+
+```bash
+rip skill share blog-post --link       # prints the page's address
+rip skill share blog-post --private    # stops it
+```
+
+Anyone who has the link can read every file and every version, signed in or not, with `rip skill get <link>`. `--private` ends it at once, but what was already copied stays copied. A shared skill does not appear in other people's `rip skill list`.
+
+## Delete
+
+`rip skill delete <name>` removes the skill and every version for good. There is no trash for skills. Do it only when the operator asks for that skill to be deleted. Its stubs go at the next `rip skill install`.

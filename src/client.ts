@@ -1,9 +1,9 @@
 import axios, { AxiosInstance, AxiosError, AxiosHeaders, type AxiosRequestConfig, type InternalAxiosRequestConfig, type AxiosResponse, type AxiosAdapter, type CancelToken } from 'axios';
-import { CliError, safeErrorDetails, type CliErrorDetails, type CliProblem, type DomainErrorDetails, type TransportErrorDetails } from './errors.js';
+import { CliError, neverReached, safeErrorDetails, type CliErrorDetails, type CliProblem, type DomainErrorDetails, type TransportErrorDetails } from './errors.js';
 import { createProxyAgentOwner } from './proxy-agents.js';
 import { CLI_VERSION } from './version.js';
 
-/** The backend's key rotation commits nothing past a limit well inside this (`ROTATION_BUDGET_MS`), so a key is never made after the CLI stopped waiting for it. */
+/** The backend's key rotation commits nothing past a limit well inside this (`ENDING_BUDGET_MS`), so a key is never made after the CLI stopped waiting for it. */
 const DEFAULT_TIMEOUT = 30000;
 
 export interface ClientConfig {
@@ -34,6 +34,7 @@ function transportError(error: unknown, observation?: RequestObservation): CliEr
     ...(typeof failure.code === 'string' ? { transportCode: failure.code } : {}),
     ...(failure.response ? { responseReceived: true, httpStatus: failure.response.status } : {}),
   };
+  if (!timeout && neverReached(details)) return new CliError('NETWORK_ERROR', 'Network request failed. Tokenrip was not reached, so the request was not sent.', undefined, details);
   return new CliError(timeout ? 'TIMEOUT' : 'NETWORK_ERROR',
     `${timeout ? 'Request timed out.' : 'Network request failed.'} Inspect the operation outcome before repeating a write; the server may have committed it.`,
     undefined, details);
@@ -238,14 +239,16 @@ function refusalDetails(code: string, data: Record<string, unknown>): CliErrorDe
       'asks', 'options',
       // What an approval covers that changed since it was read (exact decisions design § 5.3, CONFLICT reason review_changed).
       'changed',
+      // The value to send as --covers now, for one read before the release that changed its shape (lenient writes plan M11).
+      'covers',
       // A reviewed playbook a write would leave (playbooks plan P4, INVALID_FIELD reason reviewed_playbook).
       'playbook',
       // A stopped task's stop and page (stop and silence plan M1).
       'stopped', 'url',
       // The part of a task's draft a refused save names, as it stands (attempts and drafts plan M6).
       'part',
-      // The parts a refused hand-in of the draft names, where the draft is, and the targets that moved (plan M8).
-      'parts', 'draft', 'moreChanged', 'moved',
+      // The parts a refused hand-in of the draft names, and where the draft is (plan M8).
+      'parts', 'draft', 'moreChanged',
       // The changes of a draft a finish may not write for its caller (plan M10).
       'changes',
       // The open follow-ups a hand-in left unanswered (one task per launch plan M3).
@@ -254,6 +257,8 @@ function refusalDetails(code: string, data: Record<string, unknown>): CliErrorDe
       'problem',
       // The unfinished tasks a task waits for, and how many more (tasks that wait plan M2).
       'waitsFor', 'moreWaitsFor',
+      // The yes a finishing task's files are written for (lenient writes plan part 1 M3).
+      'finish',
       // What a reopen would hold and ask, `asks` above (plan M12).
       'holds', 'moreHolds', 'moreAsks', 'notAsked', 'moreNotAsked',
       // The way back a `WAIT_CIRCLE` names, and the tasks too many others wait for (plan M3).
@@ -264,8 +269,8 @@ function refusalDetails(code: string, data: Record<string, unknown>): CliErrorDe
     // A per-call row limit's numbers sit at the top level; other codes keep their own `limit`.
     ...(code === 'TOO_MANY_ROWS' || code === 'ROWS_TOO_LARGE' ? { limit: data.limit, actual: data.actual } : {}),
     // So does a CSV import's bound on cells, rows or one row's bytes (`INVALID_CSV`).
-    // And the most attempts a task holds, parts its draft holds and saves it takes (plan M6), tasks it waits for and are in an agent's line.
-    ...(code === 'INVALID_CSV' || code === 'TOO_MANY_ATTEMPTS' || code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP' ? { limit: data.limit } : {}),
+    // And the most attempts a task holds, keys an agent has, parts a task's draft holds and saves it takes (plan M6), tasks it waits for and are in an agent's line.
+    ...(code === 'INVALID_CSV' || code === 'TOO_MANY_ATTEMPTS' || code === 'TOO_MANY_KEYS' || code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP' ? { limit: data.limit } : {}),
   });
 }
 

@@ -41,7 +41,7 @@ const LINK_REFUSALS = new Set(['NO_OPERATOR', 'NOT_PRIMARY_ACCOUNT', 'RUN_KEY_FO
 /** A refused `rip auth link`: the plain address is the way. */
 export const LINK_REFUSED_HINT = 'No link was made. The plain page address opens the page once the person signs in with their email.';
 
-/** `rip auth keys` — every key on the account: agents, keys made for hosts, connector grants. */
+/** `rip auth keys` — every agent on the account that is not retired (connected agents, hosts, chat apps, and those with no key), and each of its working keys. */
 export async function authKeysList(): Promise<void> {
   const { client } = requireAuthClient();
   const { data } = await client.get('/v0/auth/keys');
@@ -80,8 +80,8 @@ export async function authKeysCreate(options: { name?: string; workspace?: strin
 }
 
 /**
- * `rip auth keys rename <id> <name>` — give a key on the account another name. The server trims it
- * and refuses a name another live key holds, compared without case (`KEY_NAME_TAKEN`). No MCP twin.
+ * `rip auth keys rename <id> <name>` — give an agent on the account another name, by its id. The server trims it
+ * and refuses a name another working agent holds, compared without case (`KEY_NAME_TAKEN`). No MCP twin.
  */
 export async function authKeysRename(id: string, name: string): Promise<void> {
   const { client } = requireAuthClient();
@@ -90,21 +90,39 @@ export async function authKeysRename(id: string, name: string): Promise<void> {
 }
 
 /**
- * `rip auth keys revoke <id>` — disconnect the agent holding that key. When the key is the one this
- * CLI is using, say so: every later command will be refused until it signs in again.
+ * `rip auth keys revoke <id>` — end that key alone: what used it is disconnected, and its agent stays, with its
+ * tasks and its other keys. When the key is the one this CLI is using, say so: every later command will be refused
+ * until it signs in again.
+ *
+ * An agent's first key has the agent's own id, and the server takes that id from the agent itself for the key its call comes through (a
+ * released CLI signs out by it). So where this CLI is on a later key and the first still works, the id is refused here, with nothing ended.
  */
 export async function authKeysRevoke(id: string): Promise<void> {
   const { client } = requireAuthClient();
-  const ownId = await currentKeyId(client);
+  const agent = await callingAgent(client);
+  const own = agent?.keys ? agent.keys.find((key) => key.current)?.id : agent?.id;
+  const typed = id.toLowerCase();
+  if (own && typed === agent!.id && typed !== own && agent!.keys?.some((key) => key.id === typed)) {
+    throw new CliError(
+      'KEY_ID_SHARED',
+      `Nothing was revoked. ${typed} is this agent's id and also its first key's, and sent from here it would end this CLI's own key. To end this CLI's key: \`rip auth keys revoke ${own}\`. The first key is revoked on the Agents page, or from the program that uses it.`,
+    );
+  }
   const { data } = await client.delete(`/v0/auth/keys/${encodeURIComponent(id)}`);
-  outputSuccess({ ...data.data, ...(ownId === id ? { own_key: true } : {}) }, formatKeyRevoked);
+  // Where the key that ended has not the id typed, the server says what became of that one (`asked`). It still works only when this
+  // agent's own id was taken for the key of this very call, which is known so where the list could not be read.
+  const ownEnded = data.data.asked?.stillWorks === true || (own !== undefined && own === data.data.id);
+  outputSuccess({ ...data.data, ...(ownEnded ? { own_key: true } : {}) }, formatKeyRevoked);
 }
 
-/** The id of the key this CLI is using, best-effort: a failed lookup must not block a revoke. */
-async function currentKeyId(client: AxiosInstance): Promise<string | undefined> {
+/**
+ * The agent this CLI acts as and its working keys, best-effort: a failed lookup must not block a revoke. A server that names no keys
+ * gives the agent and its key one id.
+ */
+async function callingAgent(client: AxiosInstance): Promise<{ id: string; keys?: Array<{ id: string; current: boolean }> } | undefined> {
   try {
     const { data } = await client.get('/v0/auth/keys');
-    return (data.data.keys as Array<{ id: string; current: boolean }>).find((k) => k.current)?.id;
+    return (data.data.keys as Array<{ id: string; current: boolean; keys?: Array<{ id: string; current: boolean }> }>).find((agent) => agent.current);
   } catch {
     return undefined;
   }

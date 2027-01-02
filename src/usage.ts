@@ -1,4 +1,4 @@
-import { Argument, Command, type HelpContext, type Option } from 'commander';
+import { Argument, Command, Option, type HelpContext } from 'commander';
 import { CliError, refuseTogether } from './errors.js';
 
 /** One thing wrong with how a command was typed, as commander reports it (`commander.<x>`, or `tokenrip.<x>` for a pair `cli.ts` refuses). */
@@ -18,6 +18,7 @@ interface CommanderPrivate {
   _excessArguments(received: string[]): void;
   _checkNumberOfArguments(): void;
   _callParseArg(target: unknown, value: unknown, previous: unknown, message: string): unknown;
+  _findCommand(name: string): Command | undefined;
 }
 const Commander = Command as unknown as new (name?: string) => Command & CommanderPrivate;
 
@@ -54,6 +55,24 @@ export function inputsOf(source: Option | Argument): readonly string[] {
 }
 
 /**
+ * The old spelling of an option, still accepted, with a note naming `now`, and in no help. With `key` its value is
+ * the new option's own (`RipCommand.was`); without, it holds something else than the new one takes, under its own name.
+ */
+export class OldOption extends Option {
+  constructor(flags: string, readonly now: string, readonly key?: string) {
+    super(flags);
+    this.hideHelp();
+  }
+
+  override attributeName(): string {
+    return this.key ?? super.attributeName();
+  }
+}
+
+/** An option by the name it has today. */
+const nameToday = (option: Option): string => (option instanceof OldOption && option.key ? option.now : option.long ?? option.short!);
+
+/**
  * A command that keeps every usage problem and refuses them together, before its action (complete
  * refusals design § 5.7). Commander ends at the first. Each subcommand is one too; the problems are
  * kept on the root, which parses first. Help and the version still answer at once.
@@ -68,7 +87,11 @@ export class RipCommand extends Commander {
   /** The option or argument declared last: what `fills` and `local` speak of. */
   private declared?: Option | Argument;
   /** What was typed for each option (never its environment variable's value), by the name its `--no-` form shares. */
-  private readonly typed = new Map<string, string | boolean>();
+  private readonly typed = new Map<string, { option: Option; value: string | boolean }>();
+  /** On the root: a line for each old spelling typed, in order, until `takeNotes`. */
+  private readonly notes = new Set<string>();
+  /** The old names of this group's commands (`oldCommand`). */
+  private readonly oldCommands = new Map<string, { now: string; refused: readonly string[]; ending: string }>();
 
   override createCommand(name?: string): RipCommand {
     return new RipCommand(name);
@@ -76,7 +99,12 @@ export class RipCommand extends Commander {
 
   override addOption(option: Option): this {
     this.declared = option;
+    const key = option.attributeName();
+    const before: unknown = this.getOptionValue(key);
+    const source = this.getOptionValueSource(key);
     super.addOption(option);
+    // Commander gives a `--no-x` with no `--x` beside it the default true: an old one's key is the new option's, whose default stands.
+    if (option instanceof OldOption && option.negate) this.setOptionValueWithSource(key, before, source);
     // After commander's own listener, so a list is known by its value.
     this.on(`option:${option.name()}`, (value?: string | null) => this.keepTyped(option, value));
     return this;
@@ -87,18 +115,69 @@ export class RipCommand extends Commander {
    * keeps the last and drops the rest. The same value again is one value, and a list collects. No value is printed.
    */
   private keepTyped(option: Option, value?: string | null): void {
+    if (option instanceof OldOption) this.note(`${option.long} is now ${option.now}.`);
     // Given without its value: refused as that already.
     if (option.required && value == null) return;
     const name = option.attributeName();
     const now = option.negate ? false : Array.isArray(this.getOptionValue(name)) ? true : value ?? true;
     const before = this.typed.get(name);
-    this.typed.set(name, now);
-    if (before === undefined || before === now) return;
-    if (before === false || now === false) {
-      const long = option.long!.replace(/^--no-/, '--');
+    this.typed.set(name, { option, value: now });
+    if (before === undefined || before.value === now) return;
+    const today = nameToday(option);
+    if (before.value === false || now === false) {
+      const long = today.replace(/^--no-/, '--');
       return this.error(`error: give ${long} or ${long.replace('--', '--no-')}, not both`, { code: 'commander.conflictingOption' });
     }
+    if (before.option !== option) {
+      const old = option instanceof OldOption ? option : before.option;
+      return this.error(`error: ${today} and its old name ${old.long} were given different values: give ${today} once`, { code: 'tokenrip.repeatedOption' });
+    }
     this.error(`error: option '${option.flags}' was given more than once, with different values: give it once`, { code: 'tokenrip.repeatedOption' });
+  }
+
+  /**
+   * The option just declared had this name before: it still works, its value taken as the new one's, with a note on
+   * stderr. Only where both mean the same (`command-hints.ts` refuses the others). A `--x` is declared before its `--no-x`.
+   */
+  was(old: string): this {
+    const now = this.declared as Option;
+    const option = new OldOption(now.flags.replace(now.long!, old), now.long!, now.attributeName());
+    option.parseArg = now.parseArg;
+    this.addOption(option);
+    this.declared = now;
+    return this;
+  }
+
+  /**
+   * The command `now` of this group was called `old`, which still reaches it, with a note; not right before a word in
+   * `refused`. Further on such a word may be an option's value, so the note's `ending` names what is refused every time.
+   */
+  oldCommand(old: string, now: string, refused: readonly string[] = [], ending = '.'): this {
+    this.oldCommands.set(old, { now, refused, ending });
+    return this;
+  }
+
+  /** Commander looks up the word that names a command, and no other, so an old name is never an option's value or an argument. */
+  override _findCommand(name: string): Command | undefined {
+    const found = super._findCommand(name);
+    const old = found ? undefined : this.oldCommands.get(name);
+    // `args` starts with that word (or with `help` before it), then what follows it.
+    if (!old || old.refused.includes(this.args[1]!)) return found;
+    const path = this.path();
+    this.note(`${path} ${name} is now ${path} ${old.now}${old.ending}`);
+    return super._findCommand(old.now);
+  }
+
+  /** What to say of the old spellings typed, once: a line each. */
+  takeNotes(): string[] {
+    const { notes } = this.root();
+    const lines = [...notes];
+    notes.clear();
+    return lines;
+  }
+
+  private note(line: string): void {
+    this.root().notes.add(line);
   }
 
   override addArgument(argument: Argument): this {
@@ -220,6 +299,11 @@ export class RipCommand extends Commander {
     }
   }
 
+  /** This command as typed today: `rip task`. */
+  private path(): string {
+    return this.parent ? `${(this.parent as RipCommand).path()} ${this.name()}` : this.name();
+  }
+
   private root(): RipCommand {
     let at: Command = this;
     while (at.parent) at = at.parent;
@@ -283,13 +367,14 @@ export function optionFor(command: Command, field: string, path?: string, within
   return undefined;
 }
 
-/** The other option of a `--x` and `--no-x` pair, which share one value. */
+/** The other option of a `--x` and `--no-x` pair, which share one value. An old spelling of either is no pair of it. */
 function pairOf(command: Command, option: Option): Option | undefined {
-  return command.options.find((other) => other !== option && other.attributeName() === option.attributeName());
+  return command.options.find((other) => other !== option && !(other instanceof OldOption) && other.attributeName() === option.attributeName());
 }
 
-/** Whether the person gave this option (or its environment variable); of a pair, the one the value says. */
+/** Whether the person gave this option (or its environment variable), under its old name too; of a pair, the one the value says. */
 function wasGiven(command: Command, option: Option): boolean {
+  if (option instanceof OldOption && option.key) return false;
   const name = option.attributeName();
   const source = command.getOptionValueSource(name);
   if (source !== 'cli' && source !== 'env') return false;

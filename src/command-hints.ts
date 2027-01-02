@@ -27,11 +27,11 @@ export function listCommandsOnUnknown(program: Command): void {
 }
 
 /**
- * A renamed option stays unknown (no alias window: it is refused at once), and its refusal names the
+ * A renamed option whose new form means something else stays unknown, and its refusal names the
  * replacement: commander's `error: unknown option '--skip'` gains `--skip is now rip task cancel <id> [--reason <text>].` on its
- * own line. Only the message changes; it prints through `outputError` like every option error. Two
- * renames keep their old spelling as a hidden option instead (`--result-text`, `--task-id`: call
- * friction sweep plan P7).
+ * own line. Only the message changes; it prints through `outputError` like every option error. Where both
+ * mean the same, the old spelling works, with a note (`RipCommand.was`, `usage.ts`); two older ones work
+ * as hidden options with none (`--result-text`, `--task-id`: call friction sweep plan P7).
  */
 export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string, string>>): void {
   onUnknownOption(cmd, (option, message) => {
@@ -41,10 +41,10 @@ export function nameRenamedOptions(cmd: Command, renamed: Readonly<Record<string
 }
 
 /**
- * A renamed command stays unknown (no alias window), and its refusal names the replacement: commander's
- * `error: unknown command 'propose'` gains `propose is now submit.` on the line under it (above the group's
- * command list from `listCommandsOnUnknown`). Only the message changes; it prints through `outputError`
- * like every option error.
+ * A renamed command whose new form does something else stays unknown, and its refusal names the replacement:
+ * commander's `error: unknown command 'pin'` gains `pin is now rip workspace guide set <file>.` on the line under
+ * it (above the group's command list from `listCommandsOnUnknown`). Only the message changes; it prints through
+ * `outputError` like every option error. Where both do the same, the old name works (`RipCommand.oldCommand`, `usage.ts`).
  */
 export function nameRenamedCommands(group: Command, renamed: Readonly<Record<string, string>>): void {
   onUnknownCommand(group, (name, first, rest) => {
@@ -55,7 +55,7 @@ export function nameRenamedCommands(group: Command, renamed: Readonly<Record<str
 }
 
 /**
- * A removed command with no replacement stays unknown (no alias window), and its refusal says why: commander's
+ * A removed command with no replacement of the same meaning stays unknown, and its refusal says why: commander's
  * `error: unknown command '<name>'` loses its "(Did you mean …?)" guess (a near name would mislead) and gains
  * `line` under it, where `nameRenamedCommands` puts its line. Only the message changes.
  */

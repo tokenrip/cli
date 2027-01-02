@@ -1,4 +1,5 @@
 import { requireAuthClient } from '../auth-client.js';
+import { CliError } from '../errors.js';
 import { outputSuccess } from '../output.js';
 import { formatTeamCreated, formatTeamList, formatTeamDetails, formatTeamMemberAdded } from '../formatters.js';
 import { loadTeams, saveTeams, resolveTeam, syncTeamsFromResponse, setAlias, removeAlias } from '../teams.js';
@@ -55,6 +56,15 @@ export async function teamRemove(slugOrId: string, member: string): Promise<void
   const { client } = requireAuthClient();
   await client.delete(`/v0/teams/${encodeURIComponent(resolved)}/members/${encodeURIComponent(member)}`);
   outputSuccess({ ok: true });
+}
+
+/** `rip team set-role <team> <member> --role member|admin` — the owner alone may; the role is sent as typed and the server checks it. */
+export async function teamSetRole(slugOrId: string, member: string, options: { role?: string }): Promise<void> {
+  if (options.role === undefined) throw new CliError('INVALID_ARGUMENT', 'Pass --role member or --role admin');
+  const resolved = resolveTeam(slugOrId);
+  const { client } = requireAuthClient();
+  const { data } = await client.patch(`/v0/teams/${encodeURIComponent(resolved)}/members/${encodeURIComponent(member)}/role`, { role: options.role });
+  outputSuccess(data.data);
 }
 
 export async function teamLeave(slugOrId: string): Promise<void> {

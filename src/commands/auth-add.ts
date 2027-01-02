@@ -18,7 +18,8 @@ import {
   type StoredIdentity,
 } from '../identities.js';
 import { outputSuccess } from '../output.js';
-import { keyServerName, retireKey } from './auth-login.js';
+import { askKey } from '../sign-in-held.js';
+import { retireKey } from './auth-login.js';
 
 /** `POST /v0/auth/keys` 201. */
 type CreatedKey = { id: string; name: string; api_key: string };
@@ -57,7 +58,7 @@ export async function authAdd(name: string): Promise<void> {
   const nameSiblings: Array<{ key: string; apiKey: string; serverName: string }> = [];
   for (const entry of signInsForAccount(loadIdentities(), caller.accountId)) {
     if (entry.name !== undefined || !entry.apiKey) continue;
-    const serverName = entry.apiKey === caller.apiKey ? callerKeyName : (await keyServerName(apiUrl, entry.apiKey)) ?? '';
+    const serverName = entry.apiKey === caller.apiKey ? callerKeyName : (await askKey(apiUrl, entry.apiKey))?.name ?? '';
     nameSiblings.push({ key: signInKey(entry), apiKey: entry.apiKey, serverName });
   }
 

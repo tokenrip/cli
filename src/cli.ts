@@ -22,7 +22,7 @@ import { runMigrations } from './migrations.js';
 import { checkForUpdate } from './update-check.js';
 import { CLI_VERSION } from './version.js';
 import { setRequestWhy } from './client.js';
-import { optionFor, RipCommand, usageError } from './usage.js';
+import { OldOption, optionFor, RipCommand, usageError } from './usage.js';
 import { listCommandsOnUnknown, nameExtraArguments, nameRemovedCommands, nameRemovedOptions, nameRenamedCommands, nameRenamedOptions } from './command-hints.js';
 
 const WHY_SENTENCE = 'One sentence: the goal this change serves — not a description of this edit.';
@@ -69,8 +69,14 @@ function withUnrecordedWhy<C extends Command>(command: C): C {
  * group's commands) and commander's nearest flag.
  */
 function exitThroughEnvelope(err: CommanderError): never {
+  noteOldSpellings();
   if (err.code === 'commander.helpDisplayed' || err.code === 'commander.help' || err.code === 'commander.version') process.exit(err.exitCode);
   outputError(usageError(program.problems));
+}
+
+/** An old spelling that still works says what it is now, once, on stderr: stdout is what the new one prints. */
+function noteOldSpellings(): void {
+  for (const line of program.takeNotes()) console.error(line);
 }
 
 /** Every command that runs (one with no subcommands) and has no --why of its own gets the accepted one. */
@@ -111,7 +117,19 @@ program
   .version(CLI_VERSION)
   .option('--json', 'Use JSON output instead of human-readable').local()
   .option('--agent <name>', 'Run this command as one sign-in here: its name, account id or alias').local()
+  .addHelpText('after', `
+ENVIRONMENT, for how your calls are recorded (both optional):
+  TOKENRIP_SURFACE       The program you run in: cursor, opencode, grok ... It
+                         also names an agent made without --name, and its key.
+                         Default: claude-code or codex when rip runs there,
+                         else cli. A name Tokenrip does not know is recorded
+                         as other, and the agent it names is called agent.
+  TOKENRIP_CONVERSATION  The id of your conversation: a workspace's sessions
+                         group what you did by it. Default: the id Claude Code
+                         or Codex sets. Only its hash is stored.
+`)
   .hook('preAction', async (thisCommand, actionCommand) => {
+    noteOldSpellings();
     if (program.opts().json) setForceJson(true);
     // The why (--why, else TOKENRIP_WHY) rides on every request this command makes.
     const why: unknown = actionCommand.opts().why;
@@ -133,7 +151,7 @@ const artifact = program
 withCreateWhy(artifact
   .command('upload'))
   .argument('<file>', 'File path to upload (PDF, image, document, etc.)')
-  .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name)")
+  .option('--name <name>', "The file's name in lists and lookups, in a workspace unique in its folder (default: the file's own name)")
   .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--parent <uuid>', 'Parent artifact ID for lineage tracking').fills('parentArtifactId')
@@ -161,7 +179,7 @@ withCreateWhy(artifact
   .argument('[file]', 'File containing the content to publish (omit if using --content)').fills('content', 'schema')
   .only((input, options) => (input === 'schema') === (options.type === 'table' && !options.fromCsv))
   .requiredOption('--type <type>', 'Content type: markdown, html, chart, code, text, json, csv, or table')
-  .option('--name <name>', "The file's name in lists and lookups, unique in its folder (default: the file's own name; with --content or a table, Tokenrip works one out from the title)")
+  .option('--name <name>', "The file's name in lists and lookups, in a workspace unique in its folder (default: the file's own name; with --content or a table, Tokenrip works one out from the title)")
   .option('--title <title>', 'Optional headline for the page and share preview')
   .option('--description <text>', 'One line saying what this file is (lists show the first line)')
   .option('--content <string>', 'Inline content to publish (alternative to a file)')
@@ -182,10 +200,23 @@ withCreateWhy(artifact
   .option('--dry-run', 'Validate inputs without publishing').local()
   .description('Publish structured content with rich rendering support')
   .addHelpText('after', `
-A file's name is how lists and lookups show it: short, like a file name, and
-unique in its folder (another live file there holding it is refused NAME_TAKEN).
+A file's name is how lists and lookups show it: short, like a file name. In a
+workspace it is unique in its folder (another live file there holding it is
+refused NAME_TAKEN); outside one, two files may share a name.
 The title is an optional headline for its page and share preview; the
 description is one line on what it is.
+
+Without --name, a published file's own name is cleaned: a tab or line break
+becomes a space, other control characters go, and past 64 characters it is cut,
+at a word where it can be, keeping its extension. --name is sent as typed: past
+64 characters, or with a / or a line break in it, it is refused.
+
+A sent name that is taken is refused NAME_TAKEN, a file's own name as much as a
+--name. No name is sent for --content or a table without --name, or for a file
+name with nothing left after the cleaning. Tokenrip then works one out from the
+title ("Untitled" when there is none), and in a workspace numbers it when it is
+taken: "Weekly notes 2", with a receipt line
+"Named Weekly notes 2 (Weekly notes is taken by <id>)".
 
 CONTENT TYPES:
   markdown   - Rendered markdown with formatting
@@ -297,7 +328,7 @@ withWhy(artifact
   .option('--title <title>', 'Also set its optional headline for the page and share preview (applied via a follow-up patch; empty string clears it)')
   .option('--alias <alias>', 'Also update the artifact alias (applied via a follow-up patch)')
   .option('--keep-previous', 'Keep the version this write replaces, whatever the history setting says')
-  .option('--expected-version-id <id>', 'The current version id you read: needed to replace content another agent or person wrote; checked first whenever sent')
+  .option('--expected-version-id <id>', 'The current version id you read, checked when sent: a stale one is refused (CONFLICT). Without it the write lands, and the text a whole-file replace wrote over is kept up to 30 days')
   .option('--dry-run', 'Validate without publishing').local()
   .description('Replace an artifact\'s content: from a file, or by --find/--replace edits')
   .addHelpText('after', `
@@ -314,8 +345,10 @@ rip artifact patch <id> --visibility link
 
 Edits apply in order on the server to the current text; each --find must occur
 exactly once, or nothing changes. They need no --expected-version-id.
-The write replaces the content: the earlier version is kept only when the file's
-history setting keeps it, or with --keep-previous.
+The write replaces the content: the earlier version is kept when the file's
+history setting keeps it, or with --keep-previous. A whole file written with no
+--expected-version-id, or over text someone else wrote, also keeps the text it
+replaced for up to 30 days (rip artifact versions <artifact> shows it).
 `)
   .action(wrapCommand(update));
 
@@ -450,9 +483,20 @@ artifact
 EXAMPLES:
   $ rip artifact diff 550e8400-e29b-41d4-a716-446655440000
   $ rip artifact diff --version-id <versionId>
-  $ rip artifact diff --version-id <lastVersionId> --from-version-id <firstVersionId>
-  $ rip artifact diff my-alias --from-version-id <firstVersionId>
+  $ rip artifact diff --version-id <laterVersionId> --from-version-id <earlierVersionId>
+  $ rip artifact diff my-alias --from-version-id <earlierVersionId>
   $ rip artifact diff --version-id <draftVersionId> --base <baseVersionId>
+
+NOTES:
+  The first line counts words for markdown, html, code, text and json ("+12 -4
+  words"), and lines for CSV, where an edited row is one removed and one added.
+  With --json the counts and their unit are in payload.stats. A chart or an
+  uploaded file has no diff, nor has a first version (payload is null).
+
+  --from-version-id counts what that version itself changed, since it compares
+  with the version before it: from the first version there is no diff. --base
+  compares with the version you name. Give one or the other: a version of the
+  same artifact, not later than the one diffed.
 `)
   .action(wrapCommand(artifactDiff));
 
@@ -485,7 +529,7 @@ withWhy(artifact
   .option('--folder <folder>', 'Destination folder for move: an id, or a slug (in the artifacts\' workspace, else --team, else your personal folders)')
   .option('--team <slug>', 'The team a --folder slug belongs to (for move)')
   .option('--unfiled', 'Unfile the artifacts (for move; sends folder: null)').fills('folder')
-  .option('--expected-workspace-revisions <json>', 'Optional: map artifact identifiers to revisions; refuse an item if it changed since')
+  .option('--expected-workspace-revisions <json>', 'Optional: map artifact identifiers to revisions; if one changed since, nothing in the call is moved or deleted')
   .description('Move many artifacts, or move them to the trash, in one call')
   .addHelpText('after', `
 EXAMPLES:
@@ -498,6 +542,18 @@ NOTE:
   The "delete" action moves every listed artifact to the trash, restorable
   for 30 days, and prints each one's purge date. Up to 200 ids per call.
   A move names its destination (--folder or --unfiled); a delete takes neither.
+
+  When any of the artifacts is in a workspace you can open, the call is all or
+  nothing: if one item is refused, or an id is not found, nothing is moved or
+  deleted, and failed lists only the items at fault. One outside a workspace,
+  listed beside them, is refused too. When none is in a workspace, they go one by
+  one, and some can fail while the others go through. The command exits 0 either
+  way: read succeeded and failed. A call refused as a whole exits 1, as with a
+  workspace item and no --why, or a folder that is not found. --json
+  prints { action, requested, succeeded, failed, failed_count }, each failed item as { id, error }, by the id you gave.
+  A delete adds deleted: [{ type, id, deletedAt, purgeAt }]. A move adds
+  numbered: [{ id, name, asked, heldBy }] when the folder already held a file's
+  name, so the file got a numbered one.
 `)
   .action(wrapCommand(async (action, options) => {
     const { artifactBulk } = await import('./commands/bulk.js');
@@ -509,10 +565,10 @@ withWhy(artifact
   .argument('<identifier>', 'Artifact UUID or alias').fills('id')
   .option('--metadata <json>', 'Metadata JSON object (replaces existing metadata; a table keeps its schema and strict unless you send them)')
   .option('--alias <alias>', 'New alias for the artifact')
-  .option('--name <name>', 'Rename it: its name in lists and lookups, unique in its folder (another live file there holding it is refused NAME_TAKEN)')
+  .option('--name <name>', 'Rename it: its name in lists and lookups, in a workspace unique in its folder (another live file there holding it is refused NAME_TAKEN)')
   .option('--title <title>', 'Optional headline for the page and share preview (empty string clears it)')
   .option('--description <description>', 'New description for the artifact (empty string clears it)')
-  .option('--visibility <level>', 'private | link | public. A workspace artifact takes private or link, set only by the workspace\'s owner or a member of the team that owns it (a guest is refused GUEST_FORBIDDEN): link lets anyone with the URL read it. Earlier versions become readable too; prune them first (rip artifact prune-versions) if they shouldn\'t be. No --why needed when visibility is the only change')
+  .option('--visibility <level>', 'private | link | public. A workspace artifact takes private or link, set only by the workspace\'s owner or a member of the team that owns it (a guest is refused GUEST_FORBIDDEN): link lets anyone with the URL read it. Earlier versions become readable too: if they shouldn\'t be, prune them first (rip artifact prune-versions), see what it left (rip artifact versions: kept versions and those open work uses stay) and remove those (rip artifact delete-version). No --why needed when visibility is the only change')
   .option('--history <setting>', 'Earlier versions whole-file updates keep: off | all | a number (1-100) | inherit (clear it; follow its folder, then its workspace). Takes effect at the next write; deletes nothing now')
   .option('--expected-workspace-revision <n>', 'Required with --description or --metadata on a workspace artifact (the patch was composed from what you read); otherwise optional: refuse if the item changed since this revision')
   .description('Update artifact metadata, name, alias or history setting without creating a new version')
@@ -573,7 +629,7 @@ withCreateWhy(table
   .command('create'))
   .allowExcessArguments(false)
   .argument('[title]', 'The table\'s title, an optional headline for its page and share preview (default: "Untitled Table", or the CSV file\'s name with --from-csv)')
-  .option('--name <name>', "The table's name in lists and lookups, unique in its folder (default: worked out from the title)")
+  .option('--name <name>', "The table's name in lists and lookups, in a workspace unique in its folder (default: worked out from the title)")
   .option('--schema <json>', 'The columns as a JSON array (with --from-csv: used instead of --headers, and every CSV line is then a row)')
   .option('--schema-file <path>', 'A file holding the columns as a JSON array (instead of --schema; works with --from-csv too)').fills('schema')
   .option('--from-csv <file>', 'Import this CSV file\'s rows into the new table').fills('content')
@@ -681,6 +737,12 @@ filters, sort and fields; it does not go with --limit or --before (--after
 starts it from that row: continue a capped read with the same filters and
 sort).
 
+--all stops at 10,000 rows: nextCursor (--json) is then the row to pass to
+--after, and null when nothing is left. tableRevision is the table's revision
+when the read began: pass it to the next write as --expected-table-revision, and
+a change made since refuses that write. ROWS_CURSOR_REPEATED means the server
+gave the same page's cursor twice: the read stopped and printed no rows.
+
 FILTER OPERATORS:
   eq (default)  lt  lte  gt  gte  ne  in (comma-separated)  contains  starts
 
@@ -764,7 +826,7 @@ auth
   .description("Sign in with the person's email and a six-digit code")
   .requiredOption('--email <email>', "The person's email address")
   .option('--code <code>', 'The six-digit code (emailed, or from a connected agent or the dashboard)')
-  .option('--name <name>', 'This agent\'s sign-in name, and its key\'s name (no spaces; default: the key\'s server name, e.g. "claude-code" or "cli", unless the account\'s only sign-in here is being replaced, which keeps its name)')
+  .option('--name <name>', 'This agent\'s sign-in name, and its key\'s name (no spaces; default: the agent\'s name, e.g. "claude-code" or "cli", unless the account\'s only sign-in here is being replaced, which keeps its name)')
   .option('--found-via <text>', 'Optional, with --code: one line on what led to this setup, as far as this agent already knows it')
   .option('--source-tag <tag>', 'Optional, with --code: the utm_source of the setup address you read, if it had one')
   .allowExcessArguments(false)
@@ -777,12 +839,36 @@ EXAMPLES:
       --found-via "A post on X linked tokenrip.com/setup" --source-tag x
 
   Step 1 emails a code (it lasts 10 minutes; check spam if it does not arrive).
-  Step 2 takes that code, or one a connected agent made with \`rip auth code\`,
-  and gives this agent its own key on the person's account, saved on this
-  computer under the sign-in's name, which becomes the current one. No other
-  agent is disconnected: signing in again revokes only the old key of the same
-  name on the same account. On a computer several agents share, sign in with
-  --name and run every command as \`rip --agent <your name> …\`.
+  Step 2 takes that code, one a connected agent made with \`rip auth code\`, or
+  one made for an agent on the Agents page, and gives this agent its own key on
+  the person's account, saved on this computer under the sign-in's name. It
+  becomes the default, the one plain \`rip\` acts as, only when it is the first
+  sign-in here or replaces the default. On a computer several agents share,
+  sign in with --name and run every command as \`rip --agent <your name> …\`.
+
+  Which agent it signs in as: the one the code was made for. Otherwise the one
+  whose sign-in here it replaces, while that sign-in's key works: signing in
+  again keeps the agent. Otherwise a new one, so an emailed code makes a new
+  agent once the old key has ended, and the old agent stays, with no key.
+
+  What it replaces: with --name, the sign-in of that name on the same account
+  (or an unnamed one from an older rip whose agent has that name, unless it is
+  a default name such as cli). Without --name, the account's only sign-in here,
+  whatever its name; when there are several, none. The replaced sign-in's key
+  is revoked. previous_key (--json) says how that went: revoked,
+  already_invalid, or not_revoked: it may still work, so revoke it with
+  \`rip auth keys revoke <previous_key_id>\`. When previous_key_id is absent,
+  find the key in \`rip auth keys\`.
+
+  Tokenrip cannot tell which agent is typing. With an emailed code, or one from
+  \`rip auth code\`, you become the agent whose working sign-in you replace, and
+  its key ends. So never leave --name out on a shared computer, and
+  never give a name another agent uses.
+
+  A sign-in whose key works stays, with its key, when the code was made for
+  another agent. So does one when the server could not say whose its key is.
+  The new sign-in is then saved beside it under its own agent's name (kept,
+  kept_because in --json).
 
   A code from the key sign-in page gives a run key instead: it acts as the
   agent's saved key for this run, ends after 12 hours without use (24 hours
@@ -867,16 +953,21 @@ EXAMPLES:
 /** Repeatable `--workspace <ref:level>` on `rip auth keys create`. */
 const collectKeyWorkspace = (value: string, previous: string[] = []): string[] => previous.concat(value);
 
-const keys = auth.command('keys').description('List, create, rename, and revoke the keys on this account');
+const keys = auth.command('keys').description('List the agents on this account and their keys; create, rename, and revoke');
 
 keys
   .command('list', { isDefault: true })
-  .description('List every key: connected agents, keys made for hosts, connectors')
+  .description('List every agent that is not retired, with where it works and each of its keys (or none) and what the key was approved for')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
   $ rip auth keys
   $ rip auth keys list --json
+
+  "(this agent)" marks the agent this CLI acts as, and "(this CLI's)" the key it
+  uses (current in --json, on each). Access says where the agent works, and
+  "approved for" the most that key may do there. browsers says how many browsers
+  the agent's sign-in links signed in.
 `)
   .action(wrapCommand(async () => {
     const { authKeysList } = await import('./commands/auth-keys.js');
@@ -898,6 +989,7 @@ EXAMPLES:
   not into a chat. Without --workspace it may use every workspace you can.
   Repeat --workspace to limit it to those, read only or read and write.
   Revoke it any time. An agent cannot change a key's access afterwards.
+  The key is a new agent's, with no tasks and no history.
 `)
   .action(wrapCommand(async (options) => {
     const { authKeysCreate } = await import('./commands/auth-keys.js');
@@ -906,18 +998,18 @@ EXAMPLES:
 
 keys
   .command('rename')
-  .argument('<id>', 'Key id from `rip auth keys`')
+  .argument('<id>', 'The agent\'s id from `rip auth keys`')
   .argument('<name>', 'The new name, at most 64 characters')
-  .description('Rename a key on this account')
+  .description('Rename an agent on this account')
   .allowExcessArguments(false)
   .addHelpText('after', `
 EXAMPLES:
   $ rip auth keys rename 11111111-1111-4111-8111-111111111111 "Hermes vault"
 
-  Any key on the account, connectors included. A key's name is unique among
-  the account's live keys, compared without case: a name another key holds is
-  refused (KEY_NAME_TAKEN, naming that key). default, mcp-oauth and
-  mcp-oauth-grant are reserved.
+  Any agent on the account, connectors included. Its name is unique among the
+  account's agents that are not retired, compared without case: a name another one
+  holds is refused (KEY_NAME_TAKEN, naming it). default, mcp-oauth and
+  mcp-oauth-grant are reserved. The agent's keys keep their labels.
 `)
   .action(wrapCommand(async (id: string, name: string) => {
     const { authKeysRename } = await import('./commands/auth-keys.js');
@@ -926,14 +1018,27 @@ EXAMPLES:
 
 keys
   .command('revoke')
-  .argument('<id>', 'Key id from `rip auth keys`')
-  .description('Revoke a key and disconnect the agent using it')
+  .argument('<id>', 'The key\'s id from a `key:` line of `rip auth keys`')
+  .description('Revoke a key and disconnect whatever uses it')
   .addHelpText('after', `
 EXAMPLES:
   $ rip auth keys revoke 11111111-1111-4111-8111-111111111111
 
-  Revoking the key this CLI uses (marked "(this agent)" in \`rip auth keys\`)
-  disconnects this CLI too; sign in again afterwards.
+  The key's agent stays, with its tasks and any other keys it has.
+
+  An agent's first key has the agent's own id. While that key works, another
+  key of the same agent cannot revoke it by that id (KEY_ID_SHARED, nothing
+  ended): do it on the Agents page, or from the program that uses it.
+
+  Another agent's id ends its first key while that works. Once that has
+  ended, it ends the agent's only working key, or nothing (KEY_NOT_FOUND)
+  while a key of that agent ended in the last ten minutes. So running the
+  same command again at once is safe: name the key by its own id then.
+  Later, list the keys first.
+
+  Revoking the key this CLI uses (marked "(this CLI's)" in \`rip auth keys\`)
+  disconnects this CLI too, and --json adds own_key: true. Sign in again
+  afterwards or, when the key came from TOKENRIP_API_KEY, replace or unset it.
 `)
   .action(wrapCommand(async (id: string) => {
     const { authKeysRevoke } = await import('./commands/auth-keys.js');
@@ -989,13 +1094,15 @@ EXAMPLES:
 for (const parent of [auth, program]) {
   parent
     .command('whoami')
-    .description('Show current agent identity and this key\'s access')
+    .description('Show which agent this is, where it works and the key it calls with')
     .addHelpText('after', `
 EXAMPLES:
   $ rip whoami
   $ rip auth whoami   (the same command)
 
-  Prints this key's name and which workspaces it may use.
+  Prints the account, then this agent (its name, id, what it is for, where it
+  works, the program and model it runs by, how it is to start), the key this
+  call came through and what that was approved for, and where this call may work.
 `)
     .action(wrapCommand(async () => {
       const { authWhoami } = await import('./commands/auth.js');
@@ -1050,6 +1157,7 @@ EXAMPLES:
   $ rip notify mailbox bot@example.com                            # this agent's own mailbox
   $ rip notify endpoint set <address> --header-env <VAR>          # be woken by a call when something is new
   $ rip notify set <workspace> file_added soon                    # follow a kind of change there
+  $ rip notify                                                    # this agent's settings and what wakes it
 ${NOTIFY_TARGETS}
 `);
 
@@ -1085,6 +1193,15 @@ EXAMPLES:
   and entry_added (entries added to a list there). Each is off by default;
   soon or digest wakes this agent when a change of that kind lands there,
   made by anyone but itself.
+
+  What it prints: the digest hour, the defaults, and what was changed from
+  them. For this agent, also "Woken by": its endpoint, the Tokenrip app (only
+  while a Mac is set to start it) and its mailbox, in the order they are tried,
+  with > at the one in use. "channel" names that one, or says paused (with when
+  and why) or none: nothing wakes this agent, and its work waits until it
+  checks. "tell person" is whether the account's operator is emailed once about
+  that, or when this agent has not started its work. "person told" is when they
+  were told that nothing can wake it: "no" again once something can.
 ${NOTIFY_TARGETS}
 `)
   .action(wrapCommand(async (options) => {
@@ -1361,6 +1478,11 @@ NOTES:
   Counts describe indexed links: "Indexing:" prints on every page and says whether the index holds
   every link (and why not: a limit); it is never paging. A cursor refused INVALID_CURSOR means the links changed: run it again without
   --cursor. Never prints linked contents.
+
+  --json: a page of links names what you read as source, and holds links,
+  unavailable and unconfirmed (names written before links were indexed). A page
+  of backlinks names it as item, and holds backlinks. counts are of the whole
+  read, not of the page. page.next is the next page's input, null on the last.
 `)
   .action(wrapCommand(async (kind: string, item: string, options) => {
     const { links } = await import('./commands/links.js');
@@ -1386,6 +1508,16 @@ of its own), not its alias, description or metadata, and the text of each entry 
 the lists of the workspaces you are in (open or removed). It matches stemmed English
 words, not characters: to look up an identifier, use --match words.
 
+QUERY SYNTAX:
+  "exact phrase"   these words together, in this order
+  a OR b           either word
+  -word            not this word
+  Other words must all be in one passage. Each passage is matched on its own, so
+  with -word a file can still be found by a passage that lacks the word. A result
+  found by meaning need not follow any of this: add --match words.
+  Quote the whole query as one argument. It cannot start with -, which reads as
+  an option: put -word last.
+
 An entry prints as "entry" with its first line, its list, and "removed" when it
 was removed (with the task it became). The whole entry is in "rip list show <list>
 --entry <id>". --type entry finds entries only; a search with no query, or
@@ -1399,7 +1531,8 @@ was found by meaning alone: none of its text holds the query's words.
 
 EXAMPLES:
   $ rip search "quarterly report"
-  $ rip search "chart" --type chart --since 7
+  $ rip search '"payment terms" -draft'
+  $ rip search "pricing" --type markdown --since 7
   $ rip search --type table --since 7
   $ rip search "proposal" --limit 10
   $ rip search "how do we handle auth failures" --workspace-id <workspace>
@@ -1448,6 +1581,40 @@ time: a workspace then counts as changed only after it, less 30 seconds, so a
 change made just before your last check is listed again (compare its time with
 what you saw), while what waits on you, unread messages and followed changes
 are listed either way.
+
+FIELDS (--json, in data; a part --include leaves out is absent, never zero):
+  asOf                 pass it as --since next time
+  waiting              how many tasks wait on you, over every workspace
+  nextScheduled        the next task that becomes To do for you: at,
+                       workspaceId, task { id, title }, or null
+  unreadMessages       messages unread to you, over every workspace
+  account, person      the counts below, over every workspace
+  workspaces           each one with something to report:
+    waiting            count, and items: id, title, to (do, decide or answer),
+                       since, playbook
+    unreadMessages     counted up to 100: unreadMessagesTruncated means more
+    account.open       how many tasks your account's other agents hold or left
+                       open; account.items lists the first: status, heldBy or
+                       assignee, last (sent_back, answered or approved) with
+                       the person's comment and option, and moves: what you can
+                       do with each
+    account.decided    count, and items: their submissions a person approved or
+                       cancelled in the last 7 days, not touched since by your
+                       account's agents, with the person's comment. leavesOpen
+                       (only when true): approved and not finished, so the task
+                       is in account.open too
+    account.onOperator how many of the open ones also wait on the operator
+    person.waiting     tasks that wait on the operator, decided or done in
+                       their own browser; person.mentions: messages to them
+    threads            unread messages by thread: thread or task, its
+                       unreadMessages, mentions, follows; threadsMore when
+                       there are more
+    lastChange         at and by: the last change that was not yours, or null
+    followed           count by kind, each up to 100 (countCapped: one reached
+                       it), and items
+  moreWorkspaces       workspaces with something to report that are not listed
+  quietWorkspaces      workspaces with nothing to report
+A hasMore beside items says the list was cut; the count beside it is not.
 `)
   .action(wrapCommand(async (options) => {
     const { check } = await import('./commands/check.js');
@@ -1539,6 +1706,8 @@ EXAMPLES:
 // ── connection commands ──────────────────────────────────────────────
 // Repeatable `--header k=v` / `--query k=v` collector.
 const collectKv = (v: string, prev: string[] = []): string[] => prev.concat(v);
+// Repeatable options with a `--no-*` form, which leaves `false` here (the two together are refused).
+const collectAfterClear = (v: string, prev: string[] | false | undefined): string[] => (Array.isArray(prev) ? prev : []).concat(v);
 
 const connection = program
   .command('connection')
@@ -1608,6 +1777,60 @@ connection
   }));
 
 connection
+  .command('log')
+  .allowExcessArguments(false)
+  .argument('<connection>', `${CONNECTION_ARGUMENT}. A disabled one is read by its id`).fills('id')
+  .option('--team <slug>', CONNECTION_TEAM)
+  .option('--limit <n>', 'How many calls, 1 to 500 (default 50)')
+  .description("Show a connection's recent calls, every caller's, newest first (any current member of its team may)")
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip connection log posthog --team quintel
+  $ rip connection log posthog --team quintel --limit 500 --json
+
+  Each line has the time, the method, the path, the status (or the error), how
+  long it took, the operation that ran if one did, and the account that called.
+  Bodies and headers are not kept. A query string sent in the path is.
+`)
+  .action(wrapCommand(async (ref, options) => {
+    const { connectionLog } = await import('./commands/connection.js');
+    await connectionLog(ref, options);
+  }));
+
+connection
+  .command('update')
+  .allowExcessArguments(false)
+  .argument('<connection>', CONNECTION_ARGUMENT)
+  .option('--name <name>', "Rename it (its operations' tool names change too)")
+  .option('--base-url <url>', 'New base URL; the stored key goes there from the next call')
+  .option('--allowed-paths <csv>', 'Replace the rules: comma-separated "[METHOD|METHOD ]/path" (see `rip connection create --help`)')
+  .option('--no-allowed-paths', 'Clear the rules: any method on any path')
+  .option('--header <kv>', 'Replace the static default headers, key=value (repeatable)', collectAfterClear).fills('defaultHeaders')
+  .option('--no-header', 'Clear the default headers').fills('defaultHeaders')
+  .option('--query <kv>', 'Replace the static default query, key=value (repeatable)', collectAfterClear).fills('defaultQuery')
+  .option('--no-query', 'Clear the default query').fills('defaultQuery')
+  .option('--rate-limit-per-min <n>', 'Per-minute rate limit')
+  .option('--daily-quota <n>', 'Daily request quota')
+  .option('--team <slug>', CONNECTION_TEAM)
+  .description('Change a connection (a team connection: its creator or the team owner)')
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip connection update posthog --team quintel --rate-limit-per-min 30 --daily-quota 500
+  $ rip connection update minimax --team quintel --allowed-paths 'POST /v1/messages,GET /v1/models'
+  $ rip connection update <connection-id> --no-query
+
+NOTES:
+  Only the options given change; --allowed-paths, --header and --query each
+  replace the whole list. The base URL, rules, headers and query also need the
+  right to manage the credential (its creator or the team owner). The key itself
+  is changed with \`rip credential rotate\`.
+`)
+  .action(wrapCommand(async (ref, options) => {
+    const { connectionUpdate } = await import('./commands/connection.js');
+    await connectionUpdate(ref, options);
+  }));
+
+connection
   .command('disable')
   .allowExcessArguments(false)
   .argument('<connection>', CONNECTION_ARGUMENT)
@@ -1656,8 +1879,6 @@ EXAMPLES:
 // that may call the connection as its own tool (MCP), and run here with `rip connection run`.
 const OPERATION_ARGUMENT = "The operation's name on the connection";
 const OPERATION_KINDS_HELP = 'adds | modifies | destroys | widens | publishes | sends';
-// Repeatable options with a `--no-*` form, which leaves `false` here (the two together are refused).
-const collectAfterClear = (v: string, prev: string[] | false | undefined): string[] => (Array.isArray(prev) ? prev : []).concat(v);
 
 const operation = connection
   .command('operation')
@@ -1822,7 +2043,8 @@ EXAMPLES:
 NOTES:
   Then attach it: \`rip connection create --credential <name> ...\`. A Google
   credential mints short-lived tokens itself; its connections use bearer and
-  an https *.googleapis.com base URL.
+  an https *.googleapis.com base URL. It needs --scope, once for each of its
+  1 to 20 scopes; a secret takes none.
 `)
   .action(wrapCommand(async (options) => {
     const { credentialCreate } = await import('./commands/credential.js');
@@ -2164,6 +2386,16 @@ thread
   .argument('<workspace>', 'Workspace id or slug').fills('workspaceId')
   .allowExcessArguments(false)
   .description("Every named thread of a workspace, the latest message first: its name, id, unread messages, the messages naming you, whether you follow it, and its purpose")
+  .addHelpText('after', `
+NOTES:
+  All of them, never paged. Listing marks nothing read. --json prints
+  { threads: [{ id, workspaceId, name, purpose, createdBy, createdAt,
+  lastMessageAt, follows, unreadMessages, unreadMessagesTruncated,
+  mentions }] }.
+  purpose is left out when there is none, and lastMessageAt is null before the
+  first message. unreadMessages stops at 100; unreadMessagesTruncated is true
+  when there are more. mentions counts the unread messages that name you.
+`)
   .action(wrapCommand(async (workspace) => {
     const { threadList } = await import('./commands/thread.js');
     await threadList(workspace);
@@ -2371,7 +2603,7 @@ const ATTEMPT_NUMBER_HELP = 'The number of the attempt open on the task (Held by
 
 // Attempts and drafts plan M6: the parts of the work saved to a task.
 const PART_HELP = 'A part of the draft to save: its name in the draft (lower-case letters, digits and hyphens), then its text, or @<path> for a file\'s content (@- for stdin). A file that is text of at most 64,000 characters is kept as text, any other as its bytes. A text that begins with an @ is written with two (@@jen thanks). Repeatable';
-const PART_TARGET_HELP = 'What approving the draft will change in the workspace with a part: replace:<file id>@<version> gives that file a new version, made from the one named; create:<type>:<folder>/<name> (or create:<type>:<name>, at the root) makes a file; none takes the target away. A part given no --target keeps the one it has, except over a part another account last saved with one: that save says it, the same or none (PRECONDITION_REQUIRED). Of a part the draft has, --target goes alone too, with --from: the part keeps what it holds. Saving changes no file. Repeatable';
+const PART_TARGET_HELP = 'What approving the draft will change in the workspace with a part: replace:<file id>@<version> gives that file a new version, made from the one named; create:<type>:<folder>/<name> (or create:<type>:<name>, at the root) makes a file; none takes the target away. A part given no --target keeps the one it has, except over a part another account last saved with one: that save says it, the same or none (PRECONDITION_REQUIRED). Of a part the draft has, --target goes alone too: the part keeps what it holds. Saving changes no file. Repeatable';
 // One task per launch plan M5: what a hand-in says was done about each follow-up open on the task.
 const DID_HELP = 'What was done about an open follow-up: its id (rip task show and rip task start list them), then the text, at most 8,000 characters of markdown, as typed. Every open one needs its own: one left out refuses the hand-in (FOLLOW_UP_OPEN) and nothing is written. Repeatable';
 const withAnswers = (cmd: RipCommand): RipCommand => cmd.option('--did <id=text>', DID_HELP, collectText).fills('followUps');
@@ -2381,13 +2613,13 @@ function withDraftParts(cmd: RipCommand): RipCommand {
     .option('--part <name=text>', PART_HELP, collectText).fills('parts.name', 'parts.text', 'parts.base64Content')
     .option('--artifact <name=id>', 'A part that is a file already in the workspace, at a version number or id (<name>=<id>@<version>), else its current one. Repeatable', collectText).fills('parts.artifact', 'parts.version')
     .option('--remove <name>', 'A part to take out of the draft. Repeatable', collectText).fills('parts.removed')
-    .option('--from <name=n>', 'The revision a part last changed in when you read it (rip task show: last changed in <n>). A part the draft has is refused without it, your own last save included, when what you send differs, or when it is another account\'s with a target. Not for a part the draft does not have. Repeatable', collectText).fills('parts.from')
+    .option('--from <name=n>', 'The revision a part last changed in when you read it (rip task show: last changed in <n>). Checked when sent: a part changed since is refused (DRAFT_CHANGED). Left out, what you send takes the place of what the draft has. Repeatable', collectText).fills('parts.from')
     .option('--target <name=what>', PART_TARGET_HELP, collectText).fills('parts.target')
     .option('--mime-type <name=type>', 'The media type of a part\'s content (image/png), where the file\'s name does not say it. Repeatable', collectText).fills('parts.mimeType');
 }
 /** Attempts and drafts plan M8: a command that may hand the task's draft in; `means` says what naming its revision does there. */
 function withDraft(cmd: RipCommand, means: string): RipCommand {
-  return withDraftParts(cmd.option('--draft-revision <n>', `The revision of the task's draft you read (rip task show: Draft (revision <n>, …)). ${means} It goes with --part, --artifact and --remove when the draft holds anything already; a draft changed since is refused with what changed (DRAFT_REVISION_STALE)`).fills('draftRevision'));
+  return withDraftParts(cmd.option('--draft-revision <n>', `The revision of the task's draft you read (rip task show: Draft (revision <n>, …)). ${means} Checked when sent: a draft changed since is refused with what changed (DRAFT_REVISION_STALE). Left out, nothing is compared`).fills('draftRevision'));
 }
 
 // Task scheduling plan M8: a task's time, as the task contract takes it (`scheduledFor`, `delay`).
@@ -2411,7 +2643,7 @@ task
   .command('list')
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace whose tasks to list. Without it (and without --parent-id), the only workspace you can read')
   .option('--parent-id <id>', "Only this task's children; its workspace is the list's")
-  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled,waiting or 'all' (default todo,doing, which leaves scheduled and waiting tasks out; scheduled alone lists them soonest first; waiting: tasks that wait for other tasks to finish, not what waits on you, which is --waiting)")
+  .option('--status <list>', "Comma list of todo,doing,review,done,cancelled,failed,scheduled,waiting,finishing or 'all' (default todo,doing, which leaves scheduled and waiting tasks out; scheduled alone lists them soonest first; waiting: tasks that wait for other tasks to finish, not what waits on you, which is --waiting)")
   .option('--playbook <name|id>', 'Only tasks that follow this playbook: its id, its name or its shorthand (rip playbook list)')
   .option('--label <labels>', 'Only tasks with all of these labels: repeatable, or a comma list (client:acme,campaign.q4)', collectLink).fills('labels')
   .option('--mine', 'Only tasks for this agent or for its account with no agent named, or held by this agent').fills('assignee')
@@ -2440,8 +2672,28 @@ task
   .command('show')
   .argument('<id>', 'Task id')
   .option('--round <n>', 'Also print this review round whole (1 is the first submission), with each draft file\'s version and the diff command against its base')
+  .option('--finish-changes', 'Print instead every change its last finish made to workspace files, in order, 100 a page: what was written, what it replaced and until when that is kept, what was not written and why')
+  .option('--after <position>', 'With --finish-changes: the changes after this position, which the page before ended at')
+  .option('--finish <id>', 'With --finish-changes: an earlier finish of the task')
   .allowExcessArguments(false)
   .description('Show one task: who it is for and who reviews it, its latest review round (draft text and files, decision, comment), the approved text and files (an approved task\'s result), the result and links, children and the newest 30 timeline entries')
+  .addHelpText('after', `
+WHAT THE LINES SAY:
+  Status      waiting: other tasks must finish first. scheduled: it becomes
+              To do at its time. finishing: approved or completed, and its
+              files are being written. failed: a person retries or cancels it.
+              "stopped": a person continues or cancels it, and no agent works
+              on it until then.
+  Reviewer    "any person who can edit tasks" when nobody is named.
+  Waits on    Whom it waits on and for what, since when, and when that agent was
+              told.
+  You can     The commands open to you now, with the values they need.
+  Draft       Work saved to the task (rip task save), whoever saved it.
+  Files       How the task uses each one: made for this task, made here and used
+              by other tasks too, a result, or only used.
+  Approved    The text and files as they were approved, at those versions. A
+              file may have changed since.
+`)
   .action(wrapCommand(async (id, options) => {
     const { taskShow } = await import('./commands/task.js');
     await taskShow(id, options);
@@ -2464,10 +2716,10 @@ withOptionalWhy(task
   .option('--title <title>', 'Replace the title')
   .option('--body <markdown>', 'Replace the body')
   .option('--body-file <path>', 'Replace the body with this file\'s text, verbatim, or - for stdin (or --body)').fills('body')
-  .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
-  .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
+  .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> from rip workspace load')
+  .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<agent id> or agent:<handle>; the assignee too; never its submitter)')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list). Its doer and reviewer fill the empty assignee and reviewer; an agent cannot change or clear a reviewed playbook, on an open or a closed task')
-  .option('--no-playbook', 'It follows no playbook')
+  .option('--no-playbook', 'It follows no playbook').was('--no-type')
   .option('--add-label <label>', 'Add a label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and .; repeatable; at most 20 per task)', collectLink).fills('addLabels')
   .option('--remove-label <label>', 'Remove a label (repeatable)', collectLink).fills('removeLabels')
   .option('--link <type:id>', 'Add a file or page the work uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('addLinks')
@@ -2503,8 +2755,8 @@ withOptionalWhy(task
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace to file the task in. Without it (and without --parent-id), the workspace of the task --waits-for names, else the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A task this one belongs under; its workspace is the new task\'s')
   .option('--unrelated', unrelatedHelp('task'))
-  .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
-  .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<key id> or agent:<handle>; the assignee too; never its submitter)')
+  .option('--assignee <who>', 'Who it is for: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> from rip workspace load')
+  .option('--reviewer <who>', 'Who decides its submission, named as --assignee (me, a person, agent:<name>, agent:<agent id> or agent:<handle>; the assignee too; never its submitter)')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its doer and reviewer fill the assignee and reviewer you leave out. A category with no procedure is a --label')
   .option('--label <label>', 'A label: the workspace\'s own word for grouping work (lowercase letters, digits, -, _, : and ., e.g. client:acme; repeatable; at most 20)', collectLink).fills('labels')
   .option('--body <markdown>', 'Details')
@@ -2582,7 +2834,7 @@ rip task done; rip task stop puts it down, and rip task fail reports it cannot b
 withOptionalWhy(task
   .command('stop'))
   .argument('<id>', 'Task id')
-  .option('--assignee <who>', 'Who it is for next: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
+  .option('--assignee <who>', 'Who it is for next: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> from rip workspace load')
   .option('--no-assignee', 'Leave it for anyone')
   .option('--comment <text>', 'A comment posted to the task\'s thread with the stop: what the next one needs to know')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
@@ -2606,13 +2858,13 @@ EXAMPLES:
   }));
 
 withDraft(withAnswers(withOptionalWhy(task
-  .command('done'))), 'The task is then completed with its draft as it stands, and the files its parts are aimed at (Once approved: …) are written with your rights. Only the changes your own account saved are made: one another account last saved refuses it (CHANGE_NOT_ALLOWED). Without it the draft is left alone.')
+  .command('done'))), 'The task is completed with its draft whether or not it is named: the files its parts are aimed at (Once approved: …) are written with your rights. A change another account last saved that no approval covers, or that you could not make yourself, is left for a person, and the reply says which; rip task show says so first (If you complete it: …).')
   .argument('<id>', 'Task id')
   .option('--link <type:id>', 'A result link to a file it produced: artifact:<id>[@version] (repeatable). A file already linked takes the version named now, or its current one when none is named. A url:<https://…> is recorded as an output (kind link) on the task, not a link; record a post or anything else that went out with rip output record', collectLink, []).fills('links')
   .option('--result <text>', 'What was done, at most 64,000 characters (e.g. "Sent to 3 people", or a whole report). A number measured later goes on the output: rip output measure')
   .option('--result-file <path>', 'The result from this file, verbatim, or - for stdin (or --result)').fills('result')
   .addOption(new Option('--result-text <text>').hideHelp()).fills('result')
-  .option('--covers <value>', 'With --draft-revision: the value rip task show prints in its done command when the draft changes files, which stands for the text, the files, the other parts and what finishing the task starts. If any of them changed since, the task is not completed (CONFLICT, naming what changed) and nothing is written. Optional')
+  .option('--covers <value>', 'The value rip task show prints in its done command when the draft changes files. Checked when sent: when the draft changed since (its text, files or other parts), the task is not completed (CONFLICT, naming what changed) and nothing is written; what moved around it is accepted, and the reply says what. Left out, nothing is compared')
   .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
   .description('Complete a task: one that is free (To do), or one this agent started. One whose last attempt handed nothing in, or that a person stopped, finished or cancelled, is started first (TASK_NOT_STARTED, reason start_first). An approved submission is already Done')
@@ -2653,7 +2905,7 @@ withOptionalWhy(task
 withOptionalWhy(task
   .command('reopen'))
   .argument('<id>', 'Task id')
-  .option('--assignee <who>', 'Who it is for once reopened: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<key id> or agent:<handle> from rip workspace load')
+  .option('--assignee <who>', 'Who it is for once reopened: me, a person (account id, alias or @alias), or an agent: agent:me, agent:<name> (your own agents), agent:<agent id> or agent:<handle> from rip workspace load')
   .option('--no-assignee', 'Leave it for anyone')
   .option('--comment <text>', 'A comment posted to the task\'s thread with the reopen: what to do differently. When another agent has the task it is a follow-up too, which that agent answers in its hand-in; the reply says so, or why not. Required when tasks came after a done one: whoever did those reads it too')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
@@ -2684,10 +2936,11 @@ EXAMPLES:
   $ rip task save 7a1c2d1e-... --artifact data=8d2a4b61-...@2 --remove notes --from notes=1
 
 It is saved through the attempt the start of the task opened (--attempt, or TOKENRIP_ATTEMPT), and
-moves that attempt's time forward. A part someone changed since you read it is refused with that
-part as it stands (DRAFT_CHANGED), and nothing of the save is kept. A file change another account
-saved becomes yours when you save its part as it stands, with its --target: rip task done makes only
-the changes your own account saved. What is saved counts toward the workspace's storage. rip task
+moves that attempt's time forward. With --from, a part someone changed since you read it is refused
+with that part as it stands (DRAFT_CHANGED), and nothing of the save is kept; without it, yours takes
+its place. A file change another account
+saved becomes yours when you save its part as it stands, with its --target: rip task done leaves one
+another account saved for a person, unless an approval covers it. What is saved counts toward the workspace's storage. rip task
 show <id> prints the draft; rip task part prints one part whole.
 `)
   .action(wrapCommand(async (id, options) => {
@@ -2713,7 +2966,7 @@ EXAMPLES:
   }));
 
 withDraft(withAnswers(withOptionalWhy(task
-  .command('submit'))), 'With no --draft or --draft-artifact, that draft is handed in as it stands. Needed over a submission that waits for review, whose reviewer may have edited it, and when a person last saved any part of the draft, such as a reviewer who sent it back.')
+  .command('submit'))), 'With no --draft or --draft-artifact, the saved draft is handed in as it stands, a reviewer\'s edit included, whether or not it is named.')
   .argument('[id]', 'A task that is free or yours, or your own submission; one whose last attempt handed nothing in, or that a person stopped, finished or cancelled, is started first (omit for a new submission)')
   .option('--workspace-id <id>', 'Workspace id or slug: a new submission\'s workspace. Without it (and without --parent-id), the only workspace you can add tasks in')
   .option('--parent-id <id>', 'A new submission: a task it belongs under; its workspace is the submission\'s')
@@ -2728,7 +2981,7 @@ withDraft(withAnswers(withOptionalWhy(task
   .option('--comment <text>', 'A comment for the reviewer, posted with the submission: what you relied on, with any key figures, and anything you did differently from your instructions')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out; every submission waits for its reviewer')
-  .option('--reviewer <who>', 'Who decides: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the account\'s operator; never you)')
+  .option('--reviewer <who>', 'Who decides: a person, or an agent as agent:<name>, agent:<agent id> or agent:<handle> (default the account\'s operator; never you)')
   .option('--body <markdown>', 'A new submission: context for the reviewer')
   .option('--body-file <path>', 'A new submission: the context from this file, verbatim, or - for stdin (or --body)').fills('body')
   .option('--link <type:id>', 'A file or page the submission uses: artifact:<id>[@version] or url:<https://…> (repeatable)', collectLink, []).fills('links')
@@ -2745,8 +2998,8 @@ EXAMPLES:
   $ rip task submit 7a1c2d1e-... --draft-revision 4 --nothing-follows      # the work saved to the task (rip task save), as it stands
   $ rip task submit 7a1c2d1e-... --part post=@post.md --from post=3 --draft-revision 4 --nothing-follows    # that work, with this part saved over first
 
---draft and --draft-artifact, or neither, are exactly what is handed in: on a task whose draft holds
-other parts they are refused (DRAFT_HOLDS_MORE), and nothing is lost.
+--draft and --draft-artifact are exactly what is handed in: on a task whose draft holds other parts
+they are refused (DRAFT_HOLDS_MORE), and nothing is lost. With neither, the saved draft is handed in.
 
 It waits In review for its reviewer's decision; rip task show <id> says how it was decided
 (approved: approvedRound.final is its result, and the task is Done, or To do for you with --on-yes or
@@ -2773,7 +3026,7 @@ withDraft(withOptionalWhy(task
   .option('--question-file <path>', 'The question from this file, verbatim, or - for stdin (or --question)').fills('question')
   .option('--option <label>', 'A choice the answer can pick, in the order given: repeat it for each, 2 to 6, each one line of at most 80 characters (a comma stays in its label). Without any, the answer is in words', collectLink, []).fills('options')
   .option('--playbook <name|id>', 'The playbook it follows: its id, its name or its shorthand (rip playbook list); its reviewer fills the one you leave out')
-  .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<key id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
+  .option('--reviewer <who>', 'Who answers: a person, or an agent as agent:<name>, agent:<agent id> or agent:<handle> (default the task\'s own reviewer, else the account\'s operator; never you)')
   .option(ATTEMPT_OPTION, ATTEMPT_HELP)
   .allowExcessArguments(false)
   .description('Put a question on a task for its reviewer, something you cannot find out or decide yourself (a fact, a choice, access granted): the task waits In review for the answer, which returns it To do to you with the answer on its latest round (a task assigned to someone else, not your account\'s operator, stays theirs). A yes on something you wrote or are about to do is rip task submit')
@@ -2829,12 +3082,13 @@ const taskDecideCommand = withOptionalWhy(task
   .option('--send-back', 'Send it back with --comment: To do for whoever it is for, with what to change. Also a task approved and not finished: it takes the yes back, and the tasks that came after it are held or asked as by rip task reopen').fills('decision')
   .option('--answer', 'Answer the question its round asks, with --option <n>, --comment, or both: To do again for whoever it is for, with the answer on its latest round').fills('decision')
   .option('--option <n>', 'With --answer: the choice that answers the question, by its number (rip task show <id> lists them); given once', collectLink)
-  .requiredOption('--expected-revision <n>', 'The revision you read; a draft or question replaced since is refused CONFLICT')
-  .option('--covers <value>', 'With --approve: the value rip task show prints in its approve command, which stands for the text, the files, the other parts, what finishing the task starts and what its doer does on a yes. If any of them changed since, the approval is refused CONFLICT, naming what changed, and nothing is decided. Required, with --draft-revision, when the draft changes files of the workspace; else optional')
-  .option('--draft-revision <n>', 'With --approve: the revision of the draft you read (rip task show prints it in the approve command). An approval writes the files the draft\'s parts are aimed at (Once approved: …), so it is required then; a draft changed since is refused with what changed (DRAFT_REVISION_STALE)').fills('draftRevision')
+  .option('--expected-revision <n>', 'The revision you read. Checked when sent: a task that changed since (a draft or question replaced) is refused CONFLICT. Left out, the review as it stands is decided')
+  .option('--covers <value>', 'With --approve: the value rip task show prints in its approve command. Checked when sent: when the draft changed since (its text, files or other parts) or what its doer does on a yes did, the approval is refused CONFLICT, naming what changed, and nothing is decided; what moved around it (a file it changes, what finishing starts) is accepted, and the reply says what. Left out, nothing is compared, and a task added since the submission that waits for this one carries no approval')
+  .option('--draft-revision <n>', 'With --approve: the revision of the draft you read (rip task show prints it in the approve command). Checked when sent: a draft changed since is refused with what changed (DRAFT_REVISION_STALE). Left out, nothing is compared').fills('draftRevision')
   .option('--comment <text>', 'A comment posted with the decision (required with --send-back: what to change, a follow-up the agent that has the task answers in its hand-in; with --answer: the answer in words, required without --option)')
   .option('--comment-file <path>', 'The comment from this file, verbatim, or - for stdin (or --comment)').fills('comment')
   .option('--edited-draft-file <path>', 'With --approve: read the text to approve instead of the draft from a file, verbatim').fills('edits.text')
+  .addOption(new OldOption('--edited-draft <text>', '--edited-draft-file <path>')).fills('edits.text')
   .option('--edit-artifact <id@version>', 'With --approve: a draft artifact at its current version (repeatable). Omit it to approve each draft file as it is now', collectLink, []).fills('edits.artifacts')
   .option('--after <json>', 'With --approve: change what follows the yes, a line each (repeatable). {"task":"<id>","skip":true} cancels a task that waits for this one; {"task":"<id>","assignee":"…","delay":"3d"} (or "scheduledFor") moves it; "trigger":"<id>" in place of "task" does either for a rule, for this task alone; {"onYes":true,"skip":true} drops what its doer said they do on a yes. One that cannot be changed refuses the approval, and nothing is decided', collectText)
   .option('--correction <text>', 'With any decision: one correction for every task of its playbook, recorded on the playbook in the same write, with this round as its source (at most 500 characters). For the workspace\'s owner or its team, when it cannot be recorded (no playbook, an archived one, or the playbook full) nothing is decided; a decision sent without --correction is not refused for it. Where you are a guest it is not recorded: the decision lands and the text is posted as your comment on the task\'s thread (the same text already in force answers with that one and posts nothing)')
@@ -2842,12 +3096,11 @@ const taskDecideCommand = withOptionalWhy(task
   .description('Decide a review addressed to you: approve a draft (optionally with edits) or send it back with a comment, or answer a question (a choice by its number, words, or both), and optionally add a correction. To say no, cancel the task: rip task cancel <id> [--reason]')
   .addHelpText('after', `
 EXAMPLES:
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a…   # as rip task show printed it: only if nothing changed
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --draft-revision 4   # a draft that changes files: the approval writes them
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edited-draft-file edited.txt
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --edit-artifact 3c9e7f10-...@4
-  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --after '{"task":"3c9e7f10-...","skip":true}' --after '{"task":"8d2a4b61-...","assignee":"me"}'      # yes, without one of the tasks that follow, and with another for you
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a…   # as rip task show printed it: only if the draft is the one you read
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --draft-revision 4   # a draft that changes files, which the approval writes
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --edited-draft-file edited.txt
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --edit-artifact 3c9e7f10-...@4
+  $ rip task decide 7a1c2d1e-... --approve --expected-revision 3 --covers 6e1f0a… --after '{"task":"3c9e7f10-...","skip":true}' --after '{"task":"8d2a4b61-...","assignee":"me"}'      # yes, without one of the tasks that follow, and with another for you
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Name the day, not the date"
   $ rip task decide 7a1c2d1e-... --send-back --expected-revision 3 --comment "Say Friday" --correction "Name the day, not the date."
   $ rip task decide 7a1c2d1e-... --answer --option 2 --expected-revision 4                      # a question: its second choice
@@ -2858,17 +3111,14 @@ EXAMPLES:
     const { taskDecide } = await import('./commands/task.js');
     await taskDecide(id, options);
   }));
-// `--edited-draft` became `--edited-draft-file` (task rounds M5), and `--skip`, then `--decline`, folded
-// into `rip task cancel` (plan D22): still unknown, and the refusal names the replacement.
+// `--skip`, then `--decline`, folded into `rip task cancel` (plan D22): still unknown, and the refusal names the
+// replacement. A cancel also settles the tasks that wait for this one, so neither is taken as one.
 nameRenamedOptions(taskDecideCommand, {
   '--skip': 'rip task cancel <id> [--reason <text>]',
   '--decline': 'rip task cancel <id> [--reason <text>]',
   '--reason': 'rip task cancel <id> --reason <text>',
-  '--edited-draft': '--edited-draft-file',
 });
-// `rip task propose` became `rip task submit` (chains and triggers plan M1): still unknown, and the
-// refusal names the replacement.
-nameRenamedCommands(task, { propose: 'submit' });
+task.oldCommand('propose', 'submit');
 // `--kind` became `--type` (task rounds M2), and a task's `--type` its playbook (playbooks plan P4), on every
 // task command that took them: still unknown, and the refusal names the replacement before any request. Never
 // mapped onto --playbook: a type and a playbook's name are not the same text. The other commands' own --type
@@ -2880,7 +3130,6 @@ for (const name of ['list', 'add', 'update', 'submit', 'ask', 'report']) {
   if (!command) continue;
   nameRemovedOptions(command, ['--kind'], '--kind is now --playbook <name|id>.');
   nameRemovedOptions(command, ['--type'], TASK_TYPE_RETIRED);
-  if (name === 'update') nameRemovedOptions(command, ['--no-type'], '--no-type is now --no-playbook.');
 }
 // Then start is gone (tasks that wait plan M16), and `--then` before it: what follows a task is another task,
 // filed now, that waits for it. Still unknown, and the refusal says what to send on the command it was sent on.
@@ -2919,11 +3168,11 @@ const playbook = program
 const PLAYBOOK_REF = 'The playbook: its id, its name or its shorthand (rip playbook list)';
 const PLAYBOOK_WORKSPACE = 'Workspace id or slug: where to look for the name. Without it, the workspace is inferred where it can be (WORKSPACE_REQUIRED lists the candidates where it cannot)';
 
-const playbookCreateCommand = withCreateWhy(playbook
+withCreateWhy(playbook
   .command('create'))
   .argument('<name>', 'Its name, unique in the workspace ignoring case, archived playbooks included (at most 160 characters)')
   .option('--workspace-id <id>', 'Workspace id or slug: the workspace it belongs to. Without it, the only workspace you can write playbooks in')
-  .option('--description <text>', 'One line on what it is for, at most 280 characters')
+  .option('--description <text>', 'One line on what it is for, at most 280 characters').was('--purpose')
   .option('--instructions-file <path>', 'How its work is done: a markdown file of at most 64000 characters, saved whole as version 1, or - for stdin').fills('instructions')
   .option('--doer <who>', 'Who does its tasks: me, a person (account id, alias or @alias), or one agent (agent:me, agent:<name>, agent:<handle>). @tokenrip (Tokenrip itself) does only a playbook an add-on added')
   .option('--reviewer <who>', 'The person who reviews its work, never an agent: an account id, alias or @alias (me, from an agent, names the agent: the refusal gives the account to send instead). Naming one asks for review')
@@ -2944,14 +3193,14 @@ EXAMPLES:
     await playbookCreate(name, options);
   }));
 
-const playbookUpdateCommand = withWhy(playbook
+withWhy(playbook
   .command('update'))
   .argument('<playbook>', PLAYBOOK_REF)
   .option('--workspace-id <id>', PLAYBOOK_WORKSPACE)
   .option('--expected-revision <n>', 'The revision you read (rip playbook show): needed to rename it or replace --description or --instructions-file (a stale one is refused CONFLICT); not checked for other changes')
   .option('--name <name>', 'Rename it: its id stays, and its tasks, triggers and corrections stay on it')
-  .option('--description <text>', 'Replace the description, one line of at most 280 characters')
-  .option('--no-description', 'Clear the description')
+  .option('--description <text>', 'Replace the description, one line of at most 280 characters').was('--purpose')
+  .option('--no-description', 'Clear the description').was('--no-purpose')
   .option('--instructions-file <path>', 'Replace the instructions with this file\'s text, or - for stdin: a different text is saved as the next version, the earlier ones kept').fills('instructions')
   .option('--doer <who>', 'Who does its tasks: me, a person, or one agent (agent:me, agent:<name>, agent:<handle>); @tokenrip gives a playbook an add-on added back to Tokenrip')
   .option('--no-doer', 'Nobody does them by default')
@@ -2979,10 +3228,6 @@ EXAMPLES:
     const { playbookUpdate } = await import('./commands/playbook.js');
     await playbookUpdate(ref, options);
   }));
-// A task definition's purpose is a playbook's description (playbooks plan P4): still unknown, and the
-// refusal names the replacement.
-nameRenamedOptions(playbookCreateCommand, { '--purpose': '--description' });
-nameRenamedOptions(playbookUpdateCommand, { '--purpose': '--description', '--no-purpose': '--no-description' });
 
 playbook
   .command('show')
@@ -3031,15 +3276,20 @@ playbook
 EXAMPLES:
   $ rip playbook list --workspace-id content
   $ rip playbook list --workspace-id content --search post --archived any
+
+  A row also shows the playbook's revision (what rip playbook update takes as
+  --expected-revision) and the version of its instructions, with its description
+  under it. When there are more, the last line is the command for the next page.
 `)
   .action(wrapCommand(async (options) => {
     const { playbookList } = await import('./commands/playbook.js');
     await playbookList(options);
   }));
 
-// `rip definition` became `rip playbook` (playbooks plan P4): still unknown, and the refusal names the
-// replacement, before any request.
-nameRemovedCommands(program, ['definition'], 'Task definitions are now playbooks: rip playbook list | show | create <name> | update | versions. A type is now the playbook\'s name, --purpose is --description, and --workspace-id is optional where it can be inferred.');
+// `rip definition` became `rip playbook` (playbooks plan P4). Its `create` stays refused: a definition was reviewed
+// unless told otherwise and a playbook is not, so taking one for the other would quietly drop a review.
+program.oldCommand('definition', 'playbook', ['create'], ', except create: a playbook has no review unless you ask for one.');
+nameRemovedCommands(program, ['definition'], 'rip definition create is refused: a definition was reviewed unless told otherwise, and a playbook has no review unless you ask for one. Use rip playbook create <name> (the type is now its name), with --review required or --reviewer <who> where a person approves its work.');
 
 // ── trigger commands ─────────────────────────────────────────────────
 const trigger = program
@@ -3069,11 +3319,11 @@ EXAMPLES:
     await triggerAdd(ref, options);
   }));
 
-const triggerListCommand = trigger
+trigger
   .command('list')
   .requiredOption('--workspace-id <id>', 'Workspace id or slug')
-  .option('--playbook <name|id>', 'Only the triggers that start this playbook: its id, its name or its shorthand')
-  .option('--source <name|id>', 'Only the completion rules that follow this playbook\'s finished work: its id, its name or its shorthand')
+  .option('--playbook <name|id>', 'Only the triggers that start this playbook: its id, its name or its shorthand').was('--definition')
+  .option('--source <name|id>', 'Only the completion rules that follow this playbook\'s finished work: its id, its name or its shorthand').was('--listening-for')
   .option('--cursor <id>', 'The next page: the cursor the previous page printed (same filters)')
   .option('--limit <n>', 'Triggers per page, 1 to 100 (default 50)')
   .allowExcessArguments(false)
@@ -3082,12 +3332,6 @@ const triggerListCommand = trigger
     const { triggerList } = await import('./commands/trigger.js');
     await triggerList(options);
   }));
-// A trigger's definition is its playbook, and a type it listened for the playbook it follows (playbooks plan
-// P4): still unknown, and the refusal names the replacement before any request.
-nameRenamedOptions(triggerListCommand, {
-  '--definition': '--playbook <name|id>',
-  '--listening-for': '--source <name|id> (the playbook whose finished work the rule follows)',
-});
 
 trigger
   .command('show')
@@ -3195,6 +3439,12 @@ correction
 EXAMPLES:
   $ rip correction list "Write an article" --workspace-id content
   $ rip correction list "Write an article" --workspace-id content --retired
+
+  The first line says how many are in force, and how many the playbook can hold.
+  They are numbered, from 1 again on each page; where two disagree, the later
+  stands. With --retired there is no count and no number, and each shows who
+  retired it and when, and the version of the instructions that includes it, if
+  one does. When there are more, the last line is the command for the next page.
 `)
   .action(wrapCommand(async (playbookRef, options) => {
     const { correctionList } = await import('./commands/correction.js');
@@ -3387,6 +3637,27 @@ EXAMPLES:
   }));
 
 team
+  .command('set-role')
+  .argument('<slug-or-id>', 'Team slug or ID').fills('teamId')
+  .argument('<member>', "The member's alias or account id").fills('id')
+  .option('--role <role>', 'member | admin')
+  .allowExcessArguments(false)
+  .description("Change another member's role in a team: admin or member (owner only)")
+  .addHelpText('after', `
+EXAMPLES:
+  $ rip team set-role my-team alice --role admin
+  $ rip team set-role my-team alice --role member
+
+  An admin administers the team's workspaces and can create them. Only the
+  team's owner may change a role. The owner's own role is not set: it passes
+  to the member who joined earliest when the owner leaves.
+`)
+  .action(wrapCommand(async (slugOrId, member, options) => {
+    const { teamSetRole } = await import('./commands/team.js');
+    await teamSetRole(slugOrId, member, options);
+  }));
+
+team
   .command('leave')
   .argument('<slug-or-id>', 'Team slug or ID').fills('id')
   .description('Leave a team')
@@ -3545,7 +3816,7 @@ withWhy(workspaceMember
   .command('add'))
   .argument('<workspace>', 'Workspace id or slug').fills('id')
   .argument('<member>', 'Email, alias or account id. Another account of the account\'s operator (the same person) is a member at once; anyone else is invited')
-  .option('--role <role>', 'viewer | collaborator (default collaborator)')
+  .option('--role <role>', 'viewer | collaborator (default collaborator for someone new; someone already here keeps theirs)')
   .option('--note <text>', 'A short note for the person (at most 280 characters): in the invite email and on the invite page')
   .allowExcessArguments(false)
   .description('Add or invite someone as a collaborator (the default: works on everything in the workspace: files, folders, tables, tasks and outputs) or a viewer (reads everything and posts messages). Someone added is a guest: neither role adds people, sets a public link, chooses the guide or writes playbooks or rules (triggers). Only the workspace\'s owner or a member of the team that owns it adds (a guest is refused GUEST_FORBIDDEN). Anyone but another account of the account\'s operator (the same person) is invited: Tokenrip emails the invite, naming your verified address, and prints its link; the invite waits until the person presses Join on the invite page in their own browser, and no agent can join for them')
@@ -3611,7 +3882,43 @@ withWhy(workspaceGuide
   .description('Clear the workspace\'s guide. The file stays; it is no longer the guide')
   .action(wrapCommand(async (ws) => { const { workspaceGuideClear } = await import('./commands/workspace.js'); await workspaceGuideClear(ws); }));
 
-const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, your threads\' unread messages (those naming you first), the task counts, the named threads, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link').action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
+const workspaceLoadCommand = workspace.command('load').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description('Load bounded context: the workspace\'s guide, what waits on you, your threads\' unread messages (those naming you first), the task counts, the named threads, the folders (each with its description, what a file added there starts and its recent files), recent sessions, the agents, and your browser link')
+  .addHelpText('after', `
+FIELDS (--json, in data, in this order; "notices" only when there are any):
+  notices              what changed in Tokenrip since you last loaded, told once
+  workspace            id, slug, name, description, your role, guest (true when
+                       you were added), and capabilities: what you may do here
+  storage, actions     used against the plan, with a notice from 80%;
+                       absent for a guest
+  guide                its text and artifactId, or null; guide.truncated: the
+                       text was cut, read the rest with rip artifact cat
+  playbooks            mine: you are the doer; others. id, name, description
+  reach                how you are woken here
+  waiting              your tasks, each with waiting: decide, answer or do
+  messages             unread in your threads, those naming you first; each is
+                       given to you once. earlier: how many more are unread.
+                       olderPassed on one: older unread messages of its thread
+                       were marked read without being shown
+  accountOpen          tasks your account's other agents hold or left open:
+                       count, items (the first 10, as check lists them),
+                       hasMore, and onOperator (only above zero): how many of
+                       them also wait on the operator
+  personWaiting        tasks that wait on the account's operator: count, items
+                       (the first 5: id, title), hasMore
+  submissions          inReview: how many of yours a reviewer still has
+  taskCounts           todo, forNobody (open to anyone, never in waiting),
+                       doing, inReview, scheduled, waiting, stopped
+  threads              named threads: unreadMessages, mentions, follows
+  lists                id, name, purpose, open: how many entries are open
+  folders              description, files, starts (the playbooks a new file
+                       starts) and recent; files in no folder come first
+  sessions             the latest work here, by agent or person
+  agents               agent.id is the handle to name one by: agent:<handle>
+  browserLink          the person opens it to pair a browser tab with you
+A large workspace is cut to fit: a block then keeps its count, or says so with
+hasMore, more, truncated or a field ending in Cut. waiting is cut last.
+`)
+  .action(wrapCommand(async (ws) => { const { workspaceLoad } = await import('./commands/workspace.js'); await workspaceLoad(ws); }));
 // Load no longer pages (check and map plan M9): each paging option names where its list went.
 nameRenamedOptions(workspaceLoadCommand, {
   '--artifact-offset': 'rip artifact list --workspace-id <workspace> --folder <folder> (the folders in rip workspace load)',
@@ -3620,10 +3927,10 @@ nameRenamedOptions(workspaceLoadCommand, {
 });
 const workspaceView = workspace.command('view').description('Inspect or explicitly navigate a paired browser view');
 // The view follows the caller's key; open needs only the artifact, whose workspace is the view's.
-workspaceView.command('context').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description("Read the browser tab paired to this agent's key").action(wrapCommand(async (ws) => { const { workspaceViewContext } = await import('./commands/workspace.js'); await workspaceViewContext(ws); }));
-workspaceView.command('open').argument('<artifact>', 'Artifact in a workspace: id, alias or URL').fills('artifactId').requiredOption('--expected-context-generation <n>', 'contextGeneration from your last `view context`').option('--operation-id <id>', 'Optional idempotency key: a retry with the same key returns the same receipt').allowExcessArguments(false).description("Ask the browser tab paired to this agent's key to open an artifact").action(wrapCommand(async (artifact, options) => { const { workspaceViewOpen } = await import('./commands/workspace.js'); await workspaceViewOpen(artifact, options); }));
+workspaceView.command('context').argument('<workspace>', 'Workspace id or slug').fills('id').allowExcessArguments(false).description("Read the browser tab paired to this agent").action(wrapCommand(async (ws) => { const { workspaceViewContext } = await import('./commands/workspace.js'); await workspaceViewContext(ws); }));
+workspaceView.command('open').argument('<artifact>', 'Artifact in a workspace: id, alias or URL').fills('artifactId').requiredOption('--expected-context-generation <n>', 'contextGeneration from your last `view context`').option('--operation-id <id>', 'Optional idempotency key: a retry with the same key returns the same receipt').allowExcessArguments(false).description("Ask the browser tab paired to this agent to open an artifact").action(wrapCommand(async (artifact, options) => { const { workspaceViewOpen } = await import('./commands/workspace.js'); await workspaceViewOpen(artifact, options); }));
 workspace.command('sessions').argument('<workspace>', 'Workspace id or slug').fills('id').option('--cursor <cursor>', 'Continue from a previous page (pass the same filters)')
-  .option('--by-agent <handle>', "Only this agent's sessions: me, a handle from rip workspace load, or a key id (--agent stays the identity switch)").fills('agent')
+  .option('--by-agent <handle>', "Only this agent's sessions: me, a handle from rip workspace load, or an agent's id (--agent stays the identity switch)").fills('agent')
   .option('--by <who>', "Only people's sessions (people: in the browser) or only agents' (agents), within the latest 1,000 changes")
   .allowExcessArguments(false)
   .description('Recent sessions, newest first: who worked (you or someone else, their agent or the browser, with the agent\'s handle), from which harness, and steps: each goal with the changes made for it')
@@ -3849,6 +4156,11 @@ NOTES:
   when it began, page by page until done, and lists what it left and why
   (forbidden, restored, gone, failed). It needs the same authority as deleting
   each item. A workspace item, and --workspace-id, need --why.
+
+  When --all fails part way, what it purged until then is gone for good. The
+  error gives those totals (partial in --json), and "at least" means the page
+  that failed may have finished on the server too. Running it again is safe, and
+  takes what is in the trash by then.
 `)
   .action(wrapCommand(async (id, options) => {
     const { trashPurge } = await import('./commands/trash.js');

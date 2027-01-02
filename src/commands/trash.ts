@@ -3,7 +3,7 @@ import { outputSuccess } from '../output.js';
 import { resolveTeam } from '../teams.js';
 import { parseNonNegativeInteger, problems } from '../input.js';
 import { formatRestored, formatTrashList, formatTrashPurged } from '../formatters.js';
-import { CliError, toCliError } from '../errors.js';
+import { CliError, neverReached, toCliError } from '../errors.js';
 
 export interface TrashListOptions {
   workspaceId?: string;
@@ -107,10 +107,12 @@ export function trashPurgeBody(id: string | undefined, options: TrashPurgeOption
 export const PURGE_CALL_TIMEOUT_MS = 5 * 60_000;
 
 const RERUN_SAFE = 'Rerunning is safe: a rerun starts a new cutoff and skips what is already gone.';
+/** In place of a code's own hint that is untrue here: `MAINTENANCE` says nothing was changed, and an unknown outcome warns against a rerun. */
+const RERUN_HINT = 'The same command, run again once what stopped it is over, goes on with what is left.';
 
 /**
  * A transport failure (a timeout, or an edge reply such as a 504 with no API body): the page may
- * have finished on the server anyway, so what it purged is unknown. An API refusal changed nothing.
+ * have finished on the server anyway, so what it purged is unknown. An API refusal changed nothing, nor did a page never sent.
  */
 const OUTCOME_UNKNOWN = new Set(['TIMEOUT', 'NETWORK_ERROR']);
 
@@ -122,7 +124,7 @@ const OUTCOME_UNKNOWN = new Set(['TIMEOUT', 'NETWORK_ERROR']);
  */
 function partialPurgeError(err: unknown, total: PurgeReply, pages: number): CliError {
   const error = toCliError(err);
-  const unknown = OUTCOME_UNKNOWN.has(error.code);
+  const unknown = OUTCOME_UNKNOWN.has(error.code) && !neverReached(Array.isArray(error.details) ? undefined : error.details);
   if (pages === 0 && !unknown) return error;
   const lines = [error.message];
   if (pages > 0) {
@@ -135,6 +137,7 @@ function partialPurgeError(err: unknown, total: PurgeReply, pages: number): CliE
   }
   if (unknown) lines.push(`The page that failed may have finished on the server, so ${pages > 0 ? 'more' : 'some items'} may be gone.`);
   lines.push(RERUN_SAFE);
+  if (unknown || error.code === 'MAINTENANCE') error.hint = RERUN_HINT;
   error.message = lines.join('\n');
   return error;
 }

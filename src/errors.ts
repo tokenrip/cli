@@ -17,7 +17,7 @@ export interface DomainErrorDetails {
   /**
    * `INVALID_SKILL`: which skill rule refused (closed set, mirrors the server).
    * `CONFLICT`: `not_current` when a named draft version is not the file's current one; `review_changed` when
-   * what an approval covers changed since it was read.
+   * the draft an approval is given to changed since it was read, or something --after names no longer follows.
    * `WAKE_MAIL_UNAVAILABLE`: why Tokenrip cannot send wake mail (`mail-frozen`, `no-mailer`, `cannot-send-as`, `no-wake-address`).
    */
   reason?: string;
@@ -38,10 +38,12 @@ export interface DomainErrorDetails {
   /** `WHAT_FOLLOWS_REQUIRED`: the three answers to what a yes leads to, each as the submission would carry it. */
   answers?: WhatFollowsAnswer[];
   /**
-   * `CONFLICT` `review_changed`: what an approval, or a finish, covers that changed since its `covers` was read. `DRAFT_REVISION_STALE`:
+   * `CONFLICT` `review_changed`: what of the draft, or of what follows, changed since the finish's caller read it. `DRAFT_REVISION_STALE`:
    * the parts of the task's draft changed since the revision the hand-in names, as they are now.
    */
   changed?: ReviewChange[] | TaskDraftPartDetails[];
+  /** The same refusal, when the `covers` sent was read before the release that changed its shape: the value now. */
+  covers?: string;
   /** `CONFLICT` `not_current`: the draft file's id. */
   artifact?: string;
   /** `CONFLICT` `not_current`: that file's current version. A malformed one is dropped whole. */
@@ -72,17 +74,15 @@ export interface DomainErrorDetails {
   part?: TaskDraftPartDetails;
   /**
    * A refused hand-in's parts, by name (plan M8): on `DRAFT_HOLDS_MORE` those the draft holds and the submission does not
-   * send, on `DELETED` the one whose file is gone, on `INVALID_FIELD` `file_twice` the two that are one file.
+   * send, on `INVALID_FIELD` `file_twice` the two that are one file.
    */
   parts?: string[];
   /** `DRAFT_REVISION_STALE`: where the draft is now; null when nothing was ever saved to it. */
   draft?: TaskDraftHeadDetails | null;
   /** The same refusal: how many more parts changed than `changed` holds. */
   moreChanged?: number;
-  /** `TARGET_MOVED`: each part whose target is no longer as it was when the work was made, with the target as it stands and who changed it last (plan M10; null where the server does not say). */
-  moved?: { name: string; target: TaskDraftTargetDetails; changedBy: TaskPrincipalDetails | null; changedAt: string | null }[];
-  /** `CHANGE_NOT_ALLOWED` (plan M10): each change of the draft the caller may not make, the right it needs (null: none is missing) and why: the refusal a direct write would give, or that another account, or another key of this one that could not make it itself, saved it. */
-  changes?: { name: string; target: TaskDraftTargetDetails; needs: string | null; reason: string }[];
+  /** `CHANGE_NOT_ALLOWED` (plan M10): each change of the draft the caller may not make, the right it needs and why: the refusal a direct write would give. */
+  changes?: { name: string; target: TaskDraftTargetDetails; needs: string; reason: string }[];
   /** `FILES_NOT_SAVED` with the `reason` `problem` (one task per launch plan M10): what the Tokenrip app on the Mac says of the file it could not save, and why. */
   problem?: string;
   /** `FOLLOW_UP_OPEN` (one task per launch plan M3): the task's open follow-ups the hand-in left unanswered. */
@@ -90,6 +90,8 @@ export interface DomainErrorDetails {
   /** `TASK_WAITS` (tasks that wait plan M2): the tasks this one waits for that are not finished, at most {@link TASK_WAITS_MAX}, and how many more there are. */
   waitsFor?: UnfinishedTaskDetails[];
   moreWaitsFor?: number;
+  /** `TASK_FINISHING` (lenient writes plan part 1 M3): the id of the yes whose files are being written. */
+  finish?: string;
   /** `REOPEN_NEEDS_WORDS` (tasks that wait plan M12): the tasks not done that the reopen would hold, and how many more there are. */
   holds?: { id: string; title: string }[];
   moreHolds?: number;
@@ -106,12 +108,10 @@ export interface DomainErrorDetails {
   /** `TASK_NOT_IN_REVIEW`: where the task is now. */
   status?: string;
   /**
-   * `VERSION_IN_USE`: the id of the task whose review round keeps the version (with `round`), or whose saved work does (`round` null).
    * A refused task move ({@link TASK_ANSWER_CODES}): the task's answer, who it waits on and what the
    * caller can do now.
    */
-  task?: string | null | TaskAnswerDetails;
-  round?: number | null;
+  task?: TaskAnswerDetails;
   /**
    * `OUTPUT_EXISTS`: the output not failed that holds the key (its id, kind, status, target, ref, the
    * agent that recorded it, and when); null only when another write took the key at the same moment.
@@ -138,7 +138,7 @@ export interface DomainErrorDetails {
   owner?: { kind: 'personal' | 'team'; id: string; name: string | null };
   plan?: string;
   /**
-   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS`, `ROWS_TOO_LARGE`, `TOO_MANY_ATTEMPTS`, `TOO_MANY_PARTS`, `TOO_MANY_SAVES`, `TOO_MANY_WAITS`, `CHAIN_TOO_DEEP` and a CSV import's bounds (`INVALID_CSV`); on `RATE_LIMITED`,
+   * A number on `WORKSPACE_LIMIT_REACHED`, `TOO_MANY_ROWS`, `ROWS_TOO_LARGE`, `TOO_MANY_ATTEMPTS`, `TOO_MANY_KEYS`, `TOO_MANY_PARTS`, `TOO_MANY_SAVES`, `TOO_MANY_WAITS`, `CHAIN_TOO_DEEP` and a CSV import's bounds (`INVALID_CSV`); on `RATE_LIMITED`,
    * which limit refused.
    */
   limit?: number | CapacityLimit;
@@ -345,21 +345,23 @@ export const TASK_WAITS_ON_TO = ['do', 'decide', 'answer', 'finish', 'retry', 'a
 export const TASK_MOVE_REFUSALS: ReadonlySet<unknown> = new Set([
   'WORKSPACE_FORBIDDEN', 'LINK_SESSION_FORBIDDEN', 'TASK_IN_REVIEW', 'TASK_TAKEN', 'TASK_NOT_STARTED', 'TASK_ALREADY_DONE',
   'TASK_CLOSED', 'TASK_NOT_CLOSED', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED', 'TASK_WAITS',
-  'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON',
+  'TASK_FINISHING', 'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON',
 ]);
 /** The server's `CHANGE_REFUSALS` (`task-draft-words.ts`): why a change of a draft is not the caller's to make (attempts and drafts plan M10). */
-const CHANGE_REFUSALS: ReadonlySet<unknown> = new Set(['GUEST_FORBIDDEN', 'KEY_ACCESS_LIMITED', 'WORKSPACE_FORBIDDEN', 'SAVED_BY_ANOTHER_ACCOUNT', 'SAVED_BY_ANOTHER_KEY']);
+const CHANGE_REFUSALS: ReadonlySet<unknown> = new Set(['GUEST_FORBIDDEN', 'KEY_ACCESS_LIMITED', 'WORKSPACE_FORBIDDEN']);
 
 /** A workspace right by its name: `writeContent`, `manageContext`. */
 const CAPABILITY_NAME = /^[A-Za-z]{1,40}$/;
 
-/** The server's `REVIEW_CHANGES` (the same file): what an approval covers that can change before it lands. */
+/** The server's `REVIEW_CHANGES` (the same file): what of an approval can have changed before it lands and refuses it. */
 export const REVIEW_CHANGES = ['text', 'files', 'starts', 'on_yes'] as const;
 export type ReviewChange = (typeof REVIEW_CHANGES)[number];
+/** A value as the server's `coversOf` writes it (`COVERS_RE`, apps/backend/src/api/service/review-covers.ts). */
+const COVERS = /^[0-9a-f]{12}(\.[0-9a-f]{12}){2}-[0-9a-f]{12}\.[0-9a-f]{12}$/;
 /** The codes whose refusal carries the task's answer as `task` (the server's `answerCodes`, apps/backend/src/execution/failure.ts). */
 const TASK_ANSWER_CODES: ReadonlySet<string> = new Set([
   'TASK_TAKEN', 'TASK_IN_REVIEW', 'TASK_NOT_IN_REVIEW', 'REVIEW_NOT_YOURS', 'TASK_NOT_STARTED', 'TASK_CLOSED', 'TASK_ALREADY_DONE',
-  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED', 'TASK_WAITS', 'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON', 'ATTEMPT_ENDED', 'ATTEMPT_OPEN', 'TOO_MANY_ATTEMPTS', 'LAUNCH_HOLDS_TASK',
+  'TASK_NOT_CLOSED', 'TASK_NOT_DONE', 'REVIEW_REQUIRED', 'TASK_FAILED', 'TASK_SCHEDULED', 'TASK_WAITS', 'TASK_FINISHING', 'TASK_STOPPED', 'TASK_CLOSED_BY_PERSON', 'ATTEMPT_ENDED', 'ATTEMPT_OPEN', 'TOO_MANY_ATTEMPTS', 'LAUNCH_HOLDS_TASK',
 ]);
 /** The server's `TASK_ATTEMPT_ENDINGS` and `TASK_ATTEMPTS_MAX` (the same file): how an attempt ends, and the most a task holds. */
 export const TASK_ATTEMPT_ENDINGS = ['handed_in', 'gave_back', 'timed_out', 'replaced', 'stopped', 'task_closed', 'access_removed', 'launch_ended', 'split', 'held'] as const;
@@ -557,6 +559,14 @@ const TRANSPORT_CODES: ReadonlySet<string> = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
   'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
+
+/** The codes of a connection that was never opened: no server there, or no address for its name. Every other may come after the request was sent. */
+const NEVER_REACHED_CODES: ReadonlySet<unknown> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+/** Whether a transport failure came before the request was sent, so nothing it asks for can have happened. */
+export function neverReached(details: { transportCode?: unknown; responseReceived?: unknown } | undefined): boolean {
+  return details?.responseReceived !== true && NEVER_REACHED_CODES.has(details?.transportCode);
+}
 
 /** A distinct construction channel prevents remote bodies from claiming local facts. */
 export function safeTransportErrorDetails(value: unknown): TransportErrorDetails | undefined {
@@ -784,16 +794,13 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     if (body.reason === 'review_changed' && Array.isArray(body.changed)) {
       const changed = REVIEW_CHANGES.filter((change) => (body.changed as unknown[]).includes(change));
       const task = taskAnswerDetails(body.task);
-      if (changed.length) Object.assign(details, { reason: 'review_changed', changed, ...(task ? { task } : {}) });
+      if (changed.length) Object.assign(details, { reason: 'review_changed', changed, ...(typeof body.covers === 'string' && COVERS.test(body.covers) ? { covers: body.covers } : {}), ...(task ? { task } : {}) });
     }
   } else if (code === 'INVALID_SKILL' && typeof body.reason === 'string' && SKILL_INVALID_REASONS.has(body.reason)) details.reason = body.reason;
   else if (INPUT_REFUSAL_CODES.has(code)) Object.assign(details, inputRefusalDetails(code, body));
   else if (code === 'NOT_FOUND' && typeof body.resource === 'string' && NOT_FOUND_RESOURCES.has(body.resource)) details.resource = body.resource;
   else if (code === 'DELETED' || code === 'WORKSPACE_DELETED') {
     Object.assign(details, trashedDetails(body));
-    // The part of the draft being handed in whose file it is (attempts and drafts plan M8).
-    const parts = partNames(body.parts);
-    if (parts) details.parts = parts;
   }
   else if (code === 'TASK_TAKEN' || code === 'ATTEMPT_OPEN' || code === 'LAUNCH_HOLDS_TASK') {
     const holder = taskHolderDetails(body.holder);
@@ -804,7 +811,7 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     if (ended !== undefined) details.ended = ended;
   } else if (code === 'TOO_MANY_ATTEMPTS') {
     if (isAttemptNumber(body.limit)) details.limit = body.limit;
-  } else if (code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP') {
+  } else if (code === 'TOO_MANY_KEYS' || code === 'TOO_MANY_PARTS' || code === 'TOO_MANY_SAVES' || code === 'TOO_MANY_WAITS' || code === 'CHAIN_TOO_DEEP') {
     if (count(body.limit) && body.limit > 0) details.limit = body.limit;
     if (code === 'TOO_MANY_WAITS' && Array.isArray(body.waitedFor)) details.waitedFor = taskIds(body.waitedFor);
     if (code === 'CHAIN_TOO_DEEP' && Array.isArray(body.tooDeep)) details.tooDeep = taskIds(body.tooDeep);
@@ -823,6 +830,8 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   } else if (code === 'TASK_WAITS') {
     details.waitsFor = unfinishedTaskDetails(body.waitsFor);
     if (count(body.moreWaitsFor) && body.moreWaitsFor > 0) details.moreWaitsFor = body.moreWaitsFor;
+  } else if (code === 'TASK_FINISHING') {
+    if (typeof body.finish === 'string' && ANY_UUID.test(body.finish)) details.finish = body.finish;
   } else if (code === 'REOPEN_NEEDS_WORDS') {
     details.holds = namedTaskDetails(body.holds);
     if (count(body.moreHolds) && body.moreHolds > 0) details.moreHolds = body.moreHolds;
@@ -840,20 +849,12 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
     if (draft !== undefined) details.draft = draft;
     details.changed = (Array.isArray(body.changed) ? body.changed : []).flatMap((part) => draftPartDetails(part) ?? []);
     if (count(body.moreChanged) && body.moreChanged > 0) details.moreChanged = body.moreChanged;
-  } else if (code === 'TARGET_MOVED') {
-    details.moved = (Array.isArray(body.moved) ? body.moved : []).flatMap((entry) => {
-      const { name, target, changedBy, changedAt } = (entry ?? {}) as Record<string, unknown>;
-      const shown = draftTargetDetails(target);
-      if (typeof name !== 'string' || !PART_NAME.test(name) || !shown) return [];
-      return [{ name, target: shown, changedBy: taskPrincipalDetails(changedBy) ?? null, changedAt: typeof changedAt === 'string' && ISO_DATE.test(changedAt) ? changedAt : null }];
-    });
   } else if (code === 'CHANGE_NOT_ALLOWED') {
     details.changes = (Array.isArray(body.changes) ? body.changes : []).flatMap((entry) => {
       const { name, target, needs, reason } = (entry ?? {}) as Record<string, unknown>;
       const shown = draftTargetDetails(target);
-      const right = needs === null || (typeof needs === 'string' && CAPABILITY_NAME.test(needs));
-      return typeof name === 'string' && PART_NAME.test(name) && shown && right && CHANGE_REFUSALS.has(reason)
-        ? [{ name, target: shown, needs: needs as string | null, reason: reason as string }] : [];
+      return typeof name === 'string' && PART_NAME.test(name) && shown && typeof needs === 'string' && CAPABILITY_NAME.test(needs) && CHANGE_REFUSALS.has(reason)
+        ? [{ name, target: shown, needs, reason: reason as string }] : [];
     });
   } else if (code === 'TASK_NOT_STARTED') {
     if (body.reason === START_FIRST || STOP_REFUSAL_REASONS.has(body.reason)) details.reason = body.reason as string;
@@ -948,9 +949,6 @@ export function safeErrorDetails(code: string, value: unknown): DomainErrorDetai
   } else if (code === 'WAKE_MAIL_UNAVAILABLE') {
     // A mailbox test while Tokenrip cannot send wake mail (delivery is success plan P9): why, from the server's set.
     if (WAKE_MAIL_UNAVAILABLE_REASONS.has(body.reason)) details.reason = body.reason as string;
-  } else if (code === 'VERSION_IN_USE') {
-    if (body.task === null || (typeof body.task === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.task))) details.task = body.task;
-    if (body.round === null || (typeof body.round === 'number' && Number.isInteger(body.round) && body.round >= 1)) details.round = body.round;
   } else if (code === 'OUTPUT_EXISTS') {
     if (body.output === null) details.output = null;
     else {
@@ -1223,7 +1221,7 @@ function outputDetails(value: unknown): OutputDetails | undefined {
 }
 
 /** The server's `TASK_STATUSES` (apps/backend/src/db/models/task-vocabulary.ts). */
-export const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed', 'scheduled', 'waiting']);
+export const TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'doing', 'review', 'done', 'cancelled', 'failed', 'scheduled', 'waiting', 'finishing']);
 const nullableShortString = (value: unknown): value is string | null => value === null || shortString(value);
 
 /** An account already checked: `former` comes through only as the server sends it, true. */

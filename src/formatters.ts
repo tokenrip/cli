@@ -277,6 +277,8 @@ export const formatStorageUsage: Formatter = (data) => {
   lines.push(`Standalone artifacts: ${formatDecimalBytes(Number(d.standaloneBytes))}`);
   // Long text counts too (an older server sends no textBytes).
   if (typeof d.textBytes === 'number') lines.push(`Text: ${formatDecimalBytes(d.textBytes)} (task briefs, results, drafts, instructions, descriptions)`);
+  // A part of the numbers above, not one beside them (an older server sends no keptForATimeBytes).
+  if (d.keptForATimeBytes > 0) lines.push(`Copies kept for a time: ${formatDecimalBytes(d.keptForATimeBytes)} of what is used (they refuse no write; past the limit the oldest go)`);
   // The trash counts until it is emptied (an older server sends no trashBytes). It is in two places:
   // the payer's own trash (an account's standalone files, folders and workspaces; a team's
   // folders and workspaces), and each live workspace's trash, which holds the files deleted inside it.
@@ -301,12 +303,14 @@ export const formatStorageUsage: Formatter = (data) => {
     lines.push(`    current ${formatDecimalBytes(a.currentBytes)}, history ${formatDecimalBytes(a.historyBytes)}, ${a.versionCount} version${a.versionCount === 1 ? '' : 's'}${home}`);
     if (a.url) lines.push(`    ${a.url}`);
   }
-  lines.push('', `Free space: delete old versions (rip artifact prune-versions), or delete files and empty the trash (rip trash purge --all${payer.kind === 'team' ? ` --team ${payer.id}` : ''}, and --workspace-id <id> for a workspace's). Tokenrip deletes nothing to make room; a file whose history keeps versions stores each one whole.`);
+  lines.push('', `Free space: delete old versions (rip artifact prune-versions), or delete files and empty the trash (rip trash purge --all${payer.kind === 'team' ? ` --team ${payer.id}` : ''}, and --workspace-id <id> for a workspace's). To make room Tokenrip deletes only copies it kept for a time; a file whose history keeps versions stores each one whole.`);
   return lines.join('\n');
 };
 
 export const formatVersionCreated: Formatter = (data) => {
-  const lines = [`Version ${data.version || '?'} published`];
+  const lines = [data.unchanged
+    ? `Content unchanged: version ${data.version} already holds it, so no version was made`
+    : `Version ${data.version || '?'} published`];
   if (data.url) lines.push(`  URL:         ${data.url}`);
   if (data.rawUrl) lines.push(`  Raw:         ${data.rawUrl}`);
   if (data.id) lines.push(`  Version ID:  ${data.id}`);
@@ -327,7 +331,7 @@ export const formatVersionsPruned: Formatter = (data) => {
   const removed = Number(data.removed);
   const remaining = Number(data.versionCount);
   const inUse = Number(data.keptInUse ?? 0);
-  const kept = `${remaining} version${remaining === 1 ? '' : 's'} left${inUse > 0 ? `; ${inUse} kept because a task uses ${inUse === 1 ? 'it' : 'them'}` : ''}`;
+  const kept = `${remaining} version${remaining === 1 ? '' : 's'} left${inUse > 0 ? `; ${inUse} kept: held by open work, or replaced text still kept` : ''}`;
   if (removed === 0) return `No old versions to delete from artifact ${data.artifactId} (${kept})`;
   return `Deleted ${removed} old version${removed === 1 ? '' : 's'} from artifact ${data.artifactId}, freeing ${formatDecimalBytes(Number(data.freedBytes))} (${kept})`;
 };
@@ -348,13 +352,14 @@ export const formatAuthKey: Formatter = (data) => {
  * `rip activity` — the server already rendered each row's sentence, so this only
  * groups them under day headers. Grouping is what makes a long feed scannable;
  * re-deriving the sentence client-side would mean two vocabularies to keep in
- * step, so `text` is printed verbatim.
+ * step, so `text` is printed verbatim, with what the change came through after it.
  */
 export const formatActivity: Formatter = (data) => {
   const events = ((data as any).events ?? []) as Array<{
     createdAt: string;
     text: string;
     subject?: { type?: string; id?: string | null };
+    through?: ThroughView;
   }>;
   if (events.length === 0) return 'No activity.';
 
@@ -373,7 +378,7 @@ export const formatActivity: Formatter = (data) => {
     // An artifact purged forever has no id: its sentence still names it by title.
     const ref = e.subject?.type && e.subject?.id ? `  ${e.subject.type} ${e.subject.id}` : '';
     // The sentence can name free text a member chose (a playbook's name): cleaned for the terminal, on one line.
-    lines.push(`  ${terminalText(String(e.text))}${ref}`);
+    lines.push(`  ${terminalText(String(e.text))}${throughWords(e.through)}${ref}`);
   }
 
   const next = (data as any).nextCursor;
@@ -585,6 +590,30 @@ export function listLine(text: string, max = 280): string {
   return `${points.slice(0, end).join('').trimEnd()}…`;
 }
 
+/** Why a replaced version is there, and until when, as the server says it (`kept`): after "is" or after what replaced it. Null: it is gone. */
+function keptWords(kept: { why?: string; until?: string | null } | null): string {
+  if (!kept) return 'no longer kept';
+  if (kept.until) return `kept until ${kept.until}`;
+  if (kept.why === 'held') return 'kept while work that is not done needs it';
+  return kept.why === 'history' ? "in the file's history" : 'kept with no end date';
+}
+
+/** What a listed version says of a finished task that wrote it: which task, where the reader may read it, and whose work it was. */
+function sourceNote(version: Record<string, unknown>): string {
+  const task = version.task as { id: string; title: string } | null | undefined;
+  if (task === undefined) return '';
+  const work = version.workBy ? `, work by ${principalWho(version.workBy as TaskPrincipalView)}` : '';
+  return `  from ${task ? `the task ${terminalText(task.title)} (${task.id})` : 'a task you cannot read, or that is gone'}${work}`;
+}
+
+/** What a listed version says when it is replaced text that is kept: until when, and which version replaced it. */
+function keptNote(version: Record<string, unknown>): string {
+  const kept = version.kept as { why?: string; until?: string | null } | undefined;
+  if (!kept) return '';
+  const by = version.replacedBy as { version?: number } | undefined;
+  return `  (${by?.version ? `replaced by v${by.version}, ` : ''}${keptWords(kept)})`;
+}
+
 export const formatVersionList: Formatter = (data) => {
   const versions = data as unknown as Record<string, unknown>[];
   if (!Array.isArray(versions) || versions.length === 0) {
@@ -596,7 +625,7 @@ export const formatVersionList: Formatter = (data) => {
     const size = v.sizeBytes ? ` ${formatBytes(v.sizeBytes as number)}` : '';
     const creator = v.createdByAlias ? ` @${v.createdByAlias}` : '';
     const tag = v.createdByTag ? ` [${v.createdByTag}]` : '';
-    lines.push(`  v${v.version}  ${v.id}${creator}${tag}${label}${size}  ${v.createdAt}`);
+    lines.push(`  v${v.version}  ${v.id}${creator}${tag}${label}${size}  ${v.createdAt}${sourceNote(v)}${keptNote(v)}`);
   }
   return lines.join('\n');
 };
@@ -614,7 +643,7 @@ export const formatVersionMetadata: Formatter = (data) => {
 };
 
 /**
- * A key's access as the list, create and whoami send it. Read-only names first, then
+ * Where an agent works, or what a key was approved for, as the list, create and whoami send either. Read-only names first, then
  * read-and-write, each in the server's order. An empty limited list names no workspace.
  */
 function keyAccessLine(access: unknown): string {
@@ -638,20 +667,50 @@ function keyAccessLine(access: unknown): string {
   return parts.join(' · ');
 }
 
-/** `Key: <name> · <access>` when whoami carried the calling key. */
-function whoamiKeyLine(key: unknown): string | undefined {
-  if (!key || typeof key !== 'object') return undefined;
-  const { name, access } = key as { name?: unknown; access?: unknown };
+/**
+ * `Key: <name> · <where the agent works>` when whoami carried the calling key, and `Approved: <what the key was approved for>`
+ * when it carried that too: none for a launch, which has no key, and none from a server that does not send it.
+ */
+function whoamiKeyLines(key: unknown): string[] {
+  if (!key || typeof key !== 'object') return [];
+  const { name, access, approved_for: approvedFor } = key as { name?: unknown; access?: unknown; approved_for?: unknown };
   const shown = typeof name === 'string' ? name : '';
-  const accessText = keyAccessLine(access);
-  if (!shown && !accessText) return undefined;
-  return `  Key:         ${accessText ? `${shown} · ${accessText}` : shown}`;
+  const [accessText, approvedText] = [keyAccessLine(access), keyAccessLine(approvedFor)];
+  return [
+    ...(shown || accessText ? [`  Key:         ${accessText ? `${shown} · ${accessText}` : shown}`] : []),
+    ...(approvedText ? [`  Approved:    ${approvedText}`] : []),
+  ];
+}
+
+/**
+ * The agent this CLI acts as, as whoami says it (persistent agents plan M11): the agent and its settings, the key this call came through
+ * and what it was approved for, or the launch, which has none, then where this call may work and what is kept of the agent. None from a
+ * server that does not name the agent: its key's lines ({@link whoamiKeyLines}) stand alone.
+ */
+function whoamiAgentLines({ agent, key, call }: Record<string, any>): string[] {
+  const { id, name, description, access, program, model, start_choice: starts, created_at: since, note } = agent;
+  const { launch, run } = call ?? {};
+  const field = (label: string, value: string) => [`  ${`${label}:`.padEnd(13)}${value}`];
+  const [works, may, approved] = [keyAccessLine(access), keyAccessLine(call?.access), keyAccessLine(key?.approved_for)];
+  return [
+    ...field('Agent', works ? `${name} · ${works}` : name),
+    ...field('Agent id', id),
+    ...(description ? field('For', description) : []),
+    ...(program ? field('Program', model ? `${program}, model ${model}` : program) : []),
+    ...(starts ? field('Starts', String(starts).replaceAll('_', ' ')) : []),
+    ...(since ? field('Since', since) : []),
+    ...(launch ? field('Launch', `${launch.id} on task ${launch.task_id}${launch.attempt_number ? `, attempt ${launch.attempt_number}` : ''}`) : []),
+    ...(run ? field('Run', String(run.id)) : []),
+    ...(key?.id ? field('Key', `${key.label} (id ${key.id})`) : []),
+    ...(approved ? field('Approved', approved) : []),
+    ...(may ? field('This call', may) : []),
+    ...(note ? [`  ${note}`] : []),
+  ];
 }
 
 export const formatWhoami: Formatter = (data) => {
   const lines = [String(data.agent_id)];
-  const keyLine = whoamiKeyLine(data.key);
-  if (keyLine) lines.push(keyLine);
+  lines.push(...(data.agent ? whoamiAgentLines(data) : whoamiKeyLines(data.key)));
   if (data.alias) lines.push(`  Alias:       ${data.alias}`);
   if (data.tag) lines.push(`  Tag:         ${data.tag}`);
   if (data.description) lines.push(`  Description: ${data.description}`);
@@ -682,6 +741,10 @@ export const formatSignInRequested: Formatter = (data) =>
     `Next: ${data.next}`,
   ].join('\n');
 
+/** How to end a key a command could not end: by its id, or by the one the list gives where the server never said it. */
+const endKeyBy = (id: unknown): string =>
+  id ? `remove it with \`rip auth keys revoke ${id}\`` : 'find its id with `rip auth keys` and end it with `rip auth keys revoke`';
+
 /** `rip auth login` step 2 — signed in on the person's account (outcome `run`: as its agent, for one run). */
 export const formatSignedIn: Formatter = (data) => {
   const run = data.outcome === 'run';
@@ -698,7 +761,18 @@ export const formatSignedIn: Formatter = (data) => {
   } else if (data.name) {
     lines.push(`  Key:     ${data.name}`);
   }
+  const agent = data.agent as { id: string; name: string } | undefined;
+  if (agent) lines.push(`  Agent:   ${agent.name} (id ${agent.id})${data.joined ? ', which already existed: no new agent was made.' : `.${data.note ? ` ${data.note}` : ''}`}`);
   if (data.signed_in_as) lines.push(`  Name:    ${data.signed_in_as}`);
+  if (data.name_taken) lines.push(`  "${data.name_taken}" is another sign-in on this computer, so this one is saved as ${me}: \`rip --agent ${data.name_taken}\` acts as the other one.`);
+  if (data.kept_because === 'another_agent') lines.push(`  "${data.kept}" is another agent's sign-in here. It stays as it was, with its key.`);
+  if (data.kept_because === 'key_unreadable') {
+    // One with no name goes by the account's id, which is this sign-in's too: no `--agent` names it alone, and `account remove` does.
+    const own = data.kept === data.account_id
+      ? `end its key by its id (\`rip --agent ${me} auth keys\` lists it), and remove it here with \`rip account remove ${data.kept}\`.`
+      : `\`rip --agent ${data.kept} auth logout\` ends it and removes it here.`;
+    lines.push(`  "${data.kept}" stays here as it was: the server did not say whose key it holds, so it may be another agent's. If it is this agent's own, ${own}`);
+  }
   if (data.is_default === false) {
     lines.push(data.default_sign_in == null
       ? `  ${noDefaultLine(me)}`
@@ -708,7 +782,7 @@ export const formatSignedIn: Formatter = (data) => {
   if (siblings.length > 0) {
     lines.push(`  Other agents on this account here: ${siblings.join(', ')}. To sign in again, use \`--name ${me}\`.`);
   }
-  if (data.previous_key === 'not_revoked') lines.push(`  The key this one replaced could not be revoked; remove it with \`rip auth keys revoke ${data.previous_key_id ?? '<id>'}\`.`);
+  if (data.previous_key === 'not_revoked') lines.push(`  The key this one replaced could not be revoked; ${endKeyBy(data.previous_key_id)}.`);
   if (data.overridden_by === 'TOKENRIP_API_KEY') lines.push('  Warning: TOKENRIP_API_KEY is set, so commands will keep using that key; unset it to use this sign-in.');
   if (data.overridden_by === 'TOKENRIP_AGENT') lines.push('  Warning: TOKENRIP_AGENT is set, so commands will keep using that agent; unset it to use this sign-in.');
   return lines.join('\n');
@@ -753,9 +827,13 @@ export const formatSignInLink: Formatter = (data) =>
     String(data.url),
   ].join('\n');
 
-/** `rip auth keys` — every key on the account; ids in full for `rip auth keys revoke <id>`. */
+/**
+ * `rip auth keys` — every agent on the account that is not retired, and under it each of its working keys, or that it has none; ids in
+ * full: an agent's for `rip auth keys rename <id>`, a key's for `rip auth keys revoke <id>`.
+ */
 export const formatKeyList: Formatter = (data) => {
   const keys = ((data as any).keys ?? []) as Array<{
+    /** The agent's. */
     id: string;
     name: string;
     created_at: string;
@@ -765,17 +843,21 @@ export const formatKeyList: Formatter = (data) => {
     /** Live browser sessions this key's sign-in links created. */
     browser_sessions?: number;
     access?: unknown;
+    /** This agent's working keys. Absent from a server that names one id for the agent and its key. */
+    keys?: Array<{ id: string; label: string; current: boolean; approved_for: unknown }>;
   }>;
   if (keys.length === 0) return 'No keys.';
   const lines: string[] = [];
   for (const k of keys) {
-    // The name alone: every live key has its own (call friction sweep plan M11).
+    // The name alone: no other working agent has it (call friction sweep plan M11).
     lines.push(`${k.name}${k.current ? '  (this agent)' : ''}`);
     lines.push(`  id:        ${k.id}`);
     lines.push(`  connected: ${k.created_at}`);
     lines.push(`  last used: ${k.last_used_at ?? 'never'}`);
     const access = keyAccessLine(k.access);
     if (access) lines.push(`  Access:    ${access}`);
+    for (const key of k.keys ?? []) lines.push(`  key:       ${key.label}${key.current ? " (this CLI's)" : ''}  ${key.id}  approved for: ${keyAccessLine(key.approved_for)}`);
+    if (k.keys && !k.keys.length) lines.push('  key:       none, so nothing acts as this agent until it is connected again');
     if ((k.browser_sessions ?? 0) > 0) lines.push(`  browsers:  ${k.browser_sessions} signed in`);
   }
   return lines.join('\n');
@@ -795,12 +877,23 @@ export const formatKeyCreated: Formatter = (data) => {
   return lines.join('\n');
 };
 
-/** `rip auth keys rename` — the name the key has now, as the server stored it (trimmed). */
-export const formatKeyRenamed: Formatter = (data) => `Renamed key ${data.id}: it is now "${data.name}".`;
+/** `rip auth keys rename` — the agent, by its own id whichever was typed, and the name it has now, as the server stored it (trimmed). */
+export const formatKeyRenamed: Formatter = (data) => `Renamed agent ${data.id}: it is now "${data.name}".`;
 
-/** `rip auth keys revoke` */
+/**
+ * `rip auth keys revoke` — the key that ended, and the agent that had it, which stays with the keys it has left. `asked` is what the
+ * server says of the id typed where that is not the ended key's: it is the agent's, and a key with it may still work.
+ */
 export const formatKeyRevoked: Formatter = (data) => {
-  const lines = [`Revoked key ${data.id}. The agent using it is disconnected.`];
+  const lines = [`Revoked key ${data.id}. Whatever used it is disconnected.`];
+  const asked = data.asked as { id: string; stillWorks: boolean } | undefined;
+  if (asked) {
+    lines.push(asked.stillWorks
+      ? `The key you named, ${asked.id}, still works: that is also its agent's id, and sent from here it means this CLI's own key. Revoke the key you named on the Agents page, or from the program that uses it.`
+      : `${asked.id} is its agent's id, and this was the key it stood for: no key with that id works.`);
+  }
+  const agent = data.agent as { name: string; keysLeft: number } | undefined;
+  if (agent) lines.push(`Its agent "${agent.name}" keeps its tasks and has ${agent.keysLeft || 'no'} ${agent.keysLeft > 1 ? 'keys' : 'key'} left.`);
   if (data.own_key) {
     lines.push(process.env.TOKENRIP_API_KEY
       ? 'That was the key in TOKENRIP_API_KEY; it no longer works. Replace or unset it.'
@@ -817,7 +910,7 @@ export const formatLoggedOut: Formatter = (data) => {
   if (data.revoked === 'revoked') lines.push('  The key was revoked.');
   else if (data.revoked === 'already_invalid') lines.push('  The key had already stopped working.');
   else if (data.revoked === 'not_revoked') {
-    lines.push(`  The key could not be revoked and may still work; remove it with \`rip auth keys revoke ${data.keyId ?? '<id>'}\`.`);
+    lines.push(`  The key could not be revoked and may still work; ${endKeyBy(data.keyId)}.`);
   } else lines.push('  The key was not revoked (kept, or it ends on its own); it may still work elsewhere.');
   lines.push('  Sign in again: rip auth login --email <your email>');
   return lines.join('\n');
@@ -1516,6 +1609,9 @@ export const formatConnection: Formatter = (data) => {
   if (c.defaultHeaders && Object.keys(c.defaultHeaders).length) {
     lines.push(`  headers:  ${Object.keys(c.defaultHeaders).join(', ')}`);
   }
+  if (c.defaultQuery && Object.keys(c.defaultQuery).length) {
+    lines.push(`  query:    ${Object.keys(c.defaultQuery).join(', ')}`);
+  }
   lines.push(`  limits:   ${c.rateLimitPerMin}/min, ${c.dailyQuota}/day`);
   if (typeof c.canCall === 'boolean') lines.push(`  can call: ${c.canCall ? 'yes' : 'no'}`);
   if (c.disabledAt) lines.push(`  disabled: ${c.disabledAt}`);
@@ -1531,6 +1627,19 @@ export const formatConnectionList: Formatter = (data) => {
       const scope = c.ownerType === 'team' ? 'team' : 'personal';
       const dis = c.disabledAt ? '  (disabled)' : '';
       return `${String(c.name).padEnd(20)} ${scope.padEnd(8)} ${c.baseUrl}  [${c.id}]${dis}`;
+    })
+    .join('\n');
+};
+
+/** `rip connection log` — one row per call, newest first; a call with no answer shows its error code. Another member sent the path: {@link terminalText}. */
+export const formatConnectionLog: Formatter = (data) => {
+  const rows = data as unknown as Array<Record<string, any>>;
+  if (!Array.isArray(rows) || rows.length === 0) return 'No calls.';
+  return rows
+    .map((c) => {
+      const status = [c.status, c.errorCode].filter((v) => v !== null && v !== undefined).join(' ') || 'no status';
+      const operation = c.operation ? `  operation ${c.operation}` : '';
+      return `${c.createdAt}  ${String(c.method).padEnd(6)} ${terminalText(String(c.path))}  ${status}  ${c.latencyMs}ms${operation}  by ${c.callerAccountId}`;
     })
     .join('\n');
 };
@@ -1687,7 +1796,7 @@ export interface TaskPrincipalView {
 export function principalWho(p: TaskPrincipalView): string {
   if (p.tokenrip) return 'Tokenrip';
   const harness = p.agent?.harness ? harnessName(p.agent.harness) : null;
-  // A key's name has no character rule: cleaned for the terminal, as `accountName` cleans an alias.
+  // An agent's name has no character rule: cleaned for the terminal, as `accountName` cleans an alias.
   const name = p.agent?.name ? terminalText(p.agent.name) : null;
   if (p.mine) {
     if (!p.agent) return 'You';
@@ -1884,7 +1993,7 @@ function moveCommands(move: string, t: Record<string, any>, reviewChanged: boole
       const sendBack = `rip task decide ${id} --send-back --comment "…" ${expected}`;
       // Approved and not finished: there is only the yes to take back.
       if (t.status !== undefined && t.status !== 'review') return [sendBack];
-      // What a yes covers, as this read shows it: sent back, the approval is refused when any of it changed since.
+      // What a yes covers, as this read shows it: sent back, the approval is refused when the draft itself changed since.
       const covers = typeof t.latestRound?.covers === 'string' ? ` --covers ${t.latestRound.covers}` : '';
       const approve = reviewChanged ? `rip task show ${id}` : `rip task decide ${id} --approve ${expected}${covers}${draftNamed}`;
       return [approve, sendBack];
@@ -2009,7 +2118,7 @@ export const formatTaskList: Formatter = (data) => {
  */
 function standingYesLines(t: Record<string, any>): string[] {
   const yes = t.approvedRound;
-  if (!yes?.at || t.status === 'done' || t.status === 'cancelled') return [];
+  if (!yes?.at || t.status === 'done' || t.status === 'cancelled' || t.status === 'finishing') return [];
   const lines = ['', `Approved, not finished: round ${yes.number}${yes.by ? ` by ${principalWho(yes.by as TaskPrincipalView)}` : ''} at ${yes.at}`];
   if (t.latestRound?.number !== yes.number) {
     if (yes.words) lines.push('  Comment:', ...indented(yes.words, '    '));
@@ -2025,6 +2134,72 @@ function versionWords(version: { id: string; number: number } | null | undefined
   return version ? `v${version.number} (${version.id})` : '-';
 }
 
+/** Why a change was not written (`finish.attention`), in words. */
+const NOT_WRITTEN_WORDS: Record<string, string> = {
+  deleted: 'the file was deleted',
+  folder_deleted: 'its folder was deleted',
+  type_changed: 'the file is another type now',
+  saved_by_another: 'somebody else saved the change last',
+  not_allowed: 'whoever finished the task may not make it',
+  storage_limit: 'no storage was left for it',
+  name_taken: 'its name was taken',
+  failed: 'writing it failed',
+};
+
+/** What the caller's own completion would do with a change (`ifCompleted`), in words. */
+const ifCompletedWords = (value: string): string => (value === 'written' ? value
+  : `left out, ${value === 'not_allowed' ? 'you may not make it' : NOT_WRITTEN_WORDS[value] ?? terminalText(value)}`);
+
+/** What moved around a draft, by the server's `CHANGED_SINCE_READ` (apps/backend/src/db/models/task-vocabulary.ts). */
+const CHANGED_SINCE_WORDS: Record<string, string> = { targets: 'a file or folder it changes', starts: 'what finishing it starts' };
+
+interface FinishCounts { total: number; pending: number; written: number; writtenOver: number; notWritten: number }
+
+/** What became of a finish's changes, counted, as one line. */
+function finishCountsLine(counts: FinishCounts): string {
+  const said = [
+    `${counts.written} written`,
+    ...(counts.writtenOver ? [`${counts.writtenOver} written over a later version`] : []),
+    ...(counts.notWritten ? [`${counts.notWritten} not written`] : []),
+    ...(counts.pending ? [`${counts.pending} still to be written`] : []),
+  ];
+  return `File changes: ${said.join(', ')}`;
+}
+
+/** One change of a finish: the part, the file and what became of it, then what can be done about it. A server before `kept` and `next` says neither. */
+function finishChangeLines(each: Record<string, any>, lead = ''): string[] {
+  const file = each.artifact ? `${fileLabel(each.artifact)}  [${each.artifact.id}]` : 'a new file';
+  const replaced = each.replaced && `, ${each.outcome === 'written_over' ? 'written over' : 'in place of'} ${versionWords(each.replaced)}${each.replaced.kept === undefined ? '' : `, which is ${keptWords(each.replaced.kept)}`}`;
+  const became = each.outcome === 'not_written' ? `not written: ${NOT_WRITTEN_WORDS[each.reason] ?? terminalText(String(each.reason))}`
+    : each.outcome === 'pending' ? `still to be written${each.tries ? `: it failed ${each.tries} ${each.tries === 1 ? 'time' : 'times'}${each.nextTryAt ? `, next tried ${each.nextTryAt}` : ''}` : ''}`
+      : `${versionWords(each.version)}${replaced || (each.kind === 'create' ? ', a new file' : '')}`;
+  return [`  ${lead}${terminalText(each.name)}: ${file}  ${became}`, ...(each.next ? [`    ${terminalText(String(each.next))}`] : [])];
+}
+
+/** What became of the file changes of the yes that finished a task (`finish`, lenient writes design § 5.8), then each that asks for a look; none of a yes that writes none. */
+function finishLines(finish: Record<string, any> | undefined, taskId: string): string[] {
+  const counts = finish?.counts as FinishCounts | undefined;
+  if (!counts?.total) return [];
+  const attention = (finish!.attention ?? []) as Array<Record<string, any>>;
+  const more = counts.writtenOver + counts.notWritten - attention.length;
+  return ['', finishCountsLine(counts), ...attention.flatMap((each) => finishChangeLines(each)),
+    ...(attention.length && more > 0 ? [`  … and ${more} more: rip task show ${taskId} --finish-changes`] : [])];
+}
+
+/** `rip task show --finish-changes`: a page of every change of one finish, in order, and the commands for the page after it and the finish before. */
+export const formatFinishChanges: Formatter = (data) => {
+  const { taskId, finish, changes, nextAfter } = data as Record<string, any>;
+  if (!finish) return `Task ${taskId} was never finished, or only before finishes were recorded.`;
+  const command = `rip task show ${taskId} --finish-changes --finish`;
+  return [
+    `Finish ${finish.id} of task ${taskId}: ${finish.endedAt ? `ended ${finish.endedAt}` : 'finishing'}, accepted ${finish.acceptedAt}`,
+    finishCountsLine(finish.counts),
+    ...((changes as Array<Record<string, any>>).length ? changes.flatMap((each: Record<string, any>) => finishChangeLines(each, `${each.position}. `)) : ['  No changes here.']),
+    ...(nextAfter ? [`More: ${command} ${finish.id} --after ${nextAfter}`] : []),
+    ...(finish.earlier ? [`The finish before this one: ${command} ${finish.earlier}`] : []),
+  ].join('\n');
+};
+
 /** A part of the work saved to a task (attempts and drafts plan M6), as a read, a save's receipt and a refused save name it. */
 export interface DraftPartView {
   name: string;
@@ -2036,17 +2211,20 @@ export interface DraftPartView {
   sizeBytes?: number | null;
   text?: string | null;
   textCut?: boolean;
-  artifact?: { id: string; name?: string; title?: string | null; version?: { id: string; number: number | null }; inTrash?: boolean } | null;
+  artifact?: { id: string; name?: string; title?: string | null; version?: { id: string; number: number | null }; versionKept?: false; inTrash?: boolean } | null;
   target?: Record<string, any> | null;
+  /** What the caller's own completion of the task would do with its change: `written`, or why it would be left (the server's `TASK_DRAFT_IF_COMPLETED`). */
+  ifCompleted?: string;
 }
 
-/** What a part is: a file of the workspace at its version, else its media type and size. */
+/** What a part is: a file of the workspace at its version (said, when that one is no longer kept), else its media type and size. */
 export function draftPartKind(part: Pick<DraftPartView, 'kind' | 'mimeType' | 'sizeBytes' | 'artifact'>): string {
   if (part.kind === 'removed') return 'taken out of the draft';
   if (part.kind === 'file') {
     if (!part.artifact) return 'a workspace file (deleted)';
-    const { id, version, inTrash } = part.artifact;
-    return `the workspace file ${fileLabel(part.artifact)}  [${id}]${version ? `  ${version.number === null ? version.id : `v${version.number} (${version.id})`}` : ''}${inTrash ? ', in the trash' : ''}`;
+    const { id, version, versionKept, inTrash } = part.artifact;
+    const at = !version ? '' : version.number === null || versionKept === false ? `, at a version no longer kept (${version.id})` : `  v${version.number} (${version.id})`;
+    return `the workspace file ${fileLabel(part.artifact)}  [${id}]${at}${inTrash ? ', in the trash' : ''}`;
   }
   return [part.mimeType ? terminalText(part.mimeType) : null, typeof part.sizeBytes === 'number' ? fileSizeWords(part.sizeBytes) : null].filter(Boolean).join(', ') || part.kind;
 }
@@ -2056,10 +2234,14 @@ export function draftPartWords(part: DraftPartView): string {
   return `${part.name}  ${draftPartKind(part)}, last changed in ${part.changedIn}${part.savedBy ? ` by ${principalWho(part.savedBy)}` : ''}`;
 }
 
+/** What a draft's target says it was made from when its save named, by number, a version the server could no longer find (the server's `UNKNOWN_VERSION`). */
+const UNKNOWN_VERSION = '00000000-0000-0000-0000-000000000000';
+
 /** What approving a part would change in the workspace, and whether what it was aimed at has moved since. */
 export function draftTargetWords(target: Record<string, any>): string {
   if (target.kind === 'replace') {
-    const from = target.fromVersion?.number ? `v${target.fromVersion.number}` : `version ${target.fromVersion?.id ?? '?'}`;
+    const { id, number } = (target.fromVersion ?? {}) as { id?: string; number?: number | null };
+    const from = number ? `v${number}` : !id || id === UNKNOWN_VERSION ? 'a version no longer kept' : `a version no longer kept (${id})`;
     if (!target.artifact) return `a new version of a file, made from ${from}; that file was deleted since`;
     const now = target.currentVersion?.number ? `: it is at v${target.currentVersion.number} now` : '';
     const moved = target.moved === 'changed' ? `; the file changed since${now}` : target.moved === 'deleted' ? '; the file is in the trash' : '';
@@ -2095,9 +2277,15 @@ function draftLines(draft: Record<string, any>, taskId: string): string[] {
   const parts = (draft.parts ?? []) as DraftPartView[];
   const lines = [`Draft (revision ${draft.revision}, saved by ${principalWho(draft.savedBy)} at ${draft.savedAt}${savedIn ? `, attempt ${savedIn.attemptNumber}${ended}` : ''}):`];
   if (!parts.length) lines.push('  no parts: every part was taken out');
+  const over = draft.writesOver as { files: number; by: TaskPrincipalView[] } | undefined;
+  if (over) {
+    const by = over.by.map(principalWho);
+    lines.push(`  Finishing it writes over newer text in ${over.files} ${over.files === 1 ? 'file' : 'files'}${by.length ? `, by ${by.length > 1 ? `${by.slice(0, -1).join(', ')} and ` : ''}${by.at(-1)}` : ''}, which is kept.`);
+  }
   for (const part of parts) {
     lines.push(`  ${draftPartWords(part)}`);
     if (part.target) lines.push(`    Once approved: ${draftTargetWords(part.target)}`);
+    if (part.ifCompleted) lines.push(`    If you complete it: ${ifCompletedWords(part.ifCompleted)}`);
     if (typeof part.text === 'string') lines.push(...indented(part.text.replace(/\n+$/, ''), '    '));
     if (part.textCut) lines.push(`    … only its start: rip task part ${taskId} ${part.name}`);
     else if (part.kind === 'stored' && 'text' in part) lines.push(`    rip task part ${taskId} ${part.name} --out <path>`);
@@ -2150,7 +2338,8 @@ export const formatDraftPartWritten: Formatter = (data) => `Saved: ${data.file}\
  * A round's draft files (task rounds plan M7), one per part in the submitter's order: the file by
  * name and id at its version, the approver's edit, whether the file changed since (and its current
  * version), and the command that diffs it against its base (the same file in the latest earlier
- * round of the task that has it). A purged file, or one the task's readers may not open, reads as such.
+ * round of the task that has it). A purged file, or one the task's readers may not open, reads as such. A version it
+ * names that is no longer kept (`versionKept: false`) is said, with the file as it is now.
  */
 function draftFileLines(parts: Array<Record<string, any>>): string[] {
   if (!parts.length) return [];
@@ -2160,9 +2349,11 @@ function draftFileLines(parts: Array<Record<string, any>>): string[] {
       lines.push(`    ${part.position}. (deleted)`);
       continue;
     }
-    const edit = part.editedVersion ? `, edited to ${versionWords(part.editedVersion)}` : '';
-    const changed = part.changedSince ? `, changed since: now ${versionWords(part.current)}` : part.current ? '' : ', in the trash';
-    lines.push(`    ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}${edit}${changed}`);
+    const gone = part.versionKept === false;
+    const handedIn = gone && !part.version ? 'the version handed in is no longer kept' : versionWords(part.version);
+    const edit = part.editedVersion ? `, edited to ${versionWords(part.editedVersion)}` : gone && part.version ? ', edited to a version no longer kept' : '';
+    const changed = gone && !part.editedVersion && part.current ? `: now ${versionWords(part.current)}` : part.changedSince ? `, changed since: now ${versionWords(part.current)}` : part.current ? '' : ', in the trash';
+    lines.push(`    ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${handedIn}${edit}${changed}`);
     const shown = part.editedVersion ?? part.version;
     if (part.base && shown) {
       lines.push(`       changes since round ${part.base.round}: rip artifact diff --version-id ${shown.id} --base ${part.base.versionId}`);
@@ -2308,8 +2499,8 @@ function roundEntryLines(at: string, r: Record<string, any>, taskId: string | un
   // A round that asks a question (agent requests to a person plan M6) is asked, not submitted.
   const asked = r.asks === 'answer' ? 'asked' : 'submitted';
   const what = verdict
-    ? `${r.approvalKept ? KEPT : verdictWords(verdict)}${deciderWords(r)}${r.edits?.text != null ? ', with an edit' : ''}`
-    : `${asked} by ${principalWho(r.submittedBy as TaskPrincipalView)}`;
+    ? `${r.approvalKept ? KEPT : verdictWords(verdict)}${deciderWords(r)}${r.byInstructions ? '' : throughWords(r.decision?.through, r.decidedBy?.agent?.name)}${r.edits?.text != null ? ', with an edit' : ''}`
+    : `${asked} by ${principalWho(r.submittedBy as TaskPrincipalView)}${throughWords(r.submission?.through, r.submittedBy?.agent?.name)}`;
   const head = `  ${at}  Round ${r.number} · ${what}`;
   const body = r.comment?.body != null ? String(r.comment.body).replace(/\n+$/, '') : null;
   const lines = body == null ? [head] : body.includes('\n') ? [`${head}:`, ...indented(body, '    ')] : [`${head}: ${body}`];
@@ -2340,14 +2531,14 @@ function saidWhy(type: string, bySystem: boolean, why: string): string {
 const YES_ENDED_BY: Record<string, string> = { draft_changed: 'its draft was changed', more_asked: 'something more was asked', task_rewritten: 'its title or brief was changed' };
 
 /** A timeline step from the activity log: when, the action (a failed task's reopen reads `retried`, a stopped one's `continued`), who, and the why (a browser step states none by design). */
-function eventLine(at: string, step: Record<string, any>): string {
+function eventLine(at: string, step: Record<string, any>, through?: ThroughView): string {
   const actor = step.actor as TaskPrincipalView | null;
   let who: string;
   // No actor: the lease sweep, or the start step that made a task when another finished, or made a
   // Scheduled task To do at its time (Tokenrip).
   if (!actor) who = step.verb === 'task.created' || step.verb === 'task.ready' ? 'Tokenrip' : 'system';
   else if (step.viaBrowser) who = whoWords({ mine: actor.mine, alias: actor.account.alias, accountId: actor.account.id, former: actor.account.former, inBrowser: true });
-  else who = principalWho(actor);
+  else who = `${principalWho(actor)}${throughWords(through, actor.agent?.name)}`;
   // A browser step states no goal by design, and neither does Tokenrip's own step (a system write).
   const unstated = step.viaBrowser || !actor || actor.tokenrip ? null : 'no stated goal';
   const why = step.why != null ? saidWhy(step.verb, !actor, step.why) : unstated;
@@ -2421,7 +2612,7 @@ function messageLines(at: string, message: Record<string, any>, where = ''): str
 function timelineLines(entry: Record<string, any>, taskId: string | undefined): string[] {
   if (entry.round) return roundEntryLines(entry.at, entry.round, taskId);
   if (entry.message) return messageLines(entry.at, entry.message);
-  if (entry.event) return [eventLine(entry.at, entry.event)];
+  if (entry.event) return [eventLine(entry.at, entry.event, entry.through)];
   return [`  ${entry.at}  -`];
 }
 
@@ -2546,7 +2737,7 @@ function openedTaskWords({ task, agent }: OpenedTaskView): string {
  * had, with where to say what changed (one task per launch plan M17).
  */
 function openedTaskLines({ opened, notOpened, notUpdated }: MessageReceiptView): string[] {
-  const over = (status: string) => status === 'done' || status === 'cancelled';
+  const over = (status: string) => status === 'done' || status === 'cancelled' || status === 'finishing';
   return [
     ...(opened ?? []).map((one) => `${openedTaskWords(one)}${over(one.task.status) ? '' : '; its result is posted here as a reply'}`),
     ...(notOpened ?? []).map(({ agent, because }) => `No task for ${principalWho(agent)}, the message was posted all the same: ${NO_TASK_WORDS[because] ?? terminalText(because)}`),
@@ -2687,7 +2878,7 @@ interface ThreadView {
 
 /**
  * `rip thread create|update`: the thread by its name and id, its purpose, who made it and when, its
- * last message, whether this key follows it (and the command that does), and the command that posts there.
+ * last message, whether this agent follows it (and the command that does), and the command that posts there.
  */
 export const formatThread: Formatter = (data) => {
   const t = data as unknown as ThreadView;
@@ -2705,7 +2896,7 @@ export const formatThread: Formatter = (data) => {
 
 /**
  * `rip thread list <workspace>`: every live named thread, the latest message first, one line each with
- * its id, its unread count (`or more` past the server's cap), the messages naming this key, whether it
+ * its id, its unread count (`or more` past the server's cap), the messages naming this agent, whether it
  * follows the thread, and its purpose; then how to read and post to one. None: where a message goes instead.
  */
 export function formatThreadList(workspace: string): Formatter {
@@ -2740,7 +2931,7 @@ const FOLLOW_REACH_WORDS: Record<string, string> = {
 };
 
 /**
- * `rip thread follow|unfollow`: whether this key follows the thread now and whether the call changed
+ * `rip thread follow|unfollow`: whether this agent follows the thread now and whether the call changed
  * that; while it follows, how the thread's messages reach it: its `messages` setting in the workspace
  * (off: only a message naming it tells it, by its `mentions` setting, and the rest stay unread, with the
  * command that turns it on) and the channel that wakes it.
@@ -3011,10 +3202,11 @@ function earlierPlaybookLines(d: Record<string, any> | null | undefined): string
   ];
 }
 
-/** A file a finished task handed on, at a version; `artifact` null: deleted for good. */
+/** A file a finished task handed on, at a version; `artifact` null: deleted for good. `versionKept: false`: that version is no longer kept. */
 interface HandedFileView {
   artifact: { id: string; name: string; title: string | null; inTrash: boolean } | null;
   version: { id: string; number: number } | null;
+  versionKept?: false;
 }
 
 /** One finished task a task waited for (`input.results`, tasks that wait plan M7), as the server sends it. */
@@ -3062,8 +3254,8 @@ function resultLines(results: TaskResultView[] | undefined): string[] {
 
 /** Files a finished task handed on, under what they are; none prints nothing. */
 function handedFileLines(title: string, files: readonly HandedFileView[]): string[] {
-  return files.length ? [`  ${title}:`, ...files.map(({ artifact, version }) => (artifact
-    ? `    ${fileLabel(artifact)}  [${artifact.id}]  ${versionWords(version)}${artifact.inTrash ? '  (in the trash)' : ''}` : '    (deleted)'))] : [];
+  return files.length ? [`  ${title}:`, ...files.map(({ artifact, version, versionKept }) => (artifact
+    ? `    ${fileLabel(artifact)}  [${artifact.id}]  ${versionKept === false ? 'that version is no longer kept: what is left is the file as it is now' : versionWords(version)}${artifact.inTrash ? '  (in the trash)' : ''}` : '    (deleted)'))] : [];
 }
 
 /** An approval in words: its round, `of` whose when it is another task's, and who gave it. */
@@ -3407,8 +3599,14 @@ function attemptLines(attempt: unknown, task: Record<string, unknown>): string {
     + `  export TOKENRIP_ATTEMPT=${attempt}\n\n`;
 }
 
-/** Start by id: the reference of the attempt it opened, then the task. */
-export const formatTaskStart: Formatter = ({ attempt, ...task }) => attemptLines(attempt, task) + formatTask(task);
+/** Who starts, as the start's answer says it (persistent agents plan M11): the agent's name and what Tokenrip keeps of it, once. An older server says neither. */
+function whoStartsLine(agent: unknown): string {
+  const { name, note } = (agent ?? {}) as { name?: string; note?: string };
+  return name ? `Agent: ${name}.${note ? ` ${note}` : ''}\n\n` : '';
+}
+
+/** Start by id: the reference of the attempt it opened, who starts, then the task. */
+export const formatTaskStart: Formatter = ({ attempt, agent, ...task }) => attemptLines(attempt, task) + whoStartsLine(agent) + formatTask(task);
 
 /**
  * Next (task definitions plan M4): the task it took (or the review to decide), or "No task" when
@@ -3417,7 +3615,7 @@ export const formatTaskStart: Formatter = ({ attempt, ...task }) => attemptLines
  */
 export const formatTaskStarted: Formatter = (data) => {
   const task = data.task as Record<string, unknown> | null | undefined;
-  if (task) return attemptLines(data.attempt, task) + formatTask(task);
+  if (task) return attemptLines(data.attempt, task) + whoStartsLine(data.agent) + formatTask(task);
   const holding = (data.holding ?? { total: 0, ids: [] }) as { total: number; ids: string[] };
   if (!holding.total) return 'No task: nothing was free to take just now (none waits on you here, or the one that does was locked for a moment by another write: run it again shortly). You hold no task here.';
   const more = holding.total > holding.ids.length ? ` (the first ${holding.ids.length} of ${holding.total})` : '';
@@ -3432,7 +3630,7 @@ export function taskStatusWord(status: string): string {
   return ({ todo: 'to do', review: 'in review' } as Record<string, string>)[status] ?? status;
 }
 
-/** A task's status in words: In review (for a decision, or for an answer to a question), Failed and a stopped To do say what they wait on. */
+/** A task's status in words: In review (for a decision, or for an answer to a question), Failed and a stopped To do say what they wait on, a finishing one what is being done. */
 function statusWords(t: Record<string, any>): string {
   const status = t.status;
   if (status === 'waiting') return `waiting (for other tasks to finish${stopOf(t) ? '; stopped too' : ''})`;
@@ -3440,6 +3638,7 @@ function statusWords(t: Record<string, any>): string {
   if (status === 'review') return `review (In review: waiting for ${waitsForAnswer(t) ? 'an answer' : 'a decision'})`;
   if (status === 'failed') return 'failed (waiting on a person to retry or cancel it)';
   if (status === 'scheduled') return 'scheduled (becomes To do at its time)';
+  if (status === 'finishing') return 'finishing (approved or completed: its files are being written)';
   return status;
 }
 
@@ -3502,14 +3701,14 @@ interface TokenripWorkView {
  * § 5.10): waiting to start, reading files (how many of how many), working (with how far its reading got
  * once every file is read), or paused with its cause and
  * when it carries on, and how far its reading got. Null when the read carries none (not Tokenrip's
- * task, or a server before it).
+ * task, or a server before it). `begun`: the task is Doing, so Tokenrip has started it, whatever it has counted.
  */
-function tokenripWorkLine(work: TokenripWorkView | null | undefined): string | null {
+function tokenripWorkLine(work: TokenripWorkView | null | undefined, begun: boolean): string | null {
   if (!work || typeof work !== 'object') return null;
   const files = typeof work.filesRead === 'number' && typeof work.filesToRead === 'number' ? `${work.filesRead} of ${work.filesToRead}` : null;
   const read = files ? ` Files read: ${files}.` : '';
   // A waiting task whose reading began was stopped while under way: Tokenrip carries on where it was.
-  if (work.state === 'waiting') return files ? `Waiting for Tokenrip to carry on.${read}` : 'Waiting for Tokenrip to start it';
+  if (work.state === 'waiting') return files || begun ? `Waiting for Tokenrip to carry on.${read}` : 'Waiting for Tokenrip to start it';
   // Every file read while it still works (writing its list): working on it, with how far its reading got.
   if (work.state === 'working') return files && work.filesRead! < work.filesToRead! ? `Tokenrip is reading files: ${files}` : `Tokenrip is working on it${files && work.filesToRead! > 0 ? `.${read}` : ''}`;
   if (work.state !== 'paused') return `Tokenrip: ${work.state}`;
@@ -3683,7 +3882,7 @@ export const formatTask: Formatter = (data) => {
   if (t.holder && t.status === 'doing') lines.push(`Doing:      ${taskHolderLine(t.holder as TaskHolderView)}`);
   lines.push(...playbookDefaultsLines(t.playbookDefaults));
   // File assessments and cleanup plan M12: where Tokenrip's work on it stands, while it is Tokenrip's turn or hold.
-  const work = tokenripWorkLine(t.tokenrip as TokenripWorkView | null | undefined);
+  const work = tokenripWorkLine(t.tokenrip as TokenripWorkView | null | undefined, t.status === 'doing');
   if (work) lines.push(`Progress:   ${work}`);
   // One task per launch plan M11: what the program the Tokenrip app starts for it on a Mac is doing; a server before it sends none.
   if (typeof t.launch?.text === 'string') lines.push(`Launch:     ${terminalText(t.launch.text)}`);
@@ -3733,7 +3932,7 @@ export const formatTask: Formatter = (data) => {
   const finalFiles = (t.approvedRound?.final?.artifacts ?? []) as Array<Record<string, any>>;
   if (finalFiles.length) {
     lines.push('', `Approved files (round ${t.approvedRound.number}, these versions):`, ...finalFiles.map((part) => (part.artifact
-      ? `  ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}`
+      ? `  ${part.position}. ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${part.versionKept === false ? 'the version approved is no longer kept' : versionWords(part.version)}`
       : `  ${part.position}. (deleted)`)));
   }
   // What the finish wrote of the draft's changes (attempts and drafts plan M10), on its receipt alone.
@@ -3741,6 +3940,10 @@ export const formatTask: Formatter = (data) => {
   if (applied.length) {
     lines.push('', 'Written to the workspace:', ...applied.map((part) => `  ${part.name}: ${fileLabel(part.artifact)}  [${part.artifact.id}]  ${versionWords(part.version)}${part.created ? ', a new file' : ''}`));
   }
+  lines.push(...finishLines(t.finish, String(t.id)));
+  // What moved around the draft since the finish's caller read it (lenient writes plan M11): accepted, on its receipt alone.
+  const since = Array.isArray(t.changedSinceRead) ? t.changedSinceRead as string[] : [];
+  if (since.length) lines.push('', `Changed since you read it, and accepted: ${since.map((one) => CHANGED_SINCE_WORDS[one] ?? one).join(', ')}`);
   // Where a completion posted its result (one task per launch plan M17), on its receipt alone.
   if (t.reply) {
     const reply = t.reply as { messageId: string; threadId: string; cut: boolean };
@@ -3988,11 +4191,11 @@ export const formatWorkspace: Formatter = (data) => {
 };
 
 /**
- * One row per workspace; `accountOpen`, printed when above zero, counts the tasks the key's account left open
- * there under its other agent keys (what agents load part 2 plan M3); `needsYou` is how much waits on you (this key) there: reviews addressed
- * to it, To do tasks naming it. `unread` is the messages in this key's threads there it has not
+ * One row per workspace; `accountOpen`, printed when above zero, counts the tasks the agent's account left open
+ * there under its other agents (what agents load part 2 plan M3); `needsYou` is how much waits on you (this agent) there: reviews addressed
+ * to it, To do tasks naming it. `unread` is the messages in this agent's threads there it has not
  * been shown, never its own (`100+` past the server's cap; workspace threads plan M8, named threads
- * and mentions plan M9), and `mentions`, beside it when above 0, those of them that name this key
+ * and mentions plan M9), and `mentions`, beside it when above 0, those of them that name this agent
  * (named threads and mentions plan M12).
  */
 export const formatWorkspaceList: Formatter = (data) => {
@@ -4043,7 +4246,7 @@ export const formatWorkspaceGuide: Formatter = (data) => {
 };
 
 /** A workspace the check lists (check and map plan M7); a part left out of `--include` is absent. */
-/** One task the key's account left open under another of its agent keys, as check and load send it (the task's own fields, as `rip task show` reads them). */
+/** One task the key's account left open under another of its agents, as check and load send it (the task's own fields, as `rip task show` reads them). */
 interface AccountOpenView {
   id: string;
   title: string;
@@ -4102,8 +4305,8 @@ function quotable(text: string, max = 80): string {
 }
 
 /**
- * The check's sentences after what names this key (the MCP tool's `accountSummary`): how many tasks the account's
- * other agent keys hold or left open, in which listed workspaces and which; what a person approved or cancelled of their submissions; then
+ * The check's sentences after what names this agent (the MCP tool's `accountSummary`): how many tasks the account's
+ * other agents hold or left open, in which listed workspaces and which; what a person approved or cancelled of their submissions; then
  * what waits on the account's operator, a task in both said once. "and N more" is the count less the titles named,
  * never the items listed. Empty when there is none, and for a server from before them.
  */
@@ -4119,12 +4322,12 @@ function checkAccountSentences(d: CheckView): string {
   const quoted = (title: string) => `"${quotable(title)}"`;
   const leftItems = leftIn.flatMap((entry) => entry.account?.items ?? []);
   const left = open
-    ? ` ${counted(open, 'task', 'tasks')} this account's other agent keys hold or left open${leftIn.length ? ` in ${some(leftIn.map((entry) => sentenceText(entry.name)))}` : ''}${both ? ` (${both} of them ${both === 1 ? 'waits' : 'wait'} on the account's operator)` : ''}${leftItems.length ? `: ${some(leftItems.map((item) => quoted(item.title)), open)}` : ''}. Not every open task is among them: rip task list lists them all.`
+    ? ` ${counted(open, 'task', 'tasks')} this account's other agents hold or left open${leftIn.length ? ` in ${some(leftIn.map((entry) => sentenceText(entry.name)))}` : ''}${both ? ` (${both} of them ${both === 1 ? 'waits' : 'wait'} on the account's operator)` : ''}${leftItems.length ? `: ${some(leftItems.map((item) => quoted(item.title)), open)}` : ''}. Not every open task is among them: rip task list lists them all.`
     : '';
   const decidedCount = d.account?.decided ?? 0;
   const decidedItems = d.workspaces.flatMap((entry) => entry.account?.decided?.items ?? []);
   const decided = decidedCount
-    ? ` A person approved, or cancelled while In review, ${counted(decidedCount, 'task', 'tasks')} this account's other agent keys submitted, in the last ${ACCOUNT_DECIDED_WINDOW_DAYS} days (among each workspace's ${ACCOUNT_DECIDED_SCAN} most recently finished, and its open ones), not changed by an agent key of this account since${decidedItems.length ? `: ${some(decidedItems.map((item) => `${quoted(item.title)} (${item.last}${item.edited ? ', edited' : ''}${item.leavesOpen ? ', not finished' : ''})`), decidedCount)}` : ''}.`
+    ? ` A person approved, or cancelled while In review, ${counted(decidedCount, 'task', 'tasks')} this account's other agents submitted, in the last ${ACCOUNT_DECIDED_WINDOW_DAYS} days (among each workspace's ${ACCOUNT_DECIDED_SCAN} most recently finished, and its open ones), not changed by an agent of this account since${decidedItems.length ? `: ${some(decidedItems.map((item) => `${quoted(item.title)} (${item.last}${item.edited ? ', edited' : ''}${item.leavesOpen ? ', not finished' : ''})`), decidedCount)}` : ''}.`
     : '';
   // The operator's titles not already said, only from a workspace where that tells the two apart (it lists every task
   // the account left open, or none of them also waits on the operator); never more titles than the count.
@@ -4145,7 +4348,7 @@ function checkAccountSentences(d: CheckView): string {
   return `${left}${decided}${person}`;
 }
 
-/** A task a person approved, or cancelled while In review, on another agent key's submission (the check's `account.decided`). */
+/** A task a person approved, or cancelled while In review, on another agent's submission (the check's `account.decided`). */
 interface AccountDecidedView { id: string; title: string; last: string; since: string; comment: string | null; commentTruncated?: true; edited?: true; leavesOpen?: true }
 
 interface CheckWorkspaceView {
@@ -4153,14 +4356,14 @@ interface CheckWorkspaceView {
   slug: string;
   name: string;
   waiting?: { count: number; items: Array<{ id: string; title: string; playbook: { id: string; name: string } | null; to: 'do' | 'decide' | 'answer'; since?: string | null; toldAt?: string | null }>; hasMore: boolean };
-  /** The tasks the key's account left open here under its other agent keys (what agents load part 2 plan M3): the count, and the items the reply reached. */
+  /** The tasks the key's account left open here under its other agents (what agents load part 2 plan M3): the count, and the items the reply reached. */
   account?: { open: number; onOperator?: number; items: AccountOpenView[]; hasMore: boolean; decided?: { count: number; items: AccountDecidedView[]; hasMore: boolean } };
   /** What waits on the account's operator here: tasks addressed to them (the first few by id and title), and their open mentions. */
   person?: { waiting: number; mentions: number; items?: Array<{ id: string; title: string }>; hasMore?: boolean };
-  /** The messages in the key's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
+  /** The messages in the agent's threads here it has not been shown (named threads and mentions plan M9), capped at 100. */
   unreadMessages?: number;
   unreadMessagesTruncated?: boolean;
-  /** The key's open mentions here: messages naming it, past its position, not deleted. */
+  /** The agent's open mentions here: messages naming it, past its position, not deleted. */
   mentions?: number;
   /** Its threads with something unread, the latest message first: a thread by id and name (null: the workspace thread), or a task's by its task. */
   threads?: Array<{
@@ -4304,16 +4507,16 @@ export const formatCheck: Formatter = (data) => {
     if (entry.waiting?.hasMore) {
       lines.push(`  … ${entry.waiting.count - entry.waiting.items.length} more waiting: rip task list --workspace-id ${entry.id} --waiting`);
     }
-    // What the account's other agent keys hold or left open here, what a person approved of theirs, and what waits on its operator (what agents load part 2 plan M3).
+    // What the account's other agents hold or left open here, what a person approved of theirs, and what waits on its operator (what agents load part 2 plan M3).
     if (entry.account?.open) {
-      lines.push(`  Held or left open by this account's other agent keys (${entry.account.open}; not every open task here is among them):`);
+      lines.push(`  Held or left open by this account's other agents (${entry.account.open}; not every open task here is among them):`);
       for (const item of entry.account.items) lines.push(accountOpenLine(item, '    '));
       const more = entry.account.open - entry.account.items.length;
       if (more > 0) lines.push(`    … ${more} more: rip workspace load ${entry.id} lists up to 10, rip task list --workspace-id ${entry.id} all of the workspace's tasks`);
     }
     const decided = entry.account?.decided;
     if (decided?.count) {
-      lines.push(`  Approved, or cancelled while In review, by a person, not changed by an agent key of this account since (${decided.count} among the ${ACCOUNT_DECIDED_SCAN} most recently finished, and the open ones):`);
+      lines.push(`  Approved, or cancelled while In review, by a person, not changed by an agent of this account since (${decided.count} among the ${ACCOUNT_DECIDED_SCAN} most recently finished, and the open ones):`);
       for (const item of decided.items) {
         const comment = item.comment ? `  "${quotable(item.comment, 200)}${item.commentTruncated ? '…' : ''}"` : '';
         lines.push(`    ${sentenceText(item.title, 200)}  [${item.id}]  ${item.last === 'cancelled' ? 'cancelled' : `approved${item.edited ? ' with an edit' : ''}${item.leavesOpen ? ', not finished' : ''}`} ${formatTimeAgo(new Date(item.since))}${comment}`);
@@ -4363,7 +4566,7 @@ export const formatCheck: Formatter = (data) => {
 };
 
 /**
- * Load's `accountOpen` and `personWaiting`: the tasks the key's account left open under its other agent keys, each on
+ * Load's `accountOpen` and `personWaiting`: the tasks the agent's account left open under its other agents, each on
  * one line with the moves open to this key, then the tasks that wait on the account's operator by title. Each heading
  * says how many of its count are listed (load trims the items to fit and keeps the counts).
  */
@@ -4371,7 +4574,7 @@ function loadAccountOpenLines(accountOpen: Record<string, any> | undefined, pers
   const lines: string[] = [];
   if (Number(accountOpen?.count) > 0) {
     const items: AccountOpenView[] = Array.isArray(accountOpen?.items) ? accountOpen.items : [];
-    lines.push('', `Held or left open by this account's other agent keys (${trimmedCount(items.length, accountOpen?.count)}; not every open task here is among them${Number(accountOpen?.onOperator) > 0 ? `; ${accountOpen!.onOperator} also ${Number(accountOpen!.onOperator) === 1 ? 'waits' : 'wait'} on the account's operator` : ''}):`, ...items.map((item) => accountOpenLine(item, '  ')));
+    lines.push('', `Held or left open by this account's other agents (${trimmedCount(items.length, accountOpen?.count)}; not every open task here is among them${Number(accountOpen?.onOperator) > 0 ? `; ${accountOpen!.onOperator} also ${Number(accountOpen!.onOperator) === 1 ? 'waits' : 'wait'} on the account's operator` : ''}):`, ...items.map((item) => accountOpenLine(item, '  ')));
     if (accountOpen?.hasMore) lines.push(`  More: rip task list --workspace-id ${workspaceShellArgument(workspaceId)}`);
   }
   if (Number(personWaiting?.count) > 0) {
@@ -4417,13 +4620,33 @@ function verbAction(type: unknown): string {
  * names that agent. Tokenrip itself (a hold the server marks `tokenrip`) reads `Tokenrip`, never its
  * alias or its surface.
  */
-function whoWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; agentId?: string | null; tokenrip?: boolean }): string {
+function whoWords(who: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; agentId?: string | null; tokenrip?: boolean; through?: ThroughView }): string {
+  const words = `${personWords(who)}${throughWords(who.through, who.agentName)}`;
   // The handle names the agent for `--by-agent` and `agent:<handle>` (a server from before it sends none).
-  return who.agentId ? `${personWords(who)}  [agent:${who.agentId}]` : personWords(who);
+  return who.agentId ? `${words}  [agent:${who.agentId}]` : words;
+}
+
+/**
+ * What a change came through (`through`): one key of the agent, by its label when the reader may read the agent's name, or a launch of
+ * the Mac app. Null: neither, or none recorded; absent from a server before it.
+ */
+type ThroughView = { kind: 'key'; label?: string } | { kind: 'launch' } | null | undefined;
+
+/**
+ * What a change came through, after who made it: "Editor, through Claude", and "through a key" for one whose label the reader is not
+ * told. A label is what a person called the key, so it is cleaned for the terminal. Nothing for a key called what its agent is, which
+ * says no more than the agent's name.
+ */
+function throughWords(through: ThroughView, agentName?: string | null): string {
+  if (through?.kind === 'launch') return ', through a launch';
+  if (through?.kind !== 'key') return '';
+  // Before the agent's name: a reader told no label may be told no name either.
+  if (!through.label) return ', through a key';
+  return through.label === agentName ? '' : `, through ${terminalText(String(through.label))}`;
 }
 
 function personWords(raw: { mine: boolean; alias?: string | null; accountId?: string; former?: boolean; agentName?: string; surface?: string | null; inBrowser: boolean; tokenrip?: boolean }): string {
-  // A key's name has no character rule: cleaned for the terminal (review fix B1).
+  // An agent's name has no character rule: cleaned for the terminal (review fix B1).
   const who = { ...raw, agentName: raw.agentName ? terminalText(raw.agentName) : raw.agentName };
   if (who.tokenrip) return 'Tokenrip';
   if (who.mine) {
@@ -4542,7 +4765,7 @@ function createdStepHeading(step: Record<string, any>): string {
 function sessionLines(session: Record<string, any>, indent = ''): string[] {
   const who = whoWords({
     mine: Boolean(session.mine), alias: session.account?.alias, accountId: session.account?.id, former: session.account?.former,
-    agentName: session.agent?.name, surface: session.surface, inBrowser: Boolean(session.inBrowser), agentId: session.agentId,
+    agentName: session.agent?.name, surface: session.surface, inBrowser: Boolean(session.inBrowser), agentId: session.agentId, through: session.through,
   });
   const lines = [`${indent}${who}  ${session.startedAt ?? '-'} → ${session.lastAt ?? '-'}${session.unread ? '  unread' : ''}`];
   if (session.stepsTruncated) lines.push(`${indent}  … earlier steps not shown`);
@@ -4590,7 +4813,7 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   const value = data as Record<string, any>;
   const workspace = (value.workspace ?? {}) as Record<string, any>;
   const workspaceId = workspace.id ?? value.workspaceId ?? '-';
-  // Platform notices come first (opt-in history design §5.5 B): how Tokenrip changed since this key
+  // Platform notices come first (opt-in history design §5.5 B): how Tokenrip changed since this agent
   // last loaded. The server sends the key only when there are any.
   const notices: Array<Record<string, any>> = Array.isArray(value.notices) ? value.notices : [];
   const lines: string[] = notices.length
@@ -4613,7 +4836,7 @@ export const formatWorkspaceLoad: Formatter = (data) => {
   if (value.playbooks) lines.push(...loadPlaybooksLines(value.playbooks, workspaceId));
   const waiting = value.waiting ?? null;
   const waitingItems: Array<Record<string, any>> = Array.isArray(waiting?.items) ? waiting.items : [];
-  // How this key is told about what waits on it (`reach`, reactor and delivery design § 5.8); a server
+  // How this agent is told about what waits on it (`reach`, reactor and delivery design § 5.8); a server
   // from before endpoints sends none, and nothing is printed for it.
   const reachNote = typeof value.reach?.note === 'string' ? value.reach.note : null;
   if (waiting) lines.push(...waitingLines(waitingItems, Boolean(waiting.hasMore), workspaceId, reachNote));
@@ -4637,14 +4860,15 @@ export const formatWorkspaceLoad: Formatter = (data) => {
     if (sessions.hasMore && sessions.nextCursor) lines.push(`  More: rip workspace sessions ${workspaceShellArgument(workspaceId)} --cursor ${workspaceShellArgument(sessions.nextCursor)}`);
   }
   if (value.agents) {
-    // Each agent also carries `reachedBy`, how it is woken now (endpoint, app, mailbox, paused or none;
+    // Each agent also carries `description`, what its person says it is for (persistent agents plan M11), `reachedBy`, how it is woken now (endpoint, app, mailbox, paused or none;
     // `app` glossed, local agents plan M6), and `mention`, the word that names it in a message (named
     // threads and mentions plan M5; null when its name gives none); neither from an older server.
-    const agentItems: Array<TaskPrincipalView & { reachedBy?: string; mention?: string | null }> = Array.isArray(value.agents.items) ? value.agents.items : [];
+    const agentItems: Array<TaskPrincipalView & { description?: string | null; reachedBy?: string; mention?: string | null }> = Array.isArray(value.agents.items) ? value.agents.items : [];
     lines.push(...loadSection(
       `Agents (${agentItems.length}${value.agents.hasMore ? '+' : ''}):`,
-      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.mention ? `  mention: @${agent.mention}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}${agent.reachedBy === 'app' ? " (started by the Tokenrip app on its account's operator's Mac)" : ''}` : ''}`),
+      agentItems.map((agent) => `  ${principalWho(agent)}${agent.agent?.id ? `  agent:${agent.agent.id}` : ''}${agent.mention ? `  mention: @${agent.mention}` : ''}${agent.reachedBy ? `  woken by: ${agent.reachedBy}${agent.reachedBy === 'app' ? " (started by the Tokenrip app on its account's operator's Mac)" : ''}` : ''}${agent.description ? `\n    ${agent.description}` : ''}`),
     ));
+    if (value.agents.descriptionsCut) lines.push('  (what each is for was left out to fit)');
   }
   return lines.join('\n');
 };
@@ -4843,7 +5067,7 @@ const MATCH_WORDS: Record<string, string> = { name: 'by its name', shorthand: 'b
 const LEFT_OPEN_WORDS: Record<string, string> = {
   stopped: 'left open: it is stopped until a person continues it',
   needs_start: 'left open: it needs a start, and this agent does not hold it',
-  changes_files: "left open: its draft has file changes. An approval or a person's Complete makes them; a completion naming the draft, if its account saved all",
+  changes_files: "left open: its draft has file changes, which an approval or a completion of the task makes",
 };
 
 /**
@@ -5264,7 +5488,7 @@ export const formatOutputList: Formatter = (data) => {
 };
 
 /**
- * Load's playbooks (playbooks plan P4; task definitions plan M6): yours (the doer is this agent key) by
+ * Load's playbooks (playbooks plan P4; task definitions plan M6): yours (the doer is this agent) by
  * name, id and description, then the others the same way, each list with how many there are when load
  * cut it, and the command that lists them all; descriptions load cut say so. No instruction text: a
  * pickup carries it.
@@ -5295,7 +5519,7 @@ const WAITING_NEXT: Record<string, string> = {
   do: 'do: rip task show <id> reads it (a round sent back carries what to change in its comment, a question answered its answer); rip task submit <id> puts work before its reviewer, and an approval finishes it',
 };
 
-/** What waits on this key, each with its reason, then the next step for each reason shown. */
+/** What waits on this agent, each with its reason, then the next step for each reason shown. */
 function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, workspaceId: string, reachNote: string | null): string[] {
   const rows = items.map((t) => {
     const reason = String(WAITING_WORDS[t.waiting] ?? t.waiting).padEnd(9);
@@ -5312,7 +5536,7 @@ function waitingLines(items: Array<Record<string, any>>, hasMore: boolean, works
     const ws = workspaceShellArgument(workspaceId);
     lines.push(`  More: rip task list --workspace-id ${ws} --mine · rip task list --workspace-id ${ws} --reviewer me`);
   }
-  // The server's sentence on how this key is told about what waits on it: called, mailed, its person, or nobody.
+  // The server's sentence on how this agent is told about what waits on it: called, mailed, its person, or nobody.
   if (reachNote) lines.push(`  ${reachNote}`);
   return lines;
 }
@@ -5332,7 +5556,7 @@ function loadMessagePlace(message: Record<string, any>, workspaceId: string): { 
 
 /**
  * Load's messages (workspace threads plan M8; named threads and mentions plan M10, its review and
- * re-review): those this key has not been shown in its threads here, those naming it first, then the
+ * re-review): those this agent has not been shown in its threads here, those naming it first, then the
  * rest, each part oldest first; each with its position, its thread, author and text (a cut body says
  * how to read its thread). Then how many more are unread and where they are: the threads where the load
  * marked older unread messages read without showing them (the server flags the newest it carried there,
@@ -5369,7 +5593,7 @@ function loadMessagesLines(messages: Record<string, any>, workspaceId: string): 
 
 /**
  * Load's named threads (named threads and mentions plan M10): the latest message first, a line each
- * with its id, its unread count (`100+` at the server's cap), the messages naming this key, whether it
+ * with its id, its unread count (`100+` at the server's cap), the messages naming this agent, whether it
  * follows the thread, and its purpose (`…` when cut, or left out to fit); then that more were left out
  * with the command that lists them all, and the command that reads one.
  */
@@ -5429,7 +5653,7 @@ function changeHeading(item: Record<string, any>, prev?: Record<string, any>): s
   const inBrowser = changeInBrowser(item);
   const who = whoWords({
     mine: Boolean(item.mine), alias: actor.alias, accountId: actor.id, former: actor.former,
-    agentName: item.agent?.name, surface: actor.surface, inBrowser,
+    agentName: item.agent?.name, surface: actor.surface, inBrowser, through: item.through,
   });
   return (inBrowser && item.why == null) || isWhyLessCreateChange(item, prev) ? who : `${who}: ${changeGoal(item)}`;
 }
@@ -5481,14 +5705,32 @@ export const formatWorkspaceChanges = (data: Record<string, unknown>, workspace?
   return lines.join('\n');
 };
 
+/**
+ * `rip workspace view context`: the server's `{ state, view }`, the tab paired to this agent. A disconnected one has no
+ * view, so its state is the whole answer.
+ */
+export const formatWorkspaceViewContext: Formatter = (data) => {
+  const { state, view } = data as Record<string, any>;
+  const lines = [`Status:     ${state}`];
+  if (view) {
+    lines.push(
+      `Workspace:  ${view.workspaceId}`,
+      `Open file:  ${view.savedArtifactId ?? 'none'}`,
+      `Version:    ${(view.savedArtifactId && view.savedVersionId) || '-'}`,
+      `Unsaved:    ${view.dirty ? 'yes' : 'no'}`,
+      `Generation: ${view.contextGeneration}`,
+    );
+  }
+  return lines.join('\n');
+};
+
+/** `rip workspace view open`: the server's receipt, with its reason when the tab did not open the file at once. */
 export const formatWorkspaceViewReceipt: Formatter = (data) => {
   const value = data as Record<string, any>;
   return [
-    `Status:     ${value.status ?? (value.connected ? 'connected' : 'disconnected')}`,
-    `Workspace:  ${value.workspaceId ?? '-'}`,
-    `Session:    ${value.sessionId ?? '-'}`,
-    `Artifact:   ${value.artifactId ?? value.savedArtifactId ?? '-'}`,
-    `Generation: ${value.contextGeneration ?? value.expectedContextGeneration ?? '-'}`,
+    `Status:     ${value.status}${value.reason ? ` (${value.reason})` : ''}`,
+    `Artifact:   ${value.artifactId ?? '-'}`,
+    `Generation: ${value.expectedContextGeneration}`,
   ].join('\n');
 };
 

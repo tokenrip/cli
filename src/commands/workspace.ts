@@ -1,6 +1,6 @@
 import { requireAuthClient } from '../auth-client.js';
 import { outputSuccess } from '../output.js';
-import { formatTrashed, formatWorkspace, formatWorkspaceAdopted, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewReceipt } from '../formatters.js';
+import { formatTrashed, formatWorkspace, formatWorkspaceAdopted, formatWorkspaceGuide, formatWorkspaceList, formatWorkspaceChanges, formatWorkspaceLoad, formatWorkspaceMemberAdded, formatWorkspaceMemberList, formatWorkspaceSessions, formatWorkspaceViewContext, formatWorkspaceViewReceipt } from '../formatters.js';
 import { historyField, parseNonNegativeInteger, problems } from '../input.js';
 import { CliError } from '../errors.js';
 import { parseArtifactId } from '../parse-artifact-id.js';
@@ -16,10 +16,22 @@ export interface WorkspaceSummary {
 function ref(workspace: string): string { return encodeURIComponent(workspace); }
 const workspacePath = (workspace: string) => `/v0/workspaces/${ref(workspace)}`;
 
+/** `WORKSPACE_FORBIDDEN` on a create for a team: there is no workspace yet to have a role in. */
+export const TEAM_WORKSPACE_FORBIDDEN_HINT = "Nothing was created. `rip team show <team>` prints who owns the team. `rip workspace create <slug>` without --team makes one of your own account.";
+/** `WORKSPACE_FORBIDDEN` on an adopt of a folder: the folder may be the reason, whatever the role in the workspace. */
+export const ADOPT_FOLDER_FORBIDDEN_HINT = "Nothing was moved in. --folder takes a personal folder of your own, never a team's, and the workspace has to let you add files: writeContent, under Can in `rip workspace show <workspace>`.";
+
+/** Rethrows a refused request, a `WORKSPACE_FORBIDDEN` with `hint` when the command has its own. */
+const forbiddenHint = (hint: string | undefined) => (err: unknown): never => {
+  if (hint && err instanceof CliError && err.code === 'WORKSPACE_FORBIDDEN') err.hint = hint;
+  throw err;
+};
+
 /** `name` defaults to the slug on the server; `team` (slug or id) makes it a team workspace. */
 export async function workspaceCreate(slug: string, options: { name?: string; description?: string; team?: string }): Promise<void> {
   const { client } = requireAuthClient();
-  const { data } = await client.post('/v0/workspaces', { slug, name: options.name, description: options.description, team: options.team === undefined ? undefined : resolveTeam(options.team) });
+  const { data } = await client.post('/v0/workspaces', { slug, name: options.name, description: options.description, team: options.team === undefined ? undefined : resolveTeam(options.team) })
+    .catch(forbiddenHint(options.team === undefined ? undefined : TEAM_WORKSPACE_FORBIDDEN_HINT));
   outputSuccess(data.data, formatWorkspace);
 }
 export async function workspaceList(): Promise<void> { const { client } = requireAuthClient(); const { data } = await client.get('/v0/workspaces'); outputSuccess(data.data, formatWorkspaceList); }
@@ -68,7 +80,7 @@ export async function workspaceAdopt(workspace: string, artifacts: string[], opt
   const { data } = await client.post(`${workspacePath(workspace)}/adopt`, {
     ...(options.folder !== undefined ? { folder: options.folder } : { artifactIds: artifacts.map(parseArtifactId) }),
     destinationFolderId: options.destinationFolderId,
-  });
+  }).catch(forbiddenHint(options.folder === undefined ? undefined : ADOPT_FOLDER_FORBIDDEN_HINT));
   outputSuccess(data.data, formatWorkspaceAdopted);
 }
 /** `rip workspace guide set`: the file (id, alias or URL) becomes its own workspace's guide (`POST /v0/guide`). */
@@ -81,14 +93,14 @@ export async function workspaceLoad(workspace: string): Promise<void> {
   const { data } = await client.post(`${workspacePath(workspace)}/load`, {});
   outputSuccess(data.data, formatWorkspaceLoad);
 }
-/** The browser tab paired to this agent's key in the workspace. */
+/** The browser tab paired to this agent in the workspace. */
 export async function workspaceViewContext(workspace: string): Promise<void> {
   const { client } = requireAuthClient();
   const { data } = await client.get(`${workspacePath(workspace)}/view`);
-  outputSuccess(data.data, formatWorkspaceViewReceipt);
+  outputSuccess(data.data, formatWorkspaceViewContext);
 }
 /**
- * Ask the tab paired to this agent's key in the artifact's workspace to open it (`POST /v0/views/open`).
+ * Ask the tab paired to this agent in the artifact's workspace to open it (`POST /v0/views/open`).
  * `--operation-id` is an optional idempotency key: without one the server makes one.
  */
 export async function workspaceViewOpen(artifact: string, options: { expectedContextGeneration: string; operationId?: string }): Promise<void> {
